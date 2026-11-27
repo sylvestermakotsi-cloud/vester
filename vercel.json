@@ -1,0 +1,10 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    { "source": "/verify-email", "destination": "/" },
+    { "source": "/reset-password", "destination": "/" },
+    { "source": "/forgot-password", "destination": "/" }
+  ]
+}
