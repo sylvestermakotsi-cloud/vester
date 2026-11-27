@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
+    <title>Tutor AI desktop companion</title>
+    <link rel="stylesheet" href="/desktop-companion.css" />
+  </head>
+  <body>
+    <main class="companion" id="companion">
+      <div class="speech-bubble" id="speech-bubble" role="status" aria-live="polite"></div>
+      <button class="robot" id="robot" type="button" aria-label="Drag the tutor robot to move it">
+        <img src="/robot.svg" alt="Friendly full-body robot tutor" draggable="false" />
+      </button>
+      <section class="card" aria-live="polite">
+        <div class="greeting"><strong id="tutor-name">Alex</strong><span id="student-greeting">YOUR DESKTOP STUDY FRIEND</span></div>
+        <div class="actions">
+          <button class="action action-chat" id="chat" type="button">Talk with Alex</button>
+          <button class="action" id="ask" type="button" aria-expanded="false">Ask tutor</button>
+          <button class="action" id="voice" type="button" aria-pressed="true">Voice on</button>
+          <button class="action action-pause" id="pause" type="button" aria-label="Stop the robot here">Pause</button>
+          <button class="action action-hide" id="hide" type="button" aria-label="Hide the robot">Hide</button>
+        </div>
+      </section>
+      <form class="ask-form" id="ask-form" hidden>
+        <input id="question" type="text" maxlength="240" autocomplete="off" placeholder="Ask about classes, notes, results…" aria-label="Ask your tutor a question" />
+        <button class="action" id="microphone" type="button" aria-label="Ask by voice" title="Offline push-to-talk; audio stays on this computer">Mic</button>
+        <button class="action action-chat" type="submit">Ask</button>
+      </form>
+      <small class="ask-help" id="ask-help" hidden>Saved questions are answered locally when possible. For AI questions, your question and relevant study data from your account may be sent to the configured provider. The robot does not see your screen or listen in the background.</small>
+    </main>
+    <script type="module" src="/desktop-companion.js"></script>
+  </body>
+</html>

@@ -1,0 +1,4980 @@
+import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import {
+  Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
+  Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
+  ClipboardCheck, Clock3, Coffee, CreditCard, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
+  MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, Search, Send, Settings2, ShieldCheck,
+  ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
+} from 'lucide-react'
+import {
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from 'recharts'
+import { ChatPage } from './ChatPage'
+import Chemistry3DLab from './laboratory/chemistry/Chemistry3DLab'
+import { VirtualWhiteboard } from './VirtualWhiteboard'
+
+type User = {
+  id: string; email: string; displayName: string; university: string; programme: string
+  yearOfStudy: string; tutorName: string; personality: string; teachingMode: string
+  educationSector: string; institutionType: string; academicLevel: string; accountStatus?: 'active' | 'suspended'; emailVerified?: boolean; profileImageData?: string
+}
+type ToastKind = 'success' | 'error' | 'info'
+type ToastNotice = { id: number; message: string; kind: ToastKind }
+type LearningAccess = {
+  teacherLinkRequired: boolean
+  teacherLinked: boolean
+  classes: Array<{ class_id: string; class_name: string; institution_id: string; institution_name: string; teacher_name: string }>
+}
+type InstitutionMembership = { institution_id: string; institution_name: string; country_code: string; timezone: string; role: string; institution_education_sector?: string; student_chat_enabled?: number }
+type EducationExperience = {
+  pathway: string
+  institutionId: string | null
+  framework: string
+  dashboard: string
+  showCompetencies: boolean
+  showStrands: boolean
+  showInstitutionalUnits: boolean
+}
+type ClassRosterStudent = { student_user_id: string; display_name: string; email: string; academic_level: string }
+type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
+type LearnerProgress = {
+  learner: { id: string; displayName: string; email: string; educationSector: string; academicLevel: string }
+  metrics: { completedAssessments: number; averageScore: number; practiceLast7Days: number; learningEventsLast7Days: number }
+  recentResults: Array<{ id: string; score: number; total: number; submitted_at: string; title: string; topic: string; subject_name?: string }>
+  mastery: Array<{ id: string; subject_id: string; subject_name: string; topic: string; mastery_score: number; attempts: number; last_assessed_at?: string }>
+  activities?: ActivityOverview[]
+}
+type BillingAccount = { id: string; fee_category_id: string; category_name: string; description: string; assessed_minor: number; paid_minor: number; currency: string; due_at?: string; minimum_payment_minor: number; maximum_payment_minor: number }
+type MonthlyBill = { id: string; institution_id: string; institution_name: string; billing_month: string; title: string; description: string; amount_minor: number; currency: string; due_at: string; status: 'draft' | 'posted' | 'cancelled'; student_count: number; paid_count: number; outstanding_minor: number; created_at: string; posted_at?: string }
+type BillingPayment = { id: string; fee_account_id: string; fee_category_id: string; category_name: string; payment_reference: string; provider: string; phone_number: string; amount_minor: number; currency: string; status: 'pending' | 'processing' | 'successful' | 'failed' | 'cancelled' | 'expired' | 'reversed'; failure_reason?: string; created_at: string; completed_at?: string; receipt_number?: string }
+type BillingOverview = { institution: { institution_id: string; institution_name: string }; accounts: BillingAccount[]; payments: BillingPayment[]; totalOutstandingMinor: number }
+type SubscriptionLifecycle = { id: string; plan_id: string; plan_name: string; amount_minor: number; currency: string; state: string; trial_started_at?: string; trial_ends_at?: string; grace_ends_at?: string; period_started_at?: string; period_ends_at?: string; auto_renew: number }
+type SubscriptionData = { entitlement: SubscriptionLifecycle | null; plans: SubscriptionPlan[]; payments: Array<{ id: string; plan_name?: string; amount_minor: number; currency: string; status: string; created_at: string }> }
+type Role = 'student' | 'parent' | 'teacher' | 'lecturer' | 'tutor' | 'content_manager' | 'administrator' | 'registrar' | 'admissions_officer' | 'finance_officer' | 'safeguarding_officer' | 'super_admin'
+type Subject = { id: string; name: string; code: string; color: string }
+type LabId = 'electronics' | 'programming' | 'statistics' | 'chemistry' | 'biology' | 'physics' | 'mathematics' | 'engineering'
+type LabGuideStep = { title: string; explanation: string; action: string; question: string; expectedObservation: string; calculation: string; controls: Record<string, string | number> }
+type LabGuidePlan = { title: string; objective: string; steps: LabGuideStep[] }
+type Conversation = { id: string; title: string; updated_at: string; subject_name?: string; preview?: string }
+type Message = { id: string; role: 'user' | 'assistant'; content: string; created_at?: string; imageUrl?: string }
+type ActivityOverview = {
+  id: string; activity_type: string; title: string; score: number | null; max_score: number | null
+  duration_seconds: number | null; verification_status: 'recorded' | 'verified' | 'rejected'
+  created_at: string; overview_status: 'pending' | 'processing' | 'ready' | 'failed'; overview_text?: string
+  strengths: string[]; focusAreas: string[]; nextSteps: string[]; failure_reason?: string | null
+}
+type Note = { id: string; title: string; content: string; subject_id?: string; subject_name?: string; updated_at: string }
+type AcademicDocument = { id: string; title: string; original_name: string; media_type: string; byte_size: number; status: 'queued' | 'processing' | 'ready' | 'failed'; subject_name?: string; created_at: string }
+type GeneratedStudyQuestion = { type: string; question: string; options?: string[]; answer: string; explanation?: string; source?: string }
+type GeneratedStudyMaterial = {
+  title?: string
+  cards?: Array<{ question: string; answer: string; source?: string }>
+  keyPoints?: string[]
+  sections?: Array<{ heading: string; text: string; source?: string }>
+  takeaways?: string[]
+  questions?: GeneratedStudyQuestion[]
+  nodes?: Array<{ id: string; label: string; group?: string }>
+  links?: Array<{ from: string; to: string; label: string }>
+}
+type StudyMaterialResult = { document: { title: string }; tool: string; material: GeneratedStudyMaterial }
+type Task = { id: string; title: string; task_type: string; due_date?: string; completed: number; subject_id?: string; subject_name?: string }
+type TimetableEntry = { id: string; title: string; entry_type: 'class' | 'rest'; weekday: number; start_time: string; end_time: string; reminder_minutes: number; subject_id?: string; subject_name?: string }
+type Assessment = { id: string; title: string; topic: string; difficulty: string; duration_minutes: number; subject_name?: string; created_at: string }
+type Attempt = { id: string; score: number; total: number; submitted_at: string; title: string; topic: string; subject_name?: string }
+type Mastery = { id: string; subject_id: string; subject_name: string; topic_id: string; topic: string; objective: string; mastery_score: number; attempts: number; last_assessed_at?: string; prerequisiteBlocked?: boolean; nextAction?: string; reason?: string; estimatedMinutes?: number }
+type LearningRecommendation = Mastery & {
+  prerequisiteBlocked: boolean
+  prerequisite: { topic: string; masteryScore: number; ready: boolean } | null
+  nextAction: string
+  reason: string
+  estimatedMinutes: number
+}
+type LearningPlan = {
+  recommendations: LearningRecommendation[]
+  summary: { topics: number; strong: number; developing: number; needsSupport: number }
+}
+type Dashboard = {
+  subjects: Subject[]
+  metrics: { subjects: number; completedAssessments: number; averageScore: number; activeTasks: number }
+  upcoming: Task[]; recent: Attempt[]; conversations: Conversation[]; lessonsCompleted: number
+}
+type SuperAdminData = {
+  metrics: { institutions: number; users: number; activeUsers: number; suspendedUsers: number; unverifiedUsers: number; students: number; educators: number; administrators: number; activities: number; activeSubscriptions: number; trialUsers: number; graceUsers: number; expiredSubscriptions: number; monthlyRecurringRevenueMinor: number; revenueMinor: number; aiInputTokens: number; aiOutputTokens: number }
+  institutions: Array<{ id: string; name: string; country_code: string; timezone: string; created_at: string; member_count: number; student_count: number; educator_count: number; administrator_count: number; class_count: number; student_chat_enabled: number }>
+  users: Array<{ id: string; email: string; display_name: string; account_status: string; created_at: string; roles: string[]; institutions: string[] }>
+  academic: Array<{ id: string; name: string; students: number; assessments: number; average_score: number }>
+  activity: Array<{ day: string; events: number }>
+  operations: { nodeVersion: string; uptimeSeconds: number; memoryBytes: number; databaseFile: string; databaseSizeBytes: number; databaseWalSizeBytes: number; journalMode: string; schemaVersion: string; activeSessions: number; queuedDocuments: number; processingDocuments: number; failedDocuments: number; failedPayments: number; eventsLast24Hours: number }
+  audit: Array<{ id: string; action: string; resource_type: string; resource_id?: string; metadata_json: string; created_at: string; actor: string }>
+  settings: Array<{ setting_key: string; setting_value: string }>
+}
+type SpeechRecognitionResult = { transcript: string }
+type SpeechRecognitionEvent = { results: ArrayLike<ArrayLike<SpeechRecognitionResult>> }
+type SpeechRecognitionInstance = {
+  continuous: boolean; interimResults: boolean; lang: string; onresult: ((event: SpeechRecognitionEvent) => void) | null
+  onerror: ((event: { error: string }) => void) | null; onend: (() => void) | null; start: () => void; stop: () => void
+}
+type WindowWithSpeech = Window & {
+  SpeechRecognition?: new () => SpeechRecognitionInstance
+  webkitSpeechRecognition?: new () => SpeechRecognitionInstance
+}
+class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message)
+    this.name = 'ApiError'
+  }
+}
+declare global {
+  interface Window {
+    desktopTutor?: {
+      setIdentity: (displayName: string, tutorName: string, authenticated: boolean) => void
+      saveOpenAiApiKey?: (apiKey: string) => Promise<{ configured: boolean }>
+      disconnectOpenAiApiKey?: () => Promise<{ configured: boolean }>
+      onOpenTutor: (callback: () => void) => () => void
+    }
+  }
+}
+
+const API = async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
+  const headers = new Headers(init.headers)
+  if (!headers.has('Content-Type') && !(init.body instanceof Blob)) headers.set('Content-Type', 'application/json')
+  let response: Response
+  try {
+    response = await fetch(`/api${path}`, { ...init, credentials: 'same-origin', headers })
+  } catch {
+    throw new Error('Cannot reach the app server. In the project folder, run “npm run dev”, then refresh this page.')
+  }
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) throw new ApiError(payload.error || 'Something went wrong. Please try again.', response.status)
+  return payload as T
+}
+const request = (method: string, body?: unknown): RequestInit => ({
+  method,
+  ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+})
+const prepareImageDataUrl = async (file: File, maxBytes: number) => {
+  if (!file.type.startsWith('image/')) throw new Error('Choose an image file.')
+  if (file.size > 12 * 1024 * 1024) throw new Error('Choose an image smaller than 12 MB.')
+  let bitmap: ImageBitmap
+  try { bitmap = await createImageBitmap(file) }
+  catch { throw new Error('This image format cannot be opened here. Please use JPEG, PNG, or WebP.') }
+  try {
+    const canvas = document.createElement('canvas')
+    const context = canvas.getContext('2d')
+    if (!context) throw new Error('This browser cannot prepare the image for upload.')
+    for (const longestEdge of [1600, 1200, 900, 640]) {
+      const scale = Math.min(1, longestEdge / Math.max(bitmap.width, bitmap.height))
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale))
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale))
+      context.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+      for (const quality of [0.82, 0.7, 0.58, 0.46]) {
+        const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob((result) => {
+          if (result) resolve(result)
+          else reject(new Error('The image could not be compressed.'))
+        }, 'image/jpeg', quality))
+        if (blob.size <= maxBytes) {
+          return await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader()
+            reader.onload = () => typeof reader.result === 'string' ? resolve(reader.result) : reject(new Error('The image could not be prepared.'))
+            reader.onerror = () => reject(new Error('The image could not be prepared.'))
+            reader.readAsDataURL(blob)
+          })
+        }
+      }
+    }
+  } finally { bitmap.close() }
+  throw new Error(`This image is too large to upload. Choose a smaller image (under ${Math.floor(maxBytes / 1024)} KB after compression).`)
+}
+const initials = (name: string) => name.split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase() || 'S'
+const EAST_AFRICA_TIME_ZONE = 'Africa/Nairobi'
+const EAST_AFRICA_OFFSET_MS = 3 * 60 * 60 * 1000
+const eastAfricaClock = (date = new Date()) => new Date(date.getTime() + EAST_AFRICA_OFFSET_MS)
+const eastAfricaHour = (date = new Date()) => Number(new Intl.DateTimeFormat('en-GB', {
+  timeZone: EAST_AFRICA_TIME_ZONE,
+  hour: '2-digit',
+  hourCycle: 'h23',
+}).format(date))
+const formatEastAfricaDate = (date: Date, options: Intl.DateTimeFormatOptions) => date.toLocaleDateString(undefined, { ...options, timeZone: EAST_AFRICA_TIME_ZONE })
+const formattedDate = (date: string) => formatEastAfricaDate(new Date(date), { month: 'short', day: 'numeric' })
+const friendlyDate = (date: string) => {
+  const value = new Date(`${date}T12:00:00+03:00`)
+  return formatEastAfricaDate(value, { weekday: 'short', month: 'short', day: 'numeric' })
+}
+const dateTimeInputValue = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16)
+const weekdays = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday']
+const shortWeekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']
+const educationLevelOptions = [
+  { value: 'early_childhood', label: 'Early childhood / lower classes' },
+  { value: 'primary', label: 'Primary school' },
+  { value: 'secondary', label: 'Secondary / high school' },
+  { value: 'technical_vocational', label: 'Technical and vocational training' },
+  { value: 'college', label: 'College' },
+  { value: 'polytechnic', label: 'Polytechnic' },
+  { value: 'university', label: 'University' },
+  { value: 'postgraduate', label: 'Postgraduate studies' },
+  { value: 'professional', label: 'Professional training' },
+  { value: 'adult_continuing', label: 'Adult and continuing education' },
+  { value: 'independent', label: 'Independent learning' },
+]
+const institutionTypeOptions = [
+  { value: 'early_learning_centre', label: 'Early learning centre' },
+  { value: 'primary_school', label: 'Primary school' },
+  { value: 'secondary_school', label: 'Secondary / high school' },
+  { value: 'technical_vocational_institute', label: 'Technical / vocational institute' },
+  { value: 'college', label: 'College' },
+  { value: 'polytechnic', label: 'Polytechnic' },
+  { value: 'university', label: 'University' },
+  { value: 'professional_institute', label: 'Professional institute' },
+  { value: 'adult_learning_centre', label: 'Adult learning centre' },
+  { value: 'independent', label: 'Independent learning' },
+]
+const portalRoles: Array<{ value: Role; label: string; description: string }> = [
+  { value: 'student', label: 'Student learner', description: 'Lessons, notes, practice, exams and mastery.' },
+  { value: 'parent', label: 'Parent / guardian', description: 'Learner wellbeing, progress and communication.' },
+  { value: 'teacher', label: 'Teacher / lecturer', description: 'Classes, resources, assessments and feedback.' },
+  { value: 'tutor', label: 'Tutor / mentor', description: 'One-to-one teaching plans and interventions.' },
+  { value: 'content_manager', label: 'Content manager', description: 'Curriculum resources, documents and quality review.' },
+  { value: 'administrator', label: 'Institution administrator', description: 'Users, programmes, reports and institution settings.' },
+  { value: 'registrar', label: 'Registrar', description: 'Enrolment records, academic programmes and learner records.' },
+  { value: 'admissions_officer', label: 'Admissions officer', description: 'Applications, onboarding and applicant communications.' },
+  { value: 'finance_officer', label: 'Finance officer', description: 'Fees, subscriptions, invoices and institution revenue.' },
+  { value: 'safeguarding_officer', label: 'Safeguarding officer', description: 'Learner wellbeing, incidents and confidential follow-up.' },
+  { value: 'super_admin', label: 'Platform super admin', description: 'Multi-institution oversight and platform operations.' },
+]
+
+const navGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
+  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
+  { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
+  { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
+]
+const higherEducationNavGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Academic dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
+  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
+  { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Fees & billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
+  { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
+]
+const teacherNavGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Teacher dashboard', icon: LayoutDashboard }] },
+  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
+]
+const parentNavGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Parent dashboard', icon: LayoutDashboard }] },
+  { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
+]
+const contentManagerNavGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Content workspace', icon: LayoutDashboard }] },
+  { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
+]
+const institutionAdminRoles: Role[] = ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer']
+const aiGeneratedServicePages = new Set(['tutor', 'laboratories', 'exams', 'class-cats', 'chats'])
+const adminNavGroups = [
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Admin overview', icon: LayoutDashboard }] },
+  { heading: 'INSTITUTION', items: [{ id: 'institutions', label: 'Institution & collaborations', icon: Building2, badge: 'NEW' }] },
+  { heading: 'FINANCE', items: [{ id: 'finance', label: 'Finance dashboard', icon: CreditCard }] },
+]
+const financeNavGroups = [
+  { heading: 'FINANCE', items: [{ id: 'finance', label: 'Finance dashboard', icon: LayoutDashboard }, { id: 'settings', label: 'Billing settings', icon: CreditCard }] },
+]
+const safeguardingNavGroups = [
+  { heading: 'SAFEGUARDING', items: [{ id: 'dashboard', label: 'Wellbeing overview', icon: LayoutDashboard }, { id: 'notes', label: 'Confidential resources', icon: ShieldAlert }] },
+]
+const superAdminNavGroups = [
+  { heading: 'PLATFORM', items: [{ id: 'dashboard', label: 'Global overview', icon: ShieldCheck }, { id: 'super-operations', label: 'Server & database', icon: Activity }] },
+  { heading: 'GOVERNANCE', items: [{ id: 'super-schools', label: 'Schools & school admins', icon: Building2 }, { id: 'super-institutions', label: 'Institution directory', icon: Users }, { id: 'super-users', label: 'Users & permissions', icon: Users }] },
+  { heading: 'OVERSIGHT', items: [{ id: 'super-academic', label: 'Academic performance', icon: TrendingUp }, { id: 'super-finance', label: 'Finance', icon: CreditCard }, { id: 'super-monthly-bills', label: 'Monthly bills', icon: CalendarDays }, { id: 'super-rewards', label: 'Academic rewards', icon: Award }] },
+  { heading: 'SECURITY & CONFIGURATION', items: [{ id: 'super-audit', label: 'Audit trails', icon: FileText }, { id: 'super-config', label: 'Platform configuration', icon: Settings2 }] },
+]
+const pageTitles: Record<string, string> = {
+  dashboard: 'Your learning space', tutor: 'AI tutor', chats: 'Class chats', subjects: 'My subjects', exams: 'Exams & CATs',
+  notes: 'My notes', planner: 'Study planner', timetable: 'My timetable', progress: 'Your progress',
+  billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
+  'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
+  'super-operations': 'Server & database', 'super-institutions': 'Institution oversight',
+  'super-schools': 'Schools & school administrators',
+  'super-users': 'User management', 'super-academic': 'Academic oversight',
+  'super-finance': 'Finance oversight', 'super-monthly-bills': 'Monthly bills', 'super-rewards': 'Reward administration', 'super-audit': 'Audit trails', 'academic-rewards': 'My Academic Rewards',
+  assignments: 'Assignments', projects: 'Projects & research',
+  'super-config': 'Platform configuration',
+  'admin-reports': 'Institution reports',
+}
+const rolePageOptions: Array<{ label: string; roles: Role[]; icon: typeof BookOpen }> = [
+  { label: 'Student page', roles: ['student'], icon: BookOpen },
+  { label: 'Teacher page', roles: ['teacher', 'lecturer', 'tutor'], icon: Users },
+  { label: 'Parent page', roles: ['parent'], icon: UserPlus },
+]
+const subjectColors = ['#5b59d6', '#1d9973', '#d07a35', '#c45174', '#3f79c7', '#8661b3']
+
+function App() {
+  const [user, setUser] = useState<User | null>(null)
+  const [checking, setChecking] = useState(true)
+  const [authScreen, setAuthScreen] = useState<'welcome' | 'login' | 'register'>('login')
+  const [authError, setAuthError] = useState('')
+  const [page, setPage] = useState('dashboard')
+  const [mobileNav, setMobileNav] = useState(false)
+  const [darkMode, setDarkMode] = useState(localStorage.getItem('tutor-theme') === 'dark')
+  const [toast, setToast] = useState<ToastNotice | null>(null)
+  const [sessionAnimation, setSessionAnimation] = useState<{ kind: 'welcome' | 'exit'; name: string } | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [premiumAccessRestricted, setPremiumAccessRestricted] = useState(false)
+  const premiumAccessAvailable = useRef<boolean | null>(null)
+  const [dashboard, setDashboard] = useState<Dashboard | null>(null)
+  const [subjects, setSubjects] = useState<Subject[]>([])
+  const [conversations, setConversations] = useState<Conversation[]>([])
+  const [unreadChats, setUnreadChats] = useState(0)
+  const [notes, setNotes] = useState<Note[]>([])
+  const [documents, setDocuments] = useState<AcademicDocument[]>([])
+  const [tasks, setTasks] = useState<Task[]>([])
+  const [timetable, setTimetable] = useState<TimetableEntry[]>([])
+  const [remindersEnabled, setRemindersEnabled] = useState(false)
+  const [assessments, setAssessments] = useState<Assessment[]>([])
+  const [attempts, setAttempts] = useState<Attempt[]>([])
+  const [mastery, setMastery] = useState<Mastery[]>([])
+  const [activityOverviews, setActivityOverviews] = useState<ActivityOverview[]>([])
+  const [learningAccess, setLearningAccess] = useState<LearningAccess>({ teacherLinkRequired: false, teacherLinked: false, classes: [] })
+  const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
+  const [educationExperience, setEducationExperience] = useState<EducationExperience | null>(null)
+  const [videoTopic, setVideoTopic] = useState('')
+  const [activeRole, setActiveRole] = useState<Role>('student')
+  const studentChatDisabled = activeRole === 'student' && memberships.some((membership) => membership.student_chat_enabled === 0)
+  const [superAdminContext, setSuperAdminContext] = useState(false)
+  const [aiConfigured, setAiConfigured] = useState(false)
+  const [search, setSearch] = useState('')
+  const [modal, setModal] = useState<'subject' | 'note' | 'task' | 'exam' | 'timetable' | null>(null)
+  const firedReminders = useRef(new Set<string>())
+  const sessionAnimationTimer = useRef<number | null>(null)
+  const toastTimer = useRef<number | null>(null)
+  const toastSequence = useRef(0)
+
+  useEffect(() => {
+    if (!user || !['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole)
+      || (activeRole === 'student' && studentChatDisabled)
+      || (activeRole === 'student' && learningAccess.teacherLinkRequired && !learningAccess.teacherLinked)) {
+      setUnreadChats(0)
+      return
+    }
+    let active = true
+    const refreshUnread = () => API<{ unread: number }>('/chat/unread')
+      .then(({ unread }) => { if (active) setUnreadChats(unread) })
+      .catch((error) => { if (active) console.error('Could not refresh chat notifications:', error) })
+    void refreshUnread()
+    const timer = window.setInterval(refreshUnread, 5000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [user, activeRole, learningAccess, studentChatDisabled])
+
+  useEffect(() => {
+    window.desktopTutor?.setIdentity(user?.displayName || '', user?.tutorName || 'Alex', Boolean(user))
+  }, [user])
+  useEffect(() => window.desktopTutor?.onOpenTutor(() => {
+    setPage('tutor')
+    setSearch('')
+  }), [])
+  const notify = useCallback((message: string, kind: ToastKind = 'info') => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+    const id = ++toastSequence.current
+    setToast({ id, message, kind })
+    toastTimer.current = window.setTimeout(() => {
+      setToast((current) => current?.id === id ? null : current)
+      toastTimer.current = null
+    }, 4200)
+  }, [])
+  useEffect(() => () => {
+    if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+  }, [])
+  const signOut = useCallback((animate = false, name = 'friend') => {
+    if (sessionAnimationTimer.current !== null) {
+      window.clearTimeout(sessionAnimationTimer.current)
+      sessionAnimationTimer.current = null
+    }
+    const finish = () => {
+      void fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' }).catch((error) => {
+        console.error('Could not complete the sign-out request:', error)
+      })
+      setSessionAnimation(null)
+      setUser(null)
+      setDashboard(null)
+      setPremiumAccessRestricted(false)
+      premiumAccessAvailable.current = null
+      setActiveRole('student')
+      setSuperAdminContext(false)
+      setAuthScreen('login')
+    }
+    if (animate) {
+      setSessionAnimation({ kind: 'exit', name })
+      sessionAnimationTimer.current = window.setTimeout(finish, 1250)
+      return
+    }
+    finish()
+  }, [])
+  useEffect(() => () => {
+    if (sessionAnimationTimer.current !== null) window.clearTimeout(sessionAnimationTimer.current)
+  }, [])
+  const refreshData = useCallback(async (allowPremiumRequests = premiumAccessAvailable.current !== false) => {
+    try {
+      const loadPremiumResource = async <T,>(path: string, fallback: T): Promise<T> => {
+        if (!allowPremiumRequests) {
+          setPremiumAccessRestricted(true)
+          return fallback
+        }
+        try {
+          return await API<T>(path)
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 402) {
+            setPremiumAccessRestricted(true)
+            return fallback
+          }
+          throw error
+        }
+      }
+      const [dashboardData, subjectData, conversationData, noteData, documentData, taskData, timetableData, examData, progressData, health] = await Promise.all([
+        API<Dashboard>('/dashboard'), API<{ subjects: Subject[] }>('/subjects'), API<{ conversations: Conversation[] }>('/conversations'),
+        API<{ notes: Note[] }>('/notes'), loadPremiumResource('/documents', { documents: [] as AcademicDocument[] }), API<{ tasks: Task[] }>('/tasks'), API<{ entries: TimetableEntry[] }>('/timetable'), loadPremiumResource('/assessments', { assessments: [] as Assessment[] }),
+        loadPremiumResource('/progress', { attempts: [] as Attempt[], mastery: [] as Mastery[], activities: [] as ActivityOverview[] }), fetch('/api/health').then((r) => r.json()),
+      ])
+      setDashboard(dashboardData)
+      setSubjects(subjectData.subjects)
+      setConversations(conversationData.conversations)
+      setNotes(noteData.notes)
+      setDocuments(documentData.documents)
+      setTasks(taskData.tasks)
+      setTimetable(timetableData.entries)
+      setAssessments(examData.assessments)
+      setAttempts(progressData.attempts)
+      setMastery(progressData.mastery)
+      setActivityOverviews(progressData.activities)
+      setAiConfigured(Boolean(health.aiConfigured))
+      if (allowPremiumRequests) setPremiumAccessRestricted(false)
+    } catch (error) {
+      if (error instanceof Error && error.message.toLowerCase().includes('session')) signOut()
+      else notify(error instanceof Error ? error.message : 'Could not load your learning data.', 'error')
+    }
+  }, [notify, signOut])
+  useEffect(() => {
+    if (!user || activeRole !== 'student' || page !== 'progress' || premiumAccessRestricted) return
+    let active = true
+    const refreshActivities = () => API<{ activities: ActivityOverview[] }>('/progress')
+      .then((result) => { if (active) setActivityOverviews(result.activities) })
+      .catch((error) => { if (active) console.error('Could not refresh learner activity overviews:', error) })
+    void refreshActivities()
+    const timer = window.setInterval(refreshActivities, 5000)
+    return () => { active = false; window.clearInterval(timer) }
+  }, [user?.id, activeRole, page, premiumAccessRestricted])
+  const refreshAccess = useCallback(async (preferredRole?: Role) => {
+    const result = await API<{
+      memberships?: InstitutionMembership[]
+      learningAccess?: LearningAccess
+      user?: Pick<User, 'educationSector'>
+      subscription?: { state?: string }
+      aiAccess?: { mode?: string; unrestricted?: boolean; trialDays?: number }
+      experience?: EducationExperience
+    }>('/access')
+    if (!result || typeof result !== 'object') {
+      throw new Error('The server returned an invalid account access response. Please try again.')
+    }
+    const currentMemberships = Array.isArray(result.memberships) ? result.memberships : []
+    let currentLearningAccess = result.learningAccess
+    if (currentLearningAccess) {
+      if (
+        typeof currentLearningAccess.teacherLinkRequired !== 'boolean'
+        || typeof currentLearningAccess.teacherLinked !== 'boolean'
+        || !Array.isArray(currentLearningAccess.classes)
+      ) {
+        throw new Error('The server returned invalid school access settings. Please try again.')
+      }
+    } else {
+      const schoolSectors = new Set(['early_childhood', 'primary', 'secondary'])
+      const requiresTeacherLink = schoolSectors.has(result.user?.educationSector || '')
+        || currentMemberships.some((membership) => schoolSectors.has(membership.institution_education_sector || ''))
+      currentLearningAccess = { teacherLinkRequired: requiresTeacherLink, teacherLinked: false, classes: [] }
+      if (requiresTeacherLink) {
+        try {
+          const legacyAccess = await API<LearningAccess>('/school/link-status')
+          if (
+            typeof legacyAccess.teacherLinkRequired === 'boolean'
+            && typeof legacyAccess.teacherLinked === 'boolean'
+            && Array.isArray(legacyAccess.classes)
+          ) {
+            currentLearningAccess = legacyAccess
+          }
+        } catch (error) {
+          if (!(error instanceof Error) || !/does not exist|not found/i.test(error.message)) throw error
+        }
+      }
+    }
+    setMemberships(currentMemberships)
+    setEducationExperience(result.experience || null)
+    setLearningAccess(currentLearningAccess)
+    const subscriptionState = result.subscription?.state
+    const premiumAccess = result.aiAccess?.unrestricted === true
+      ? true
+      : typeof subscriptionState === 'string'
+        ? ['TRIAL_ACTIVE', 'ACTIVE'].includes(subscriptionState)
+        : null
+    premiumAccessAvailable.current = premiumAccess
+    setPremiumAccessRestricted(premiumAccess === false)
+    const availableRoles = [...new Set(currentMemberships.map((membership) => membership.role as Role))]
+    const rolePriority: Role[] = ['super_admin', 'administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer', 'content_manager', 'teacher', 'lecturer', 'tutor', 'parent', 'student']
+    const highestAssignedRole = rolePriority.find((role) => availableRoles.includes(role))
+    setSuperAdminContext(availableRoles.includes('super_admin'))
+    setActiveRole((current) => availableRoles.includes('super_admin')
+      ? 'super_admin'
+      : preferredRole && availableRoles.includes(preferredRole)
+        ? preferredRole
+        : current !== 'student' && availableRoles.includes(current)
+          ? current
+          : highestAssignedRole || 'student')
+    return { learningAccess: currentLearningAccess, premiumAccess }
+  }, [])
+  const refreshLearningAccess = useCallback(async () => {
+    const access = await refreshAccess()
+    if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false)
+  }, [refreshAccess, refreshData])
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = darkMode ? 'dark' : 'light'
+    localStorage.setItem('tutor-theme', darkMode ? 'dark' : 'light')
+  }, [darkMode])
+  useEffect(() => {
+    if (['/verify-email', '/reset-password', '/forgot-password'].includes(window.location.pathname)) {
+      setChecking(false)
+      return
+    }
+    API<{ user: User }>('/me').then(async ({ user: current }) => {
+      const access = await refreshAccess()
+      setUser(current)
+      if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false)
+    }).catch((error) => {
+      signOut()
+      if (error instanceof Error && !/sign in|session/i.test(error.message)) {
+        setAuthScreen('login')
+        setAuthError(error.message)
+      }
+    }).finally(() => setChecking(false))
+  }, [refreshData, signOut])
+  useEffect(() => {
+    if (!user) {
+      setRemindersEnabled(false)
+      return
+    }
+    setRemindersEnabled(localStorage.getItem(`tutor-reminders-${user.id}`) === 'on')
+  }, [user])
+  useEffect(() => {
+    if (!user || !remindersEnabled || !timetable.length) return
+    const checkReminders = () => {
+      const now = eastAfricaClock()
+      for (const entry of timetable) {
+        const daysUntil = (entry.weekday - now.getUTCDay() + 7) % 7
+        const [hour, minute] = entry.start_time.split(':').map(Number)
+        const startsAt = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysUntil, hour, minute))
+        if (startsAt <= now) startsAt.setUTCDate(startsAt.getUTCDate() + 7)
+        const reminderAt = new Date(startsAt.getTime() - entry.reminder_minutes * 60_000)
+        if (now < reminderAt || now.getTime() > startsAt.getTime() + 60_000) continue
+        const key = `${entry.id}:${startsAt.toDateString()}`
+        if (firedReminders.current.has(key)) continue
+        firedReminders.current.add(key)
+        const minutes = Math.ceil((startsAt.getTime() - now.getTime()) / 60_000)
+        const detail = entry.entry_type === 'rest'
+          ? `${entry.title} starts ${minutes <= 1 ? 'now' : `in ${minutes} minutes`}. Take a moment to recharge.`
+          : `${entry.title}${entry.subject_name ? ` · ${entry.subject_name}` : ''} starts ${minutes <= 1 ? 'now' : `in ${minutes} minutes`}.`
+        notify(detail)
+        if ('Notification' in window && Notification.permission === 'granted') {
+          const notification = new Notification(entry.entry_type === 'rest' ? 'Time for a break' : 'Your class is coming up', {
+            body: detail,
+            tag: key,
+            icon: '/robot.svg',
+          })
+          notification.onclick = () => {
+            window.focus()
+            navigate('timetable')
+            notification.close()
+          }
+        }
+      }
+      if (firedReminders.current.size > 200) firedReminders.current.clear()
+    }
+    checkReminders()
+    const timer = window.setInterval(checkReminders, 15_000)
+    return () => window.clearInterval(timer)
+  }, [user, timetable, remindersEnabled, notify])
+
+  const handleAuth = async (email: string, password: string, mode: 'login' | 'register', displayName = '', role = 'student') => {
+    setLoading(true)
+    setAuthError('')
+    try {
+      const result = await API<{ user: User; role?: Role; emailVerificationMessage?: string }>(`/auth/${mode}`, request('POST', { email, password, displayName, role }))
+      const access = await refreshAccess(mode === 'register' ? result.role : undefined)
+      setUser(result.user)
+      setAuthScreen('welcome')
+      if (mode === 'login') {
+        if (sessionAnimationTimer.current !== null) window.clearTimeout(sessionAnimationTimer.current)
+        setSessionAnimation({ kind: 'welcome', name: result.user.displayName || 'learner' })
+        sessionAnimationTimer.current = window.setTimeout(() => {
+          setSessionAnimation(null)
+          sessionAnimationTimer.current = null
+        }, 2300)
+      }
+      if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) {
+        await refreshData(access.premiumAccess !== false)
+      }
+      notify(mode === 'register'
+        ? result.emailVerificationMessage || 'Your account was created.'
+        : `Welcome back${result.user.displayName ? `, ${result.user.displayName}` : ''}.`, 'success')
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : 'Could not sign in.')
+    } finally { setLoading(false) }
+  }
+  const navigate = (next: string) => { setPage(next); setMobileNav(false); setSearch('') }
+  const visibleNavGroups = ['teacher', 'lecturer', 'tutor'].includes(activeRole)
+    ? teacherNavGroups
+    : activeRole === 'parent'
+      ? parentNavGroups
+      : activeRole === 'content_manager'
+        ? contentManagerNavGroups
+      : activeRole === 'super_admin'
+        ? superAdminNavGroups
+        : activeRole === 'finance_officer'
+          ? financeNavGroups
+          : activeRole === 'safeguarding_officer'
+            ? safeguardingNavGroups
+            : institutionAdminRoles.includes(activeRole)
+              ? adminNavGroups
+              : activeRole === 'student' && educationExperience?.showInstitutionalUnits
+                ? higherEducationNavGroups
+                : navGroups
+  const assignedRoles = new Set(memberships.map((membership) => membership.role as Role))
+  const assignedPortalPages = rolePageOptions.flatMap((option) => {
+    const role = option.roles.find((candidate) => assignedRoles.has(candidate))
+    return role ? [{ ...option, role }] : []
+  })
+
+  const authLinkMode = window.location.pathname === '/verify-email'
+    ? 'verify'
+    : window.location.pathname === '/reset-password'
+      ? 'reset'
+      : window.location.pathname === '/forgot-password'
+        ? 'forgot'
+        : null
+  if (authLinkMode) return <AuthLinkPage mode={authLinkMode} />
+  if (checking) return <div className="boot-screen"><div className="brand-mark"><GraduationCap size={24} /></div><div className="loader-ring" /><span>Getting your learning space ready</span></div>
+  if (!user) return <><AuthScreen screen={authScreen} setScreen={(screen) => { setAuthError(''); setAuthScreen(screen) }} error={authError} onSubmit={handleAuth} loading={loading} />{sessionAnimation && <SessionAnimation kind={sessionAnimation.kind} name={sessionAnimation.name} />}</>
+  const restrictedAiPage = activeRole !== 'super_admin' && premiumAccessRestricted && aiGeneratedServicePages.has(page)
+
+  return (
+    <div className="app-shell">
+      {sessionAnimation && <SessionAnimation kind={sessionAnimation.kind} name={sessionAnimation.name} />}
+      {mobileNav && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
+      <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
+        <div className="sidebar-brand">
+          <div className="brand-mark"><GraduationCap size={21} strokeWidth={2.2} /></div>
+          <div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
+          <button className="icon-btn sidebar-close" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={18} /></button>
+        </div>
+        <button className="workspace-picker" onClick={() => navigate('settings')} title="Edit your education and programme">
+          <span className="university-mark"><GraduationCap size={16} /></span>
+          <span className="workspace-label"><strong>{user.university || 'My university'}</strong><small>{user.programme || `${portalRoles.find((item) => item.value === activeRole)?.label || 'Student'} workspace`}</small></span>
+          <ChevronDown size={15} />
+        </button>
+        {assignedPortalPages.length > 0 && <div className="workspace-role-switcher" aria-label="Assigned role pages">
+          {assignedPortalPages.map(({ label, role, roles: assignedTo, icon: Icon }) => (
+            <button
+              type="button"
+              key={label}
+              className={assignedTo.includes(activeRole) ? 'workspace-role-active' : ''}
+              aria-current={assignedTo.includes(activeRole) ? 'page' : undefined}
+              onClick={() => { setActiveRole(role); setPage('dashboard'); setMobileNav(false) }}
+            >
+              <Icon size={15} /><span>{label}</span>
+            </button>
+          ))}
+        </div>}
+        <nav className="primary-nav">
+          {visibleNavGroups.map((group) => (
+            <section key={group.heading} className="nav-group">
+              <p className="nav-heading">{group.heading}</p>
+              {group.items.map(({ id, label, icon: Icon, ...rest }) => (
+                id === 'chats' && activeRole === 'student' && (studentChatDisabled || (learningAccess.teacherLinkRequired && !learningAccess.teacherLinked))
+                  ? null
+                  :
+                <button key={id} onClick={() => navigate(id)} className={`nav-link ${page === id ? 'nav-active' : ''}`}>
+                  <Icon size={17} strokeWidth={1.8} /><span>{label}</span>
+                  {'badge' in rest && typeof rest.badge === 'string' && <span className="nav-badge">{rest.badge}</span>}
+                  {id === 'chats' && unreadChats > 0 && <span className="nav-badge chat-nav-badge">{unreadChats > 99 ? '99+' : unreadChats}</span>}
+                </button>
+              ))}
+            </section>
+          ))}
+        </nav>
+        <div className="sidebar-bottom">
+          {!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="study-tip"><div className="tip-icon"><BookOpen size={16} /></div><strong>A little progress adds up.</strong><p>Every focused session brings your goals closer.</p><button onClick={() => navigate('planner')}>Plan a study session <ArrowRight size={13} /></button></div>}
+          <div className="profile-menu">
+            <div className={`avatar ${user.profileImageData ? 'avatar-photo' : ''}`}>{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</div>
+            <div className="profile-identity"><strong>{user.displayName || 'Your profile'}</strong><span>{portalRoles.find((item) => item.value === activeRole)?.label || 'Personal account'}</span></div>
+            <button className="icon-btn logout-btn" onClick={() => signOut(true, user.displayName || 'friend')} title="Sign out"><LogOut size={16} /></button>
+          </div>
+        </div>
+      </aside>
+      <main className="main-panel">
+        <header className="topbar">
+          <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
+          <div className="topbar-actions">{!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="searchbox"><Search size={16} /><input placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Need a hand? Try the AI tutor or update your preferences in Settings.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
+        </header>
+        <div className="page-scroll"><div className="page-content" key={page}>
+          {restrictedAiPage && <AIServiceAccessGate onNavigate={navigate} />}
+          {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
+          {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
+          {page === 'dashboard' && <DashboardExperienceLinks role={activeRole} memberships={memberships} onNavigate={navigate} />}
+          {activeRole === 'super_admin' && page.startsWith('super-') && <SuperAdminPage section={page.slice('super-'.length)} />}
+          {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} onNavigate={navigate} />}
+          {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
+          {page === 'tutor' && !institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && !restrictedAiPage && <TutorPage user={user} conversations={conversations} subjects={subjects} onRefresh={refreshData} onError={notify} />}
+          {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <ChatPage api={API} userId={user.id} onError={notify} />)}
+          {page === 'subjects' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <SubjectsPage subjects={subjects} onAdd={() => setModal('subject')} onDelete={async (id) => { try { await API(`/subjects/${id}`, request('DELETE')); await refreshData(); notify('Subject removed.', 'success') } catch (e) { notify((e as Error).message, 'error') } }} />)}
+          {page === 'exams' && !restrictedAiPage && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : activeRole === 'student' && <ExamsPage subjects={subjects} assessments={assessments} onGenerate={() => setModal('exam')} onRefresh={refreshData} onError={notify} />)}
+          {page === 'notes' && (activeRole === 'super_admin' ? <SuperAdminPage section="audit" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <NotesPage notes={notes} documents={documents} search={search} onCreate={() => setModal('note')} onRefresh={refreshData} onError={notify} />)}
+          {page === 'planner' && activeRole === 'student' && <PlannerPage tasks={tasks} subjects={subjects} onCreate={() => setModal('task')} onRefresh={refreshData} onError={notify} />}
+          {page === 'timetable' && activeRole === 'student' && <TimetablePage entries={timetable} remindersEnabled={remindersEnabled} onRemindersChange={async () => {
+            if (remindersEnabled) {
+              setRemindersEnabled(false)
+              localStorage.setItem(`tutor-reminders-${user.id}`, 'off')
+              notify('Class and rest reminders paused.', 'success')
+              return
+            }
+            if (!('Notification' in window)) {
+              notify('This browser does not support desktop notifications. In-app reminders still work while the app is open.')
+              setRemindersEnabled(true)
+              localStorage.setItem(`tutor-reminders-${user.id}`, 'on')
+              return
+            }
+            let permission = Notification.permission
+            if (permission === 'default') permission = await Notification.requestPermission()
+            if (permission === 'denied') {
+              notify('Notifications are blocked for this site. Allow them in browser settings, then try again.', 'error')
+              return
+            }
+            setRemindersEnabled(true)
+            localStorage.setItem(`tutor-reminders-${user.id}`, 'on')
+            notify('Class and rest reminders are on while this app is open.', 'success')
+          }} onAdd={() => setModal('timetable')} onDelete={async (id) => {
+            try { await API(`/timetable/${id}`, request('DELETE')); await refreshData(); notify('Timetable entry removed.', 'success') }
+            catch (error) { notify((error as Error).message, 'error') }
+          }} />}
+          {page === 'progress' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : activeRole === 'student' && <ProgressPage attempts={attempts} mastery={mastery} subjects={subjects} metrics={dashboard?.metrics} activities={activityOverviews} />)}
+          {page === 'academic-rewards' && !restrictedAiPage && (activeRole === 'teacher' || activeRole === 'lecturer' || activeRole === 'tutor' ? <AcademicRewardsTeacher /> : activeRole === 'student' ? <AcademicRewardsStudent /> : activeRole === 'super_admin' ? <SuperAdminPage section="rewards" /> : null)}
+          {page === 'billing' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="statement" memberships={memberships} onError={notify} />}
+          {page === 'payments' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="payment" memberships={memberships} onError={notify} />}
+          {page === 'laboratories' && activeRole === 'student' && !restrictedAiPage && <LaboratoriesPage userId={user.id} />}
+          {page === 'library' && activeRole === 'student' && <LibraryPage subjects={subjects} />}
+          {page === 'videos' && activeRole === 'student' && <StudyVideosPage subjects={subjects} initialTopic={videoTopic} />}
+          {page === 'online-classes' && <OnlineClassesPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} onNotify={notify} />}
+          {page === 'assignments' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <AssignmentsPage role={activeRole} onNotify={notify} />}
+          {page === 'projects' && activeRole === 'student' && <ProjectsResearchPage onError={notify} />}
+          {page === 'class-cats' && !restrictedAiPage && <ClassCatsPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} />}
+          {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} onError={notify} />)}
+          {page === 'settings' && (activeRole === 'super_admin' ? <SuperAdminPage section="config" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : <SettingsPage user={user} role={activeRole} aiConfigured={aiConfigured} onAiConfiguredChange={setAiConfigured} onError={notify} onSave={async (updates) => { const result = await API<{ user: User }>('/profile', request('PATCH', updates)); setUser(result.user); const access = await refreshAccess(); if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false); else { setDashboard(null); setSubjects([]); setAttempts([]); setMastery([]) } notify('Your preferences have been saved.', 'success') }} />)}
+        </div><footer className="page-footer"><span>Built for curious minds.</span><span>University Tutor AI <i>·</i> Learn a little more every day</span></footer></div>
+      </main>
+      {modal && <Modal onClose={() => setModal(null)}><CreateForm kind={modal} subjects={subjects} onCancel={() => setModal(null)} onSave={async (data) => {
+        try {
+          if (modal === 'exam') {
+            const result = await API<{ assessment: Assessment }>('/assessments/generate', request('POST', data))
+            await refreshData()
+            setModal(null)
+            navigate('exams')
+            notify(`Practice assessment created: ${result.assessment.title}`, 'success')
+          } else {
+            const endpoint = modal === 'subject' ? '/subjects' : modal === 'note' ? '/notes' : modal === 'task' ? '/tasks' : '/timetable'
+            await API(endpoint, request('POST', data))
+            await refreshData()
+            setModal(null)
+            notify(modal === 'subject' ? 'Subject added to your workspace.' : modal === 'note' ? 'Note saved.' : modal === 'task' ? 'Study activity added.' : 'Weekly timetable entry saved.', 'success')
+          }
+        } catch (error) { notify(error instanceof Error ? error.message : 'Could not save your changes.', 'error') }
+      }} /></Modal>}
+      {page !== 'tutor' && <FloatingTutor user={user} onOpenTutor={() => navigate('tutor')} />}
+      {toast && <div key={toast.id} className={`toast toast-${toast.kind}`} role={toast.kind === 'error' ? 'alert' : 'status'} aria-live={toast.kind === 'error' ? 'assertive' : 'polite'}>
+        {toast.kind === 'success' ? <CheckCircle2 className="toast-status-icon" size={18} aria-hidden="true" /> : <CircleHelp className="toast-status-icon" size={18} aria-hidden="true" />}
+        <span>{toast.message}</span><button onClick={() => setToast(null)} aria-label="Dismiss"><X size={14} /></button>
+      </div>}
+    </div>
+  )
+}
+
+const authStories = [
+  {
+    image: '/auth-students-01.jpg',
+    alt: 'A group of university students smiling together outdoors.',
+    label: 'LEARN BETTER, TOGETHER',
+    heading: 'Big ideas feel brighter when you share them.',
+    description: 'Bring your questions. Leave with a little more confidence.',
+  },
+  {
+    image: '/auth-students-02.jpg',
+    alt: 'Students enjoying a study session together in a library.',
+    label: 'YOUR OWN LEARNING SPACE',
+    heading: 'Make every study session count.',
+    description: 'Clear explanations and practice, shaped around you.',
+  },
+  {
+    image: '/auth-students-03.jpg',
+    alt: 'Students taking part in a classroom lesson.',
+    label: 'GROW AT YOUR OWN PACE',
+    heading: 'There is always room for an aha moment.',
+    description: 'Explore new ideas and keep your learning moving forward.',
+  },
+]
+
+function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: 'welcome' | 'login' | 'register'; setScreen: (value: 'welcome' | 'login' | 'register') => void; error: string; onSubmit: (email: string, password: string, mode: 'login' | 'register', displayName?: string, role?: string) => Promise<void>; loading: boolean }) {
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [name, setName] = useState('')
+  const [role, setRole] = useState('student')
+  const [localError, setLocalError] = useState('')
+  const [activeStory, setActiveStory] = useState(0)
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+    const timer = window.setInterval(() => setActiveStory((current) => (current + 1) % authStories.length), 6000)
+    return () => window.clearInterval(timer)
+  }, [])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setLocalError('')
+    if (screen === 'register' && password.length < 10) { setLocalError('Your password needs at least 10 characters.'); return }
+    await onSubmit(email, password, screen === 'register' ? 'register' : 'login', name, role)
+  }
+  return <div className="auth-page auth-main-page">
+    <header className="auth-header"><div className="sidebar-brand"><div className="brand-mark"><GraduationCap size={21} /></div><div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div></div><button className="auth-header-link" onClick={() => setScreen(screen === 'login' ? 'register' : 'login')}>{screen === 'login' ? 'New here? Create an account' : 'Already learning with us? Sign in'} <ArrowRight size={15} /></button></header>
+    <div className="auth-layout">
+      <section className="auth-story" aria-label="A look at learning with Vester">
+        <div className="auth-story-slides">
+          {authStories.map((story, index) => <div className={`auth-story-slide${activeStory === index ? ' is-active' : ''}`} key={story.image} aria-hidden={activeStory !== index}>
+            <img src={story.image} alt={story.alt} />
+          </div>)}
+        </div>
+        <div className="auth-story-shade" />
+        <div className="auth-story-topline"><span className="auth-story-live-dot" /> YOUR PERSONAL UNIVERSITY TUTOR</div>
+        <div className="auth-story-copy" aria-live="polite">
+          <span className="auth-story-label">{authStories[activeStory].label}</span>
+          <h1>{authStories[activeStory].heading}</h1>
+          <p>{authStories[activeStory].description}</p>
+        </div>
+        <div className="auth-story-bottom">
+          <div className="auth-story-note"><span><BookOpen size={17} /></span><div><strong>Learn in your own way</strong><small>Thoughtful support, whenever you need it</small></div></div>
+          <div className="auth-story-dots" aria-label="Choose a student photo">
+            {authStories.map((story, index) => <button key={story.image} type="button" className={activeStory === index ? 'is-active' : ''} aria-label={`Show photo ${index + 1}: ${story.label.toLowerCase()}`} aria-pressed={activeStory === index} onClick={() => setActiveStory(index)} />)}
+          </div>
+        </div>
+      </section>
+      <section className="auth-card-wrap">
+        {screen === 'welcome' ? <div className="welcome-card"><div className="welcome-icon"><BookOpen size={22} /></div><span className="eyebrow">A BETTER WAY TO LEARN</span><h2>Make room for<br />that “aha” moment.</h2><p>Set up your personal learning space and meet a tutor who gets how you learn.</p><div className="feature-preview"><div><FileText size={15} /><span><strong>Notes library</strong><small>Upload and search your study materials</small></span></div><div><Target size={15} /><span><strong>Exams & CATs</strong><small>Practise with timed assessments</small></span></div><div><TrendingUp size={15} /><span><strong>Adaptive progress</strong><small>See mastery and your next focus</small></span></div></div><button className="button-primary button-full" onClick={() => setScreen('register')}>Create your free account <ArrowRight size={17} /></button><button className="button-quiet button-full" onClick={() => setScreen('login')}>I already have an account <ArrowUpRight size={15} /></button><div className="welcome-divider"><span />No credit card needed<span /></div><div className="security-note"><ShieldCheck size={14} /> Your account and learning data stay private</div></div> :
+          <form className="welcome-card auth-form" onSubmit={submit}><button type="button" className="back-link" onClick={() => setScreen('welcome')}><ArrowLeft size={14} /> Back</button><div className="welcome-icon"><GraduationCap size={22} /></div><span className="eyebrow">{screen === 'register' ? 'YOUR NEXT CHAPTER STARTS HERE' : 'GOOD TO HAVE YOU BACK'}</span><h2>{screen === 'register' ? <>Your learning space<br />starts right here.</> : <>Pick up where<br />you left off.</>}</h2><p>{screen === 'register' ? 'Create an account to make your own personal tutor experience.' : 'Sign in to continue your learning journey.'}</p>{(localError || error) && <div className="form-alert" role="alert">{localError || error}</div>}{screen === 'register' && <><label>Your name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="How should we call you?" autoComplete="name" /></label><label>What is your role?<select value={role} onChange={(e) => setRole(e.target.value)}><option value="student">Student</option><option value="teacher">Teacher / lecturer</option><option value="parent">Parent / guardian</option></select></label></>}<label>Email address<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@university.edu" autoComplete="email" /></label><label>Password<input type="password" required minLength={screen === 'register' ? 10 : 1} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={screen === 'register' ? 'At least 10 characters' : 'Your password'} autoComplete={screen === 'register' ? 'new-password' : 'current-password'} /></label><button className="button-primary button-full" type="submit" disabled={loading}>{loading ? <span className="button-spinner" /> : <>{screen === 'register' ? 'Create your account' : 'Sign in'} <ArrowRight size={17} /></>}</button><p className="switch-auth">{screen === 'register' ? 'Already have an account?' : 'New to Tutor AI?'} <button type="button" onClick={() => setScreen(screen === 'register' ? 'login' : 'register')}>{screen === 'register' ? 'Sign in' : 'Create one'}</button></p><span className="security-note"><ShieldCheck size={14} /> Your details stay private and secure</span></form>}
+        {screen === 'login' && <a className="switch-auth" href="/forgot-password">Forgot your password?</a>}
+      </section>
+    </div><div className="auth-footer"><span>© 2026 University Tutor AI</span><span>Thoughtful learning, designed around you</span></div>
+  </div>
+}
+
+function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
+  const token = new URLSearchParams(window.location.search).get('token') || ''
+  const [email, setEmail] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmation, setConfirmation] = useState('')
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(false)
+  const title = mode === 'verify' ? 'Verify your email' : mode === 'reset' ? 'Choose a new password' : 'Reset your password'
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setError('')
+    setMessage('')
+    if (mode === 'verify' && !token) {
+      setError('This verification link is missing its token. Request a new email and try again.')
+      return
+    }
+    if (mode === 'reset' && password !== confirmation) {
+      setError('The passwords do not match.')
+      return
+    }
+    setLoading(true)
+    try {
+      if (mode === 'verify') {
+        await API('/auth/verify-email', request('POST', { token }))
+        setMessage('Your email is verified. Full learning access is now active.')
+      } else if (mode === 'reset') {
+        await API('/auth/password-reset/confirm', request('POST', { token, password }))
+        setMessage('Your password has been updated. Sign in with your new password.')
+      } else {
+        const result = await API<{ message: string }>('/auth/password-reset/request', request('POST', { email }))
+        setMessage(result.message)
+      }
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The request could not be completed.')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <div className="auth-page">
+    <header className="auth-header">
+      <a className="sidebar-brand" href="/" aria-label="University Tutor AI home">
+        <div className="brand-mark"><GraduationCap size={21} /></div>
+        <div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
+      </a>
+    </header>
+    <main className="auth-token-layout">
+      <form className="welcome-card auth-form" onSubmit={submit}>
+        <div className="welcome-icon"><ShieldCheck size={22} /></div>
+        <span className="eyebrow">ACCOUNT SECURITY</span>
+        <h2>{title}</h2>
+        <p>{mode === 'verify' ? 'Confirm your email address to activate your learning access.' : mode === 'reset' ? 'Choose a secure password with at least 10 characters.' : 'Enter your email address and we will send reset instructions if an account exists.'}</p>
+        {error && <div className="form-alert" role="alert">{error}</div>}
+        {message && <div className="form-alert auth-success" role="status">{message}</div>}
+        {mode === 'forgot' && <label>Email address<input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>}
+        {mode === 'reset' && <>
+          <label>New password<input type="password" required minLength={10} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+          <label>Confirm new password<input type="password" required minLength={10} autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+        </>}
+        {!message && <button className="button-primary button-full" type="submit" disabled={loading}>
+          {loading ? <span className="button-spinner" /> : mode === 'verify' ? 'Verify email' : mode === 'reset' ? 'Update password' : 'Send reset instructions'}
+        </button>}
+        <a className="switch-auth" href="/">Return to sign in</a>
+      </form>
+    </main>
+  </div>
+}
+
+function SessionAnimation({ kind, name }: { kind: 'welcome' | 'exit'; name: string }) {
+  const isWelcome = kind === 'welcome'
+  return <div className={`session-overlay ${isWelcome ? 'session-overlay-welcome' : 'session-overlay-exit'}`} role="status" aria-live="polite">
+    <div className="session-orb session-orb-one" />
+    <div className="session-orb session-orb-two" />
+    <div className="session-card">
+      <div className="session-illustration" aria-hidden="true">
+        {isWelcome
+          ? <div className="welcome-learning-art"><BookOpen className="learning-book" size={76} strokeWidth={1.5} /><GraduationCap className="learning-cap" size={42} strokeWidth={1.7} /><CheckCircle2 className="learning-spark learning-spark-one" size={20} /><Target className="learning-spark learning-spark-two" size={15} /></div>
+          : <svg className="learner-walker" viewBox="0 0 64 64" fill="none"><circle className="walker-head" cx="30" cy="12" r="6" /><path className="walker-body" d="M30 20v19m0-14-12 9m12-9 12 8" /><path className="walker-leg walker-leg-back" d="m30 39-12 14" /><path className="walker-leg walker-leg-front" d="m30 39 13 13" /><path className="walker-bag" d="M39 25v13h9V27a2 2 0 0 0-2-2h-7Z" /></svg>}
+      </div>
+      <span className="session-eyebrow">{isWelcome ? 'YOUR NEXT CHAPTER' : 'SESSION COMPLETE'}</span>
+      <h2>{isWelcome ? `Welcome back, ${name}.` : `See you soon, ${name}.`}</h2>
+      <p>{isWelcome ? 'Your learning space is ready. Let’s make today count.' : 'You’re safely signed out. Keep your curiosity close.'}</p>
+      <div className="session-progress" aria-hidden="true"><span /></div>
+    </div>
+  </div>
+}
+
+function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { role: Role; onNavigate: (page: string) => void; onRoleChange?: (role: Role) => void }) {
+  const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
+  return <><PageHeading eyebrow="ROLE-BASED DASHBOARD" title={`${role.label} dashboard`} description={`Your workspace is tailored for ${role.description.toLowerCase()}`} action={onRoleChange ? <Button variant="secondary" onClick={() => onRoleChange('super_admin')}>Return to super admin</Button> : undefined} />
+    {activeRole === 'parent' && <GuardianInvitationsPanel />}
+    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
+    {activeRole === 'content_manager' && <><DashboardWelcome eyebrow="CONTENT WORKSPACE" title="Your content workspace." description="Institution-wide curriculum, document, and question-bank review tools are not currently connected to this role. Your dashboard will show them once your institution enables those workflows." icon={<BookOpen size={23} />} />
+      <section className="panel portal-note content-manager-notice"><span className="eyebrow">WORKSPACE STATUS</span><h3>No content review queues are assigned</h3><p>This role does not currently have a dedicated content-review API or queue. Contact your institution administrator to confirm the role assignment and enabled modules.</p></section>
+    </>}
+  </>
+}
+
+function DashboardExperienceLinks({ role, memberships, onNavigate }: { role: Role; memberships: InstitutionMembership[]; onNavigate: (page: string) => void }) {
+  const canOpenClassroom = ['student', 'teacher', 'lecturer', 'tutor'].includes(role)
+  const canManageCollaboration = institutionAdminRoles.includes(role)
+    || memberships.some((membership) => institutionAdminRoles.includes(membership.role as Role))
+  if (!canOpenClassroom && !canManageCollaboration) return null
+
+  return <section className="dashboard-experiences">
+    <div className="dashboard-experiences-heading"><div><span className="eyebrow">LEARN TOGETHER</span><h2>Classrooms & collaboration</h2></div></div>
+    <div className="dashboard-experiences-grid">
+      {canOpenClassroom && <DashboardClassroomCard onNavigate={onNavigate} />}
+      {canOpenClassroom && <article className="panel dashboard-experience-card">
+        <span className="dashboard-experience-icon"><CalendarDays size={18} /></span>
+        <div><span className="eyebrow">LIVE CLASSROOM</span><h3>Virtual classes & whiteboard</h3><p>Open your class schedule. The digital whiteboard appears when a teacher starts a class.</p></div>
+        <Button variant="secondary" onClick={() => onNavigate('online-classes')}>Open virtual classes <ArrowRight size={14} /></Button>
+      </article>}
+      {canOpenClassroom && <article className="panel dashboard-experience-card">
+        <span className="dashboard-experience-icon"><MessageCircle size={18} /></span>
+        <div><span className="eyebrow">CLASS COMMUNITY</span><h3>Class chats with Vester AI</h3><p>Open your class chat to ask Vester directly or mention @Vester in a conversation.</p></div>
+        <Button variant="secondary" onClick={() => onNavigate('chats')}>Open class chats <ArrowRight size={14} /></Button>
+      </article>}
+      {canManageCollaboration && <article className="panel dashboard-experience-card">
+        <span className="dashboard-experience-icon"><Building2 size={18} /></span>
+        <div><span className="eyebrow">INSTITUTION NETWORK</span><h3>Cross-institution collaborations</h3><p>Request a shared project with another institution and review incoming proposals.</p></div>
+        <Button variant="secondary" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button>
+      </article>}
+    </div>
+  </section>
+}
+
+function DashboardClassroomCard({ onNavigate }: { onNavigate: (page: string) => void }) {
+  const [sessions, setSessions] = useState<OnlineClassSession[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    API<{ sessions: OnlineClassSession[] }>('/online-classes')
+      .then(({ sessions: result }) => { if (active) setSessions(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load your class schedule.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+  const nextSession = sessions
+    .filter((session) => !session.ended_at)
+    .sort((left, right) => {
+      const leftStarted = left.started_at ? 0 : 1
+      const rightStarted = right.started_at ? 0 : 1
+      return leftStarted - rightStarted || new Date(left.starts_at).getTime() - new Date(right.starts_at).getTime()
+    })[0]
+  const live = Boolean(nextSession?.started_at)
+  return <article className="panel dashboard-experience-card dashboard-classroom-card">
+    <span className={`dashboard-experience-icon ${live ? 'dashboard-live-icon' : ''}`}><CalendarDays size={18} /></span>
+    <div><span className="eyebrow">{live ? 'CLASS IN PROGRESS' : 'NEXT CLASS'}</span>
+      {loading ? <h3>Checking your class schedule…</h3> : error ? <><h3>Class schedule unavailable</h3><p>{error}</p></> : nextSession
+        ? <><h3>{nextSession.title}</h3><p>{nextSession.class_name} · {nextSession.institution_name}</p><small>{live ? 'Your teacher has started this class. Open the schedule to join and see its whiteboard.' : `${new Date(nextSession.starts_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${nextSession.duration_minutes} min`}</small></>
+        : <><h3>No upcoming classes</h3><p>Scheduled online classes will appear here when your institution adds them.</p></>}
+    </div>
+    <Button variant="secondary" onClick={() => onNavigate('online-classes')}>{live ? 'Open live class' : 'View class schedule'} <ArrowRight size={14} /></Button>
+  </article>
+}
+
+function RewardsDashboardCard({ audience, onNavigate }: { audience: 'student' | 'teacher'; onNavigate: (page: string) => void }) {
+  const isTeacher = audience === 'teacher'
+  return <section className="panel reward-panel">
+    <div className="panel-heading">
+      <div>
+        <span className="eyebrow">{isTeacher ? 'CLASS RECOGNITION' : 'ACADEMIC RECOGNITION'}</span>
+        <h3>{isTeacher ? 'Academic rewards for your classes' : 'Track your academic rewards'}</h3>
+        <p>{isTeacher
+          ? 'Review class evidence, run VesterAI analysis, approve awards and manage student appeals.'
+          : 'See class reports and approved awards. Eligible awards can be requested for M-PESA withdrawal after teacher and finance review.'}</p>
+      </div>
+      <Award size={19} />
+    </div>
+    <Button onClick={() => onNavigate('academic-rewards')}>{isTeacher ? 'Open class rewards' : 'View my rewards'} <ArrowRight size={14} /></Button>
+  </section>
+}
+
+function TeacherClassesPanel() {
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [selectedStudentId, setSelectedStudentId] = useState('')
+  const [progress, setProgress] = useState<LearnerProgress | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    API<{ classes: typeof classes }>('/teacher/classes')
+      .then((result) => {
+        setClasses(result.classes)
+        const firstStudent = result.classes.flatMap((item) => item.students || [])[0]
+        setSelectedStudentId(firstStudent?.student_user_id || '')
+      })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load your class rosters.'))
+  }, [])
+  useEffect(() => {
+    if (!selectedStudentId) {
+      setProgress(null)
+      return
+    }
+    API<LearnerProgress>(`/teacher/students/${selectedStudentId}/progress`)
+      .then((result) => { setProgress(result); setError('') })
+      .catch((reason) => { setProgress(null); setError(reason instanceof Error ? reason.message : 'Could not load learner progress.') })
+  }, [selectedStudentId])
+  const learnerCount = new Set(classes.flatMap((item) => item.students || []).map((student) => student.student_user_id)).size
+  return <>
+    <DashboardWelcome eyebrow="TEACHING OVERVIEW" title="Every learner, moving forward." description="Your classes and learner progress are gathered here, ready for the next useful conversation." icon={<GraduationCap size={24} />} />
+    <div className="dashboard-role-metrics">
+      <MetricCard icon={<BookOpen size={17} />} label="Assigned classes" value={classes.length} note="Your teaching rosters" tint="violet" />
+      <MetricCard icon={<Users size={17} />} label="Learners" value={learnerCount} note="Across assigned classes" tint="mint" />
+      <MetricCard icon={<TrendingUp size={17} />} label="Average score" value={progress ? `${progress.metrics.averageScore}%` : '—'} note={progress ? `For ${progress.learner.displayName || 'selected learner'}` : 'Select a learner to review'} tint="amber" />
+    </div>
+    <section className="panel class-roster-manager teacher-classes-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR TEACHING ROSTERS</span><h3>Assigned classes</h3></div><GraduationCap size={18} /></div>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {classes.length ? <div className="teacher-dashboard-grid"><div>{classes.map((item) => <div className="teacher-class-card" key={item.id}><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.institution_name} · {(item.students || []).length} students</small>{(item.students || []).map((student) => <button className={`teacher-student-link ${student.student_user_id === selectedStudentId ? 'teacher-student-selected' : ''}`} key={student.student_user_id} onClick={() => setSelectedStudentId(student.student_user_id)}><span className="avatar avatar-small">{initials(student.display_name || student.email)}</span><span><strong>{student.display_name || student.email}</strong><small>{student.academic_level || student.email}</small></span><ChevronRight size={14} /></button>)}</div>)}</div>
+      {progress ? <LearnerProgressPanel progress={progress} /> : <div className="connection-hint">Select a learner from an assigned class to review their progress.</div>}
+    </div> : !error && <div className="connection-hint">An institution administrator will assign classes and student rosters here.</div>}
+    </section>
+  </>
+}
+
+function LearnerProgressPanel({ progress }: { progress: LearnerProgress }) {
+  return <section className="learner-report"><div className="learner-report-heading"><span className="eyebrow">LEARNER PROGRESS</span><h3>{progress.learner.displayName || progress.learner.email}</h3><p>{progress.learner.academicLevel || progress.learner.educationSector}</p></div>
+    <div className="learner-report-metrics"><article><strong>{progress.metrics.averageScore}%</strong><small>Average score</small></article><article><strong>{progress.metrics.completedAssessments}</strong><small>Completed practice</small></article><article><strong>{progress.metrics.practiceLast7Days}</strong><small>Last 7 days</small></article></div>
+    {progress.mastery.length > 0 && <div className="learner-report-section"><span className="eyebrow">TOPICS TO SUPPORT</span>{progress.mastery.slice(0, 5).map((topic) => <div className="learner-mastery-row" key={topic.id}><span><strong>{topic.topic}</strong><small>{topic.subject_name}</small></span><b>{Math.round(topic.mastery_score)}%</b><span className="learner-mastery-bar"><i style={{ width: `${Math.min(100, Math.max(0, topic.mastery_score))}%` }} /></span></div>)}</div>}
+    <div className="learner-report-section"><span className="eyebrow">RECENT PRACTICE</span>{progress.recentResults.length ? progress.recentResults.slice(0, 5).map((result) => <div className="learner-result-row" key={result.id}><span><strong>{result.title}</strong><small>{result.subject_name || result.topic} · {formattedDate(result.submitted_at)}</small></span><b>{result.score}/{result.total}</b></div>) : <div className="connection-hint">No completed practice results yet.</div>}</div>
+    {progress.activities?.length ? <div className="learner-report-section"><span className="eyebrow">ACTIVITY OVERVIEWS · ADVISORY</span>{progress.activities.slice(0, 5).map((activity) => <div className="learner-result-row" key={activity.id}><span><strong>{activity.title}</strong><small>{activity.overview_status === 'ready' ? activity.overview_text : activity.overview_status === 'failed' ? 'Overview unavailable; recorded activity remains available.' : 'AI overview is being prepared.'}</small></span><b>{activity.verification_status === 'verified' ? 'Verified' : 'Reported'}</b></div>)}</div> : null}
+  </section>
+}
+
+type OnlineClassSession = {
+  id: string
+  title: string
+  description: string
+  starts_at: string
+  duration_minutes: number
+  meeting_url: string
+  class_id: string
+  class_name: string
+  institution_name: string
+  teacher_name: string
+  started_at: string | null
+  ended_at: string | null
+  teacher_seconds: number
+  virtual_classroom_id?: string
+  my_attended_seconds?: number
+  my_attendance_active?: number
+}
+type OnlineClassAttendance = {
+  session: { id: string; title: string; started_at: string; ended_at: string; teacher_seconds: number }
+  summary: { total_students: number; fully_attended: number; partially_attended: number; did_not_attend: number }
+  attendance: Array<{
+    student_user_id: string
+    display_name: string
+    email: string
+    academic_level: string
+    attended_seconds: number
+    percentage: number
+    status: 'fully_attended' | 'partially_attended' | 'did_not_attend'
+  }>
+}
+
+function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNotify: (message: string, kind?: ToastKind) => void }) {
+  const [sessions, setSessions] = useState<OnlineClassSession[]>([])
+  const sessionsRef = useRef(sessions)
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [startsAt, setStartsAt] = useState(() => dateTimeInputValue(new Date(Date.now() + 60 * 60_000)))
+  const [durationMinutes, setDurationMinutes] = useState(45)
+  const [meetingUrl, setMeetingUrl] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [busySessionId, setBusySessionId] = useState('')
+  const [reports, setReports] = useState<Record<string, OnlineClassAttendance>>({})
+  const [openReports, setOpenReports] = useState<Record<string, boolean>>({})
+  const [reportSearch, setReportSearch] = useState('')
+  const [reportFilter, setReportFilter] = useState('all')
+  const load = async () => {
+    try {
+      const [sessionResult, classResult] = await Promise.all([
+        API<{ sessions: OnlineClassSession[] }>('/online-classes'),
+        isTeacher ? API<{ classes: InstitutionClass[] }>('/teacher/classes') : Promise.resolve({ classes: [] }),
+      ])
+      const completedSessions = isTeacher ? sessionResult.sessions.filter((session) => session.ended_at
+        && sessionsRef.current.some((previous) => previous.id === session.id && previous.started_at && !previous.ended_at)) : []
+      sessionsRef.current = sessionResult.sessions
+      setSessions(sessionResult.sessions)
+      setClasses(classResult.classes)
+      setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
+      if (completedSessions.length) {
+        const completedReports = await Promise.all(completedSessions.map((session) =>
+          API<OnlineClassAttendance>(`/online-classes/${session.id}/attendance`)))
+        setReports((current) => ({
+          ...current,
+          ...Object.fromEntries(completedSessions.map((session, index) => [session.id, completedReports[index]])),
+        }))
+        setOpenReports((current) => ({
+          ...current,
+          ...Object.fromEntries(completedSessions.map((session) => [session.id, true])),
+        }))
+        completedSessions.forEach((session, index) => {
+          const summary = completedReports[index].summary
+          onNotify(`${session.title} attendance: ${summary.fully_attended} fully attended, ${summary.partially_attended} partially attended, ${summary.did_not_attend} did not attend.`, 'success')
+        })
+      }
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load online classes.')
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { sessionsRef.current = sessions }, [sessions])
+  useEffect(() => { void load() }, [isTeacher, onNotify])
+  useEffect(() => {
+    const timer = window.setInterval(async () => {
+      try {
+        const activeSessions = sessionsRef.current.filter((session) => session.started_at && !session.ended_at
+          && (isTeacher || session.my_attendance_active))
+        await Promise.all(activeSessions.map((session) => API(
+          `/online-classes/${session.id}/attendance/${isTeacher ? 'teacher-heartbeat' : 'heartbeat'}`,
+          request('POST'),
+        )))
+        await load()
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not update class attendance.')
+      }
+    }, 20_000)
+    return () => window.clearInterval(timer)
+  }, [isTeacher, onNotify])
+  const schedule = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/classes/${classId}/online-classes`, request('POST', {
+        title, description, startsAt: new Date(startsAt).toISOString(), durationMinutes, meetingUrl,
+      }))
+      setTitle('')
+      setDescription('')
+      setMeetingUrl('')
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not schedule this online class.')
+    }
+  }
+  const startTracking = async (session: OnlineClassSession) => {
+    setBusySessionId(session.id)
+    try {
+      await API(`/online-classes/${session.id}/attendance/start`, request('POST'))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not start attendance tracking.')
+    } finally { setBusySessionId('') }
+  }
+  const endTracking = async (session: OnlineClassSession) => {
+    setBusySessionId(session.id)
+    try {
+      await API(`/online-classes/${session.id}/attendance/end`, request('POST'))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not finish this online class.')
+    } finally { setBusySessionId('') }
+  }
+  const joinTracking = async (session: OnlineClassSession) => {
+    setBusySessionId(session.id)
+    try {
+      await API(`/online-classes/${session.id}/attendance/join`, request('POST'))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not start your attendance timer.')
+    } finally { setBusySessionId('') }
+  }
+  const leaveTracking = async (session: OnlineClassSession) => {
+    setBusySessionId(session.id)
+    try {
+      await API(`/online-classes/${session.id}/attendance/leave`, request('POST'))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not stop your attendance timer.')
+    } finally { setBusySessionId('') }
+  }
+  const toggleReport = async (session: OnlineClassSession) => {
+    if (openReports[session.id]) {
+      setOpenReports((current) => ({ ...current, [session.id]: false }))
+      return
+    }
+    try {
+      const report = reports[session.id] || await API<OnlineClassAttendance>(`/online-classes/${session.id}/attendance`)
+      setReports((current) => ({ ...current, [session.id]: report }))
+      setOpenReports((current) => ({ ...current, [session.id]: true }))
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load the attendance report.')
+    }
+  }
+  const attendanceLabel = (session: OnlineClassSession) => {
+    const seconds = Math.min(session.my_attended_seconds || 0, session.teacher_seconds || 0)
+    const percentage = session.teacher_seconds ? seconds / session.teacher_seconds * 100 : 0
+    return percentage >= 70 ? 'Fully attended' : percentage >= 20 ? 'Partially attended' : 'Did not attend'
+  }
+  const attendanceStatusLabel = (status: OnlineClassAttendance['attendance'][number]['status']) => ({
+    fully_attended: 'Fully attended',
+    partially_attended: 'Partially attended',
+    did_not_attend: 'Did not attend',
+  })[status]
+  const formatAttendanceTime = (seconds: number) => `${Math.floor(seconds / 60)} min`
+  return <><PageHeading eyebrow="LIVE LEARNING" title="Virtual classes & whiteboard" description="Keep class sessions connected to their institution roster, with the time and join link in one place." />
+    <section className="panel virtual-classroom-hint"><div><span className="eyebrow">DIGITAL WHITEBOARD</span><h2>Built into active class sessions</h2><p>{isTeacher ? 'Start a scheduled class to open its board here. Learners in the session can view the saved board.' : 'When your teacher starts a class, its digital whiteboard appears below that session.'} The meeting link opens separately; keep this page open to use the board.</p></div><CalendarDays size={20} /></section>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {isTeacher && <section className="panel online-class-scheduler"><div className="panel-heading"><div><span className="eyebrow">TEACHER TOOLS</span><h3>Schedule an online class</h3></div><CalendarDays size={18} /></div>
+      {classes.length ? <form className="online-class-form" onSubmit={schedule}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>Class title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Reviewing fractions" /></label><label>Meeting link<input required type="url" value={meetingUrl} onChange={(event) => setMeetingUrl(event.target.value)} placeholder="https://..." /></label><label>Starts at<input required type="datetime-local" value={startsAt} onChange={(event) => setStartsAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={15} max={240} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="online-class-description">Notes for learners<textarea maxLength={1000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="What should learners prepare?" /></label><Button type="submit">Schedule class <CalendarDays size={14} /></Button></form> : <div className="connection-hint">You need an institution-assigned class before you can schedule a session.</div>}
+    </section>}
+    <section className="panel online-class-list"><div className="panel-heading"><div><span className="eyebrow">{isTeacher ? 'YOUR SCHEDULE' : 'YOUR CLASS SCHEDULE'}</span><h3>{isTeacher ? 'Scheduled sessions' : 'Upcoming classes'}</h3><p>Attendance is tracked while the class page remains open. Keep it open during the meeting.</p></div><CalendarDays size={18} /></div>
+      {loading ? <div className="connection-hint">Loading class schedule...</div> : sessions.length ? sessions.map((session) => {
+        const classHasStarted = Boolean(session.started_at && !session.ended_at)
+        const classHasEnded = Boolean(session.ended_at)
+        const joined = Boolean(session.my_attendance_active)
+        const report = reports[session.id]
+        const filteredStudents = report?.attendance.filter((student) => {
+          const matchesSearch = `${student.display_name} ${student.email} ${student.academic_level}`.toLowerCase().includes(reportSearch.trim().toLowerCase())
+          return matchesSearch && (reportFilter === 'all' || student.status === reportFilter)
+        }) || []
+        return <article className="online-class-entry" key={session.id}>
+          <div className="online-class-row"><div className="online-class-date"><strong>{new Date(session.starts_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}</strong><small>{new Date(session.starts_at).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}</small></div>
+            <div className="online-class-details"><strong>{session.title}</strong><small>{session.class_name} · {session.institution_name} · {session.duration_minutes} min{!isTeacher && session.teacher_name ? ` · ${session.teacher_name}` : ''}</small>{session.description && <p>{session.description}</p>}
+              {isTeacher ? <small>{classHasEnded ? `Taught ${formatAttendanceTime(session.teacher_seconds)} · class ended` : classHasStarted ? `Teaching ${formatAttendanceTime(session.teacher_seconds)} · attendance tracking active` : 'Attendance tracking starts when you begin the class.'}</small>
+                : classHasEnded ? <small>{attendanceLabel(session)} · attended ${formatAttendanceTime(session.my_attended_seconds || 0)} of ${formatAttendanceTime(session.teacher_seconds)} taught</small>
+                  : classHasStarted ? <small>{joined ? `Attendance running · ${formatAttendanceTime(session.my_attended_seconds || 0)} recorded` : 'Join the meeting to start your attendance timer.'}</small>
+                    : <small>{new Date(session.starts_at).getTime() > Date.now() ? 'Waiting for the teacher to start the class' : 'Teacher has not started attendance tracking yet'}</small>}
+            </div>
+            {isTeacher ? <div className="online-class-actions">
+              {!classHasStarted && !classHasEnded && <Button disabled={busySessionId === session.id || new Date(session.starts_at).getTime() > Date.now()} onClick={() => void startTracking(session)}>{busySessionId === session.id ? 'Starting…' : 'Start class'} <Play size={14} /></Button>}
+              {classHasStarted && <Button variant="secondary" disabled={busySessionId === session.id} onClick={() => void endTracking(session)}>{busySessionId === session.id ? 'Finishing…' : 'End class'} <Check size={14} /></Button>}
+              {classHasStarted && <a className="button-secondary online-class-join" href={session.meeting_url} target="_blank" rel="noopener noreferrer">Open meeting <ArrowUpRight size={14} /></a>}
+              {classHasEnded && <Button variant="quiet" onClick={() => void toggleReport(session)}>{openReports[session.id] ? 'Hide report' : 'Attendance report'} <Users size={14} /></Button>}
+            </div> : <div className="online-class-actions">
+              {classHasStarted && !joined && <a className="button-secondary online-class-join" href={session.meeting_url} target="_blank" rel="noopener noreferrer" onClick={() => void joinTracking(session)}>{busySessionId === session.id ? 'Joining…' : 'Join class & track'} <ArrowUpRight size={14} /></a>}
+              {joined && <><a className="button-secondary online-class-join" href={session.meeting_url} target="_blank" rel="noopener noreferrer">Open meeting <ArrowUpRight size={14} /></a><Button variant="quiet" disabled={busySessionId === session.id} onClick={() => void leaveTracking(session)}>Leave class</Button></>}
+            </div>}
+          </div>
+          {classHasStarted && session.virtual_classroom_id && <VirtualWhiteboard
+            api={API}
+            classroomId={session.virtual_classroom_id}
+            readOnly={!isTeacher}
+            onNotify={onNotify}
+          />}
+          {isTeacher && classHasEnded && openReports[session.id] && report && <div className="online-class-report">
+            <div className="online-class-report-summary"><span><strong>{report.summary.fully_attended}</strong> fully attended</span><span><strong>{report.summary.partially_attended}</strong> partially attended</span><span><strong>{report.summary.did_not_attend}</strong> did not attend</span><span><strong>{formatAttendanceTime(report.session.teacher_seconds)}</strong> taught</span></div>
+            <div className="online-class-report-filters"><label>Search students<input value={reportSearch} onChange={(event) => setReportSearch(event.target.value)} placeholder="Name, email, or class level" /></label><label>Attendance<select value={reportFilter} onChange={(event) => setReportFilter(event.target.value)}><option value="all">Everyone</option><option value="fully_attended">Fully attended</option><option value="partially_attended">Partially attended</option><option value="did_not_attend">Did not attend</option></select></label></div>
+            {filteredStudents.length ? <div className="online-class-report-list">{filteredStudents.map((student) => <div className="online-class-report-student" key={student.student_user_id}><span><strong>{student.display_name || student.email}</strong><small>{student.email}{student.academic_level ? ` · ${student.academic_level}` : ''}</small></span><span>{formatAttendanceTime(student.attended_seconds)} · {student.percentage}%</span><b className={`online-attendance-status ${student.status}`}>{attendanceStatusLabel(student.status)}</b></div>)}</div> : <div className="connection-hint">No students match this search.</div>}
+          </div>}
+        </article>
+      }) : <EmptyState icon={<CalendarDays size={20} />} title="No sessions scheduled yet" text={isTeacher ? 'Schedule a session for one of your assigned classes.' : 'Your teacher’s upcoming sessions will appear here.'} />}
+    </section>
+  </>
+}
+
+type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
+type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string }
+type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; max_score: number; status: string; submission_status?: string; submitted_at?: string; score?: number; feedback?: string }
+type CatQuestionDraft = { prompt: string; options: string[]; answer: number }
+const newCatQuestion = (): CatQuestionDraft => ({ prompt: '', options: ['', '', '', ''], answer: 0 })
+
+function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [assessments, setAssessments] = useState<TimedCatSummary[]>([])
+  const [error, setError] = useState('')
+  const [title, setTitle] = useState('')
+  const [subject, setSubject] = useState('')
+  const [topic, setTopic] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [durationMinutes, setDurationMinutes] = useState(30)
+  const [opensAt, setOpensAt] = useState(() => dateTimeInputValue(new Date()))
+  const [questions, setQuestions] = useState<CatQuestionDraft[]>([newCatQuestion(), newCatQuestion(), newCatQuestion()])
+  const [activeAttemptId, setActiveAttemptId] = useState('')
+  const [loading, setLoading] = useState(true)
+  const load = async () => {
+    try {
+      if (isTeacher) {
+        const [classResult, assessmentResult] = await Promise.all([
+          API<{ classes: InstitutionClass[] }>('/teacher/classes'),
+          API<{ assessments: TimedCatSummary[] }>('/teacher/class-cats'),
+        ])
+        setClasses(classResult.classes)
+        setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
+        setAssessments(assessmentResult.assessments)
+      } else {
+        const result = await API<{ assessments: TimedCatSummary[] }>('/student/class-cats')
+        setAssessments(result.assessments)
+      }
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load class CATs.')
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [isTeacher])
+  const createCat = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/classes/${classId}/cats`, request('POST', {
+        title, subject, topic, instructions, durationMinutes, opensAt: new Date(opensAt).toISOString(),
+        questions: questions.map((question) => ({ ...question, explanation: '' })),
+      }))
+      setTitle('')
+      setTopic('')
+      setInstructions('')
+      setQuestions([newCatQuestion(), newCatQuestion(), newCatQuestion()])
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not create this CAT.')
+    }
+  }
+  const startCat = async (id: string) => {
+    try {
+      const result = await API<{ attempt: { id: string } }>(`/class-cats/${id}/start`, request('POST'))
+      setActiveAttemptId(result.attempt.id)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not start this CAT.')
+    }
+  }
+  if (activeAttemptId) return <TimedCatAttempt attemptId={activeAttemptId} onDone={() => { setActiveAttemptId(''); void load() }} />
+  return <><PageHeading eyebrow="TIMED CLASS ASSESSMENTS" title="Class CATs" description={isTeacher ? 'Create and review timed assessments for learners on your assigned rosters.' : 'Your teacher’s timed CATs appear here. Answers save automatically and each CAT is marked when time ends.'} />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {isTeacher && <section className="panel cat-author-panel"><div className="panel-heading"><div><span className="eyebrow">ASSESSMENT AUTHORING</span><h3>Create a timed CAT</h3></div><ClipboardCheck size={18} /></div>
+      {classes.length ? <form className="cat-author-form" onSubmit={createCat}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>CAT title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Weekly science CAT" /></label><label>Subject<input maxLength={100} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Science" /></label><label>Topic<input required maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Topic being assessed" /></label><label>Opens at<input required type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={5} max={180} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="cat-instructions">Instructions<textarea maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Instructions shown before the CAT" /></label>
+        {questions.map((question, index) => <fieldset className="cat-question-editor" key={index}><legend>Question {index + 1}</legend><label>Question text<textarea required maxLength={1000} value={question.prompt} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, prompt: event.target.value } : item))} /></label><div className="cat-options-editor">{question.options.map((option, optionIndex) => <label key={optionIndex}>Option {optionIndex + 1}<input required maxLength={300} value={option} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, options: item.options.map((value, valueIndex) => valueIndex === optionIndex ? event.target.value : value) } : item))} /></label>)}</div><label>Correct answer<select value={question.answer} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, answer: Number(event.target.value) } : item))}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>Option {optionIndex + 1}{option ? ` · ${option.slice(0, 42)}` : ''}</option>)}</select></label></fieldset>)}
+        <div className="cat-author-actions"><Button type="button" variant="secondary" disabled={questions.length >= 30} onClick={() => setQuestions((current) => [...current, newCatQuestion()])}>Add a question <Plus size={14} /></Button>{questions.length > 3 && <Button type="button" variant="quiet" onClick={() => setQuestions((current) => current.slice(0, -1))}>Remove last question</Button>}<Button type="submit">Create timed CAT <ClipboardCheck size={14} /></Button></div>
+      </form> : <div className="connection-hint">An institution administrator will assign classes before you can author a CAT.</div>}
+    </section>}
+    <section className="panel cat-list-panel"><div className="panel-heading"><div><span className="eyebrow">{isTeacher ? 'CLASS ASSESSMENTS' : 'YOUR ASSESSMENTS'}</span><h3>{isTeacher ? 'CAT results' : 'Available CATs'}</h3></div><ClipboardCheck size={18} /></div>
+      {loading ? <div className="connection-hint">Loading CATs...</div> : assessments.length ? assessments.map((assessment) => <article className="cat-list-row" key={assessment.id}><div><strong>{assessment.title}</strong><small>{assessment.class_name} · {assessment.subject || assessment.topic} · {assessment.duration_minutes} min · opens {new Date(assessment.opens_at).toLocaleString()}</small>{isTeacher ? <small>{assessment.completed_attempts}/{assessment.assigned_students} submitted · class average {assessment.average_score}%</small> : <small>{assessment.state === 'completed' ? `Marked: ${assessment.score}/${assessment.total}` : assessment.state === 'in_progress' ? 'In progress · resume any time before the timer ends' : assessment.state === 'upcoming' ? 'Not open yet' : 'Ready when you are'}</small>}{assessment.instructions && <p>{assessment.instructions}</p>}</div>{!isTeacher && <Button disabled={assessment.state === 'upcoming' || assessment.state === 'completed'} onClick={() => void startCat(assessment.id)}>{assessment.state === 'in_progress' ? 'Resume CAT' : 'Start CAT'} <ArrowRight size={14} /></Button>}</article>) : <EmptyState icon={<ClipboardCheck size={19} />} title="No class CATs yet" text={isTeacher ? 'Create a timed CAT for one of your assigned classes.' : 'Your teacher has not assigned a timed CAT yet.'} />}
+    </section>
+  </>
+}
+
+function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () => void }) {
+  const [assessment, setAssessment] = useState<{ title: string; subject: string; topic: string; instructions: string; durationMinutes: number; questions: Array<{ prompt: string; options: string[]; answer?: number }> } | null>(null)
+  const [attempt, setAttempt] = useState<{ id: string; answers: Record<string, number>; startedAt: string; submittedAt?: string; score?: number; total: number; expiresAt: string } | null>(null)
+  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [currentQuestion, setCurrentQuestion] = useState(0)
+  const [reviewing, setReviewing] = useState(false)
+  const [secondsLeft, setSecondsLeft] = useState(0)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const submitting = useRef(false)
+  useEffect(() => {
+    API<{ assessment: NonNullable<typeof assessment>; attempt: NonNullable<typeof attempt> }>(`/class-cat-attempts/${attemptId}`)
+      .then((result) => {
+        setAssessment(result.assessment)
+        setAttempt(result.attempt)
+        setAnswers(result.attempt.answers)
+        const firstUnanswered = result.assessment.questions.findIndex((_, index) => result.attempt.answers[String(index)] === undefined)
+        setCurrentQuestion(firstUnanswered === -1 ? 0 : firstUnanswered)
+      })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not open this CAT.'))
+  }, [attemptId])
+  const finish = useCallback(async (timeExpired = false) => {
+    if (!attempt || attempt.submittedAt || submitting.current) return
+    if (!timeExpired && assessment?.questions.some((_, index) => answers[String(index)] === undefined)) {
+      setError('Answer each question before finishing the CAT.')
+      return
+    }
+    submitting.current = true
+    try {
+      setSaving(true)
+      await API(`/class-cat-attempts/${attempt.id}`, request('PATCH', { answers }))
+      await API(`/class-cat-attempts/${attempt.id}/submit`, request('POST'))
+      const result = await API<{ assessment: NonNullable<typeof assessment>; attempt: NonNullable<typeof attempt> }>(`/class-cat-attempts/${attempt.id}`)
+      setAssessment(result.assessment)
+      setAttempt(result.attempt)
+      setAnswers(result.attempt.answers)
+      setReviewing(false)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not submit this CAT.')
+      submitting.current = false
+    } finally { setSaving(false) }
+  }, [answers, assessment, attempt])
+  useEffect(() => {
+    if (!attempt || attempt.submittedAt) return
+    const updateTime = () => {
+      const left = Math.max(0, Math.ceil((new Date(attempt.expiresAt).getTime() - Date.now()) / 1000))
+      setSecondsLeft(left)
+      if (left === 0) void finish(true)
+    }
+    updateTime()
+    const timer = window.setInterval(updateTime, 1000)
+    return () => window.clearInterval(timer)
+  }, [attempt, finish])
+  useEffect(() => {
+    if (!attempt || attempt.submittedAt || !assessment) return
+    const timer = window.setTimeout(async () => {
+      try {
+        setSaving(true)
+        const result = await API<{ submitted: true; score: number; total: number } | { saved: true }>(`/class-cat-attempts/${attempt.id}`, request('PATCH', { answers }))
+        if ('submitted' in result) setAttempt((current) => current ? { ...current, submittedAt: new Date().toISOString(), score: result.score, total: result.total } : current)
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not autosave CAT answers.')
+      } finally { setSaving(false) }
+    }, 650)
+    return () => window.clearTimeout(timer)
+  }, [answers, assessment, attempt])
+  if (error && !assessment) return <><PageHeading eyebrow="TIMED CLASS ASSESSMENT" title="CAT unavailable" /><div className="form-alert" role="alert">{error}</div><Button variant="secondary" onClick={onDone}>Back to CATs</Button></>
+  if (!assessment || !attempt) return <div className="empty-state">Loading your CAT...</div>
+  const timeDisplay = `${Math.floor(secondsLeft / 60).toString().padStart(2, '0')}:${(secondsLeft % 60).toString().padStart(2, '0')}`
+  const question = assessment.questions[currentQuestion]
+  const isComplete = assessment.questions.every((_, index) => answers[String(index)] !== undefined)
+  return <><PageHeading eyebrow="TIMED CLASS ASSESSMENT" title={assessment.title} description={`${assessment.subject || assessment.topic} · ${assessment.questions.length} questions`} action={<span className={`cat-countdown ${secondsLeft < 60 && !attempt.submittedAt ? 'cat-countdown-urgent' : ''}`}>{attempt.submittedAt ? 'Marked' : timeDisplay}</span>} />
+    {!attempt.submittedAt && assessment.instructions && <section className="panel cat-instructions-card"><strong>Instructions</strong><p>{assessment.instructions}</p></section>}
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {attempt.submittedAt && <section className="panel cat-result-card"><CheckCircle2 size={20} /><div><span className="eyebrow">CAT MARKED</span><h3>{attempt.score}/{attempt.total}</h3><p>Your answers were saved and marked automatically.</p></div>{reviewing ? <Button variant="secondary" onClick={() => setReviewing(false)}>View results</Button> : <Button variant="secondary" onClick={() => { setCurrentQuestion(0); setReviewing(true) }}>Review answers</Button>}<Button variant="quiet" onClick={onDone}>Back to CATs</Button></section>}
+    {(!attempt.submittedAt || reviewing) && <><div className="cat-progress-meta"><span>{reviewing ? 'Review' : 'Question'} {currentQuestion + 1} of {assessment.questions.length}</span><span>{Object.keys(answers).length}/{assessment.questions.length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(currentQuestion + 1) / assessment.questions.length * 100}%` }} /></div>
+      <section className="panel cat-take-question"><span className="eyebrow">QUESTION {String(currentQuestion + 1).padStart(2, '0')} OF {assessment.questions.length}</span><h3>{question.prompt}</h3><div className="cat-answer-options">{question.options.map((option, optionIndex) => {
+        const selected = answers[String(currentQuestion)] === optionIndex
+        const correct = attempt.submittedAt && question.answer === optionIndex
+        const label = [selected ? 'cat-answer-selected' : '', correct ? 'cat-answer-correct' : '', reviewing && selected && !correct ? 'cat-answer-incorrect' : ''].filter(Boolean).join(' ')
+        return <label className={label} key={optionIndex}><input type="radio" name={`cat-${attempt.id}-question-${currentQuestion}`} checked={selected} disabled={Boolean(attempt.submittedAt)} onChange={() => setAnswers((current) => ({ ...current, [String(currentQuestion)]: optionIndex }))} /><span>{option}</span>{reviewing && <small>{correct ? selected ? 'Your answer · Correct' : 'Correct answer' : selected ? 'Your answer' : ''}</small>}</label>
+      })}</div></section>
+      <div className="cat-submit-bar"><span>{saving ? 'Saving answers...' : attempt.submittedAt ? `Reviewing question ${currentQuestion + 1} of ${assessment.questions.length}` : `${Object.keys(answers).length}/${assessment.questions.length} answered`}</span><div className="cat-navigation"><Button variant="secondary" disabled={currentQuestion === 0 || saving} onClick={() => setCurrentQuestion((index) => index - 1)}>{reviewing ? 'Previous' : 'Previous question'} <ChevronLeft size={14} /></Button>{currentQuestion < assessment.questions.length - 1 ? <Button disabled={saving || (!reviewing && answers[String(currentQuestion)] === undefined)} onClick={() => setCurrentQuestion((index) => index + 1)}>{reviewing ? 'Next' : 'Next question'} <ChevronRight size={14} /></Button> : reviewing ? <Button onClick={() => setReviewing(false)}>Back to results</Button> : <Button disabled={saving || !isComplete} onClick={() => void finish()}>{saving ? 'Saving...' : 'Finish CAT'} <Check size={14} /></Button>}</div></div>
+    </>}
+  </>
+}
+
+function StudentConnectionsPanel({ learningAccess, memberships, onRefreshAccess }: { learningAccess: LearningAccess; memberships: InstitutionMembership[]; onRefreshAccess: () => Promise<void> }) {
+  const studentInstitutions = memberships.filter((membership) => membership.role === 'student')
+  const [institutionId, setInstitutionId] = useState(studentInstitutions[0]?.institution_id || '')
+  const [guardianEmail, setGuardianEmail] = useState('')
+  const [invitations, setInvitations] = useState<Array<{ id: string; guardian_email: string; status: string; institution_name: string }>>([])
+  const [error, setError] = useState('')
+  const [checkingAccess, setCheckingAccess] = useState(false)
+  const loadInvitations = async () => {
+    try {
+      const result = await API<{ outgoing: typeof invitations }>('/guardian/invitations')
+      setInvitations(result.outgoing)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load parent invitations.')
+    }
+  }
+  useEffect(() => { void loadInvitations() }, [])
+  const invite = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API('/guardian/invitations', request('POST', { institutionId, guardianEmail }))
+      setGuardianEmail('')
+      await loadInvitations()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not send this invitation.')
+    }
+  }
+  const checkAccess = async () => {
+    setCheckingAccess(true)
+    try {
+      await onRefreshAccess()
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not refresh your school connection.')
+    } finally {
+      setCheckingAccess(false)
+    }
+  }
+  return <><PageHeading eyebrow="SCHOOL & FAMILY CONNECTIONS" title="Your learning connections" description="Your school and family can support your learning when the right people are securely linked." />
+    {learningAccess.teacherLinkRequired && !learningAccess.teacherLinked && <section className="panel connection-required"><span className="connection-status-icon"><ShieldAlert size={20} /></span><div><span className="eyebrow">TEACHER LINK REQUIRED</span><h2>Your school needs to connect you to a class</h2><p>For early childhood, primary, and secondary learning, your institution must add you to a class before learning tools can be used. Please ask your institution administrator to roster your student account.</p><Button variant="secondary" disabled={checkingAccess} onClick={() => void checkAccess()}>{checkingAccess ? 'Checking...' : 'Check connection status'}</Button></div></section>}
+    {learningAccess.classes.length > 0 && <section className="panel connection-class-list"><div className="panel-heading"><div><span className="eyebrow">YOUR SCHOOL CLASSES</span><h3>Connected educators</h3></div><Users size={18} /></div>{learningAccess.classes.map((item) => <div className="connection-row" key={item.class_id}><span><strong>{item.class_name}</strong><small>{item.institution_name}{item.teacher_name ? ` · Teacher: ${item.teacher_name}` : ''}</small></span><CheckCircle2 size={17} /></div>)}</section>}
+    <section className="panel guardian-invite-panel"><div className="panel-heading"><div><span className="eyebrow">PARENT ACCESS</span><h3>Invite a parent or guardian</h3></div><UserPlus size={18} /></div><p>They can view your progress only after accepting the invitation with their parent account.</p>
+      {studentInstitutions.length > 0 ? <form className="inline-create guardian-invite-form" onSubmit={invite}><select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)} aria-label="Institution for parent invitation">{studentInstitutions.map((item) => <option value={item.institution_id} key={item.institution_id}>{item.institution_name}</option>)}</select><input type="email" required value={guardianEmail} onChange={(event) => setGuardianEmail(event.target.value)} placeholder="Parent's account email" aria-label="Parent's account email" /><Button type="submit">Send invitation <ArrowRight size={14} /></Button></form> : <p className="connection-hint">You can invite a parent after your school adds your account to its institution.</p>}
+      {error && <div className="form-alert" role="alert">{error}</div>}
+      {invitations.length > 0 && <div className="connection-invitations">{invitations.map((item) => <div className="connection-row" key={item.id}><span><strong>{item.guardian_email}</strong><small>{item.institution_name}</small></span><span className={`invitation-status invitation-${item.status}`}>{item.status}</span></div>)}</div>}
+    </section>
+  </>
+}
+
+function GuardianInvitationsPanel() {
+  const [incoming, setIncoming] = useState<Array<{ id: string; student_name: string; student_email: string; institution_name: string }>>([])
+  const [links, setLinks] = useState<Array<{ student_user_id: string; student_name: string; student_email: string; institution_name: string }>>([])
+  const [reports, setReports] = useState<Record<string, LearnerProgress>>({})
+  const [error, setError] = useState('')
+  const load = async () => {
+    try {
+      const result = await API<{ incoming: typeof incoming; links: typeof links }>('/guardian/invitations')
+      setIncoming(result.incoming)
+      setLinks(result.links)
+      const uniqueLinks = [...new Map(result.links.map((item) => [item.student_user_id, item])).values()]
+      const progress = await Promise.all(uniqueLinks.map(async (item) => {
+        try {
+          return [item.student_user_id, await API<LearnerProgress>(`/guardian/students/${item.student_user_id}/progress`)] as const
+        } catch (reason) {
+          throw new Error(`Could not load progress for ${item.student_name || item.student_email}: ${reason instanceof Error ? reason.message : 'access failed'}`)
+        }
+      }))
+      setReports(Object.fromEntries(progress))
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load learner invitations.')
+    }
+  }
+  useEffect(() => { void load() }, [])
+  const respond = async (id: string, accepted: boolean) => {
+    try {
+      await API(`/guardian/invitations/${id}`, request('POST', { accepted }))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this invitation.')
+    }
+  }
+  const linkedLearners = [...new Map(links.map((item) => [item.student_user_id, item])).values()]
+  const practiceThisWeek = Object.values(reports).reduce((total, report) => total + report.metrics.practiceLast7Days, 0)
+  const averageScore = linkedLearners.length && linkedLearners.every((item) => reports[item.student_user_id])
+    ? Math.round(linkedLearners.reduce((total, item) => total + reports[item.student_user_id].metrics.averageScore, 0) / linkedLearners.length)
+    : null
+  return <>
+    <DashboardWelcome eyebrow="FAMILY OVERVIEW" title="Stay close to their progress." description="See connected learners, review their recent work, and respond to new access invitations." icon={<Users size={23} />} />
+    <div className="dashboard-role-metrics">
+      <MetricCard icon={<Users size={17} />} label="Linked learners" value={linkedLearners.length} note="Connected to your account" tint="violet" />
+      <MetricCard icon={<MessageCircle size={17} />} label="Invitations" value={incoming.length} note="Waiting for your response" tint="amber" />
+      <MetricCard icon={<TrendingUp size={17} />} label="Practice this week" value={practiceThisWeek} note={averageScore === null ? 'Across connected learners' : `${averageScore}% average score`} tint="mint" />
+    </div>
+    <section className="panel guardian-invite-panel"><div className="panel-heading"><div><span className="eyebrow">LEARNER CONNECTIONS</span><h3>Parent access invitations</h3></div><Users size={18} /></div>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {incoming.length ? incoming.map((item) => <div className="connection-row" key={item.id}><span><strong>{item.student_name || item.student_email}</strong><small>{item.institution_name} · invited you as a guardian</small></span><div className="connection-actions"><Button onClick={() => void respond(item.id, true)}>Accept</Button><Button variant="quiet" onClick={() => void respond(item.id, false)}>Decline</Button></div></div>) : <div className="connection-hint">No pending invitations. A learner must invite you, and you must accept before their progress is shared.</div>}
+    {linkedLearners.length > 0 && <><div className="panel-heading guardian-linked-heading"><div><span className="eyebrow">LINKED LEARNERS</span><h3>Progress reports</h3></div></div>{linkedLearners.map((item) => <div className="parent-learner-report" key={item.student_user_id}><div className="connection-row"><span><strong>{item.student_name || item.student_email}</strong><small>{item.institution_name}</small></span><span className="invitation-status invitation-accepted">Linked</span></div>{reports[item.student_user_id] && <LearnerProgressPanel progress={reports[item.student_user_id]} />}</div>)}</>}
+    </section>
+  </>
+}
+
+type AdminMember = { user_id: string; email: string; display_name: string; role: Role; created_at: string }
+
+function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNavigate: (page: string) => void }) {
+  const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
+  const [members, setMembers] = useState<AdminMember[]>([])
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [institutionId, setInstitutionId] = useState('')
+  const [className, setClassName] = useState('')
+  const [classLevel, setClassLevel] = useState('')
+  const [classTeacherId, setClassTeacherId] = useState('')
+  const [selectedClassId, setSelectedClassId] = useState('')
+  const [rosterStudentId, setRosterStudentId] = useState('')
+  const [selectedStudentId, setSelectedStudentId] = useState('')
+  const [studentProgress, setStudentProgress] = useState<LearnerProgress | null>(null)
+  const [memberSearch, setMemberSearch] = useState('')
+  const [activeMemberTable, setActiveMemberTable] = useState<'students' | 'teachers'>('students')
+  const [memberEmail, setMemberEmail] = useState('')
+  const [memberRole, setMemberRole] = useState<Role>('student')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
+  const institutionRoles: Role[] = ['student', 'parent', 'teacher', 'lecturer', 'tutor', 'content_manager', 'administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer']
+  const loadInstitution = async (id: string) => {
+    if (!id) {
+      setMembers([])
+      setClasses([])
+      return
+    }
+    try {
+      const [memberResult, classResult] = await Promise.all([
+        API<{ members: AdminMember[] }>(`/institutions/${id}/members`),
+        API<{ classes: InstitutionClass[] }>(`/institutions/${id}/classes`),
+      ])
+      setMembers(memberResult.members)
+      setClasses(classResult.classes)
+      setClassTeacherId((current) => memberResult.members.some((member) => member.user_id === current)
+        ? current
+        : memberResult.members.find((member) => ['teacher', 'lecturer', 'tutor'].includes(member.role))?.user_id || '')
+      setSelectedClassId((current) => classResult.classes.some((item) => item.id === current)
+        ? current
+        : classResult.classes[0]?.id || '')
+      setSelectedStudentId((current) => memberResult.members.some((member) => member.user_id === current && member.role === 'student')
+        ? current
+        : '')
+      setStudentProgress(null)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load the institution dashboard.')
+    }
+  }
+  useEffect(() => {
+    API<{ memberships: InstitutionMembership[] }>('/access')
+      .then(({ memberships: available }) => {
+        const managed = available.filter((item) => ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer', 'super_admin'].includes(item.role))
+        setMemberships(managed)
+        const first = managed[0]?.institution_id || ''
+        setInstitutionId(first)
+        return loadInstitution(first)
+      })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load your institution workspace.'))
+      .finally(() => setLoading(false))
+  }, [])
+  const updateRole = async (member: AdminMember, nextRole: Role) => {
+    if (!institutionId) return
+    try {
+      await API(`/institutions/${institutionId}/members`, request('POST', { email: member.email, role: nextRole }))
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update the member role.')
+    }
+  }
+  const createClass = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId) return
+    try {
+      await API(`/institutions/${institutionId}/classes`, request('POST', {
+        name: className, academicLevel: classLevel, teacherUserId: classTeacherId,
+      }))
+      setClassName('')
+      setClassLevel('')
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not create this class.')
+    }
+  }
+  const addStudentToClass = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !selectedClassId || !rosterStudentId) return
+    try {
+      await API(`/institutions/${institutionId}/classes/${selectedClassId}/students`, request('POST', { studentUserId: rosterStudentId }))
+      setRosterStudentId('')
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not add this student to the class.')
+    }
+  }
+  const reassignClassTeacher = async (classId: string, teacherUserId: string) => {
+    if (!institutionId || !teacherUserId) return
+    try {
+      await API(`/institutions/${institutionId}/classes/${classId}`, request('PATCH', { teacherUserId }))
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not assign this teacher to the class.')
+    }
+  }
+  const addInstitutionMember = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !memberEmail.trim()) return
+    try {
+      await API(`/institutions/${institutionId}/members`, request('POST', { email: memberEmail.trim(), role: memberRole }))
+      setMemberEmail('')
+      setMemberRole('student')
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not add this member.')
+    }
+  }
+  const toggleStudentChat = async () => {
+    const institution = memberships.find((item) => item.institution_id === institutionId)
+    if (!institution) return
+    const enabled = institution.student_chat_enabled === 0
+    try {
+      const result = await API<{ institution: { student_chat_enabled: number } }>(
+        `/institutions/${institutionId}`,
+        request('PATCH', { studentChatEnabled: enabled }),
+      )
+      setMemberships((current) => current.map((item) => item.institution_id === institutionId
+        ? { ...item, student_chat_enabled: result.institution.student_chat_enabled }
+        : item))
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update student chat access.')
+    }
+  }
+  const loadStudentProgress = async (studentId: string) => {
+    setSelectedStudentId(studentId)
+    setStudentProgress(null)
+    try {
+      const progress = await API<LearnerProgress>(`/institutions/${institutionId}/students/${studentId}/progress`)
+      setStudentProgress(progress)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load learner progress.')
+    }
+  }
+  const counts = {
+    learners: members.filter((member) => member.role === 'student').length,
+    educators: members.filter((member) => ['teacher', 'lecturer', 'tutor'].includes(member.role)).length,
+  }
+  const teachers = members.filter((member) => ['teacher', 'lecturer', 'tutor'].includes(member.role))
+  const students = members.filter((member) => member.role === 'student')
+  const activeInstitution = memberships.find((item) => item.institution_id === institutionId)
+  const studentChatEnabled = activeInstitution?.student_chat_enabled !== 0
+  const normalizedMemberSearch = memberSearch.trim().toLowerCase()
+  const filteredStudents = students.filter((member) => `${member.display_name} ${member.email}`.toLowerCase().includes(normalizedMemberSearch))
+  const filteredTeachers = teachers.filter((member) => `${member.display_name} ${member.email}`.toLowerCase().includes(normalizedMemberSearch))
+  const classSizeData = classes.slice(0, 8).map((item) => ({
+    name: item.name.length > 16 ? `${item.name.slice(0, 14)}…` : item.name,
+    learners: Number(item.student_count) || 0,
+  }))
+  return <><PageHeading eyebrow="INSTITUTION OPERATIONS" title={`${role.label} dashboard`} description={role.description} />
+    <div className="admin-workspace-bar panel"><div><span className="eyebrow">ACTIVE INSTITUTION</span><strong>{activeInstitution?.institution_name || 'No institution selected'}</strong></div><select value={institutionId} onChange={(event) => { setInstitutionId(event.target.value); void loadInstitution(event.target.value) }} aria-label="Active institution">{memberships.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></div>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    <div className="portal-metrics admin-metrics"><MetricCard className="admin-metric-learners" icon={<GraduationCap size={17} />} label="Learners" value={counts.learners} note="Enrolled accounts" tint="violet" /><MetricCard className="admin-metric-educators" icon={<BookOpen size={17} />} label="Educators" value={counts.educators} note="Teaching team" tint="mint" /><MetricCard className="admin-metric-classes" icon={<Activity size={17} />} label="Classes" value={classes.length} note="Teacher-led learning" tint="amber" /><MetricCard className="admin-metric-members" icon={<Users size={17} />} label="Total members" value={members.length} note="Institution directory" tint="rose" /></div>
+    <div className="admin-overview-grid">
+      <section className="panel admin-class-chart">
+        <div className="panel-heading"><div><span className="eyebrow">CLASSROOM SNAPSHOT</span><h3>Learners by class</h3></div><span className="admin-chart-icon"><Users size={18} /></span></div>
+        {classSizeData.length ? <div className="admin-class-chart-plot"><ResponsiveContainer width="100%" height={220}><BarChart data={classSizeData} margin={{ top: 12, right: 8, left: -20, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 5" vertical={false} stroke="var(--line)" />
+          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 10 }} dy={8} />
+          <YAxis allowDecimals={false} axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} />
+          <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, color: 'var(--text)', boxShadow: 'var(--shadow)' }} formatter={(value) => [value, 'Learners']} />
+          <Bar dataKey="learners" name="Learners" fill="#4a9dce" radius={[6, 6, 0, 0]} maxBarSize={38} />
+        </BarChart></ResponsiveContainer></div> : <div className="admin-chart-empty"><Users size={22} /><strong>Your class snapshot will appear here</strong><span>Create a class to start organising learners.</span></div>}
+      </section>
+      <section className="panel admin-chat-policy"><div className="admin-policy-heading"><span className={`admin-policy-icon ${studentChatEnabled ? 'policy-enabled' : 'policy-restricted'}`}><MessageCircle size={18} /></span><span className="eyebrow">STUDENT CHAT POLICY</span></div><h3>{studentChatEnabled ? 'Student chat is enabled' : 'Student chat is restricted'}</h3><p>{studentChatEnabled ? 'Students can chat with classmates and teachers connected through institution classes.' : 'Students in this institution cannot open or send class chat messages until access is restored.'}</p><Button variant={studentChatEnabled ? 'secondary' : 'primary'} onClick={() => void toggleStudentChat()} disabled={!institutionId}>{studentChatEnabled ? 'Restrict student chat' : 'Enable student chat'}</Button></section>
+    </div>
+    <div className="institution-management-grid">
+      <section className="panel institution-create-card">
+        <div className="panel-heading"><div><span className="eyebrow">CLASS MANAGEMENT</span><h3>Create a class</h3></div><GraduationCap size={18} /></div>
+        <form className="institution-management-form" onSubmit={createClass}><label>Class name<input required value={className} onChange={(event) => setClassName(event.target.value)} placeholder="e.g. Mathematics 4A" /></label><label>Level or year<input value={classLevel} onChange={(event) => setClassLevel(event.target.value)} placeholder="Optional" /></label><label>Assigned teacher<select required value={classTeacherId} onChange={(event) => setClassTeacherId(event.target.value)}><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select></label><Button type="submit" disabled={!institutionId || !teachers.length}>Create class <Plus size={14} /></Button></form>
+      </section>
+      <section className="panel institution-roster-card">
+        <div className="panel-heading"><div><span className="eyebrow">STUDENT ENROLMENT</span><h3>Add students to a class</h3></div><UserPlus size={18} /></div>
+        <form className="institution-management-form" onSubmit={addStudentToClass}><label>Class<select required value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)}><option value="">Select a class</option>{classes.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label><label>Student<select required value={rosterStudentId} onChange={(event) => setRosterStudentId(event.target.value)}><option value="">Select an enrolled student</option>{students.map((student) => <option value={student.user_id} key={student.user_id}>{student.display_name || student.email}</option>)}</select></label><Button type="submit" disabled={!selectedClassId || !rosterStudentId}>Add to roster <UserPlus size={14} /></Button></form>
+      </section>
+    </div>
+    <section className="panel institution-classes-panel"><div className="panel-heading"><div><span className="eyebrow">CLASS DIRECTORY</span><h3>Classes, teachers, and rosters</h3></div><span className="portal-badge">{classes.length} classes</span></div>
+      {classes.length ? <div className="institution-class-table">{classes.map((item) => <article className="institution-class-row" key={item.id}><div className="institution-class-title"><strong>{item.name}</strong><small>{item.academic_level || 'No level set'} · {item.student_count} students</small></div><label>Assigned teacher<select value={item.teacher_user_id} onChange={(event) => void reassignClassTeacher(item.id, event.target.value)} aria-label={`Teacher for ${item.name}`}><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select></label><div className="institution-class-students">{item.students?.slice(0, 4).map((student) => <button key={student.student_user_id} onClick={() => void loadStudentProgress(student.student_user_id)}>{initials(student.display_name || student.email)}<span>{student.display_name || student.email}</span></button>)}</div></article>)}</div> : <div className="connection-hint">{loading ? 'Loading classes…' : teachers.length ? 'Create a class to begin organising your institution.' : 'Add a teacher before creating classes.'}</div>}
+    </section>
+    <section className="panel institution-member-card"><div className="institution-member-head"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>People and access</h3></div><form className="institution-add-member" onSubmit={addInstitutionMember}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value as Role)} aria-label="Member role"><option value="student">Student</option><option value="teacher">Teacher</option><option value="lecturer">Lecturer</option><option value="tutor">Tutor</option><option value="parent">Parent / guardian</option></select><Button type="submit" disabled={!institutionId || !memberEmail.trim()}>Add member <Plus size={14} /></Button></form></div>
+      <div className="institution-member-tools"><label className="institution-member-search"><Search size={15} /><input type="search" value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} placeholder="Search students or teachers" /></label><div className="institution-member-tabs" aria-label="Member list"><button className={activeMemberTable === 'students' ? 'active' : ''} onClick={() => setActiveMemberTable('students')}>Students <span>{filteredStudents.length}</span></button><button className={activeMemberTable === 'teachers' ? 'active' : ''} onClick={() => setActiveMemberTable('teachers')}>Teachers <span>{filteredTeachers.length}</span></button></div></div>
+      {activeMemberTable === 'students' ? <div className="institution-member-table"><div className="institution-member-table-head"><span>Student</span><span>Role</span><span>Actions</span></div>{filteredStudents.map((member) => <div className="institution-member-row" key={member.user_id}><span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span><select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select><Button variant="quiet" onClick={() => void loadStudentProgress(member.user_id)}>View progress <ArrowRight size={13} /></Button></div>)}{!filteredStudents.length && <div className="connection-hint">No students match this search.</div>}</div> : <div className="institution-member-table"><div className="institution-member-table-head"><span>Teacher</span><span>Role</span><span>Actions</span></div>{filteredTeachers.map((member) => <div className="institution-member-row" key={member.user_id}><span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span><select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select><span className="institution-member-status">Educator</span></div>)}{!filteredTeachers.length && <div className="connection-hint">No teachers match this search.</div>}</div>}
+    </section>
+    <div className="admin-progress-grid">{selectedStudentId && studentProgress ? <LearnerProgressPanel progress={studentProgress} /> : <section className="panel admin-progress-placeholder"><span className="eyebrow">SCHOOL-WIDE PROGRESS</span><h3>Review learner progress</h3><p>Select a student from a class roster or student table to view assessment results, recent practice, and topic mastery.</p></section>}<section className="panel portal-note admin-permissions"><span className="eyebrow">ROLE RESPONSIBILITIES</span><h3>{role.label}</h3><p>{activeRole === 'finance_officer' ? 'Monitor billing activity, subscriptions and payment follow-up for this institution.' : activeRole === 'safeguarding_officer' ? 'Keep learner support workflows private, documented and ready for authorised follow-up.' : activeRole === 'admissions_officer' ? 'Coordinate applicant onboarding and connect new learners to the right programme.' : activeRole === 'registrar' ? 'Maintain accurate enrolment, programme and academic records.' : 'Coordinate institution users, class assignments, progress reports and student chat access.'}</p><Button variant="quiet" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button></section></div>
+  </>
+}
+
+function SuperAdminPage({ section }: { section: string }) {
+  const [data, setData] = useState<SuperAdminData | null>(null)
+  const [institutionId, setInstitutionId] = useState('')
+  const [accounts, setAccounts] = useState<Array<SuperAdminData['users'][number] & { email_verified?: boolean }>>([])
+  const [accountCursor, setAccountCursor] = useState<string | null>(null)
+  const [userQuery, setUserQuery] = useState('')
+  const [userRoleFilter, setUserRoleFilter] = useState('')
+  const [userStatusFilter, setUserStatusFilter] = useState('')
+  const [accountRoleDrafts, setAccountRoleDrafts] = useState<Record<string, Role>>({})
+  const [accountInstitutionDrafts, setAccountInstitutionDrafts] = useState<Record<string, string>>({})
+  const [newEmail, setNewEmail] = useState('')
+  const [newName, setNewName] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [newRole, setNewRole] = useState<Role>('student')
+  const [schoolName, setSchoolName] = useState('')
+  const [schoolSector, setSchoolSector] = useState('university')
+  const [schoolCountry, setSchoolCountry] = useState('KE')
+  const [schoolTimezone, setSchoolTimezone] = useState('Africa/Nairobi')
+  const [schoolAdminName, setSchoolAdminName] = useState('')
+  const [schoolAdminEmail, setSchoolAdminEmail] = useState('')
+  const [schoolAdminPassword, setSchoolAdminPassword] = useState('')
+  const [settings, setSettings] = useState<Record<string, string>>({})
+  const [testingModeAllowed, setTestingModeAllowed] = useState(true)
+  const [institutionMembers, setInstitutionMembers] = useState<Array<{ id: string; email: string; display_name: string; account_status: string; role: string }>>([])
+  const [rewardSettings, setRewardSettings] = useState<Array<{ institution_id: string; institution_name: string; ksh_per_coin_minor?: number; updated_at: string; reward_account_count: number }>>([])
+  const [rewardCoinRate, setRewardCoinRate] = useState('')
+  const [finance, setFinance] = useState<{
+    summary: { payments: number; collected_minor: number; pending_minor: number; subscription_revenue_minor: number }
+    outstanding: { outstanding_minor: number }
+    recent: Array<{ id: string; display_name: string; category_name: string; amount_minor: number; currency: string; status: string; payment_reference: string }>
+  } | null>(null)
+  const [monthlyBills, setMonthlyBills] = useState<MonthlyBill[]>([])
+  const [eligibleStudentCount, setEligibleStudentCount] = useState(0)
+  const [billMonth, setBillMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [billTitle, setBillTitle] = useState('')
+  const [billDescription, setBillDescription] = useState('')
+  const [billAmount, setBillAmount] = useState('')
+  const [billDueAt, setBillDueAt] = useState('')
+  const [auditQuery, setAuditQuery] = useState('')
+  const [error, setError] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [success, setSuccess] = useState('')
+  const roleOptions: Role[] = ['student', 'parent', 'teacher', 'lecturer', 'tutor', 'content_manager', 'administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer', 'super_admin']
+  const schoolSectorOptions = [
+    ['early_childhood', 'Early childhood'],
+    ['primary', 'Primary school'],
+    ['secondary', 'Secondary / high school'],
+    ['technical_vocational', 'Technical / vocational'],
+    ['college', 'College'],
+    ['polytechnic', 'Polytechnic'],
+    ['university', 'University'],
+    ['postgraduate', 'Postgraduate'],
+    ['professional', 'Professional training'],
+    ['adult_continuing', 'Adult / continuing education'],
+    ['independent', 'Independent learning'],
+  ] as const
+  const loadAccounts = async (append = false, cursor = '') => {
+    try {
+      const params = new URLSearchParams()
+      if (userQuery.trim()) params.set('q', userQuery.trim())
+      if (userRoleFilter) params.set('role', userRoleFilter)
+      if (userStatusFilter) params.set('status', userStatusFilter)
+      if (cursor) params.set('cursor', cursor)
+      const result = await API<{ users: Array<SuperAdminData['users'][number] & { email_verified?: boolean }>; nextCursor: string | null }>(`/super-admin/users?${params}`)
+      setAccounts((current) => append ? [...current, ...result.users] : result.users)
+      setAccountCursor(result.nextCursor)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load platform accounts.')
+    }
+  }
+  const load = async () => {
+    setLoading(true)
+    try {
+      const [overview, config, financeData, users, rewardResult] = await Promise.all([
+        API<SuperAdminData>('/super-admin/overview'),
+        API<{ settings: Array<{ setting_key: string; setting_value: string }>; aiAccess?: { testingModeAllowed?: boolean } }>('/super-admin/config'),
+        API<NonNullable<typeof finance>>('/super-admin/finance'),
+        API<{ users: Array<SuperAdminData['users'][number] & { email_verified?: boolean }>; nextCursor: string | null }>('/super-admin/users'),
+        API<{ settings: typeof rewardSettings }>('/rewards/settings'),
+      ])
+      setSettings(Object.fromEntries(config.settings.map((item) => [item.setting_key, item.setting_value])))
+      setTestingModeAllowed(config.aiAccess?.testingModeAllowed !== false)
+      setData({ ...overview, settings: config.settings })
+      setFinance(financeData)
+      setAccounts(users.users)
+      setAccountCursor(users.nextCursor)
+      setRewardSettings(rewardResult.settings)
+      const selectedRate = rewardResult.settings.find((item) => item.institution_id === institutionId)?.ksh_per_coin_minor
+      if (selectedRate) setRewardCoinRate(String(selectedRate))
+    }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load global administration data.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  useEffect(() => { if (!institutionId && data?.institutions[0]) setInstitutionId(data.institutions[0].id) }, [data, institutionId])
+  useEffect(() => {
+    if (!institutionId) { setInstitutionMembers([]); return }
+    API<{ members: Array<{ id: string; email: string; display_name: string; account_status: string; role: string }> }>(`/super-admin/institutions/${institutionId}`)
+      .then((result) => setInstitutionMembers(result.members))
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not open institution administration.'))
+  }, [institutionId])
+  const loadMonthlyBills = async () => {
+    if (!institutionId) { setMonthlyBills([]); setEligibleStudentCount(0); return }
+    try {
+      const result = await API<{ bills: MonthlyBill[]; eligibleStudentCount: number }>(`/super-admin/monthly-bills?institutionId=${encodeURIComponent(institutionId)}`)
+      setMonthlyBills(result.bills)
+      setEligibleStudentCount(result.eligibleStudentCount)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load monthly bills.') }
+  }
+  useEffect(() => { if (section === 'monthly-bills') void loadMonthlyBills() }, [section, institutionId])
+  const updateAccount = async (account: SuperAdminData['users'][number]) => {
+    const role = accountRoleDrafts[account.id]
+    const assignedInstitution = accountInstitutionDrafts[account.id]
+    if (!role || !assignedInstitution) return
+    try {
+      await API(`/super-admin/users/${account.id}`, request('PATCH', {
+        role, institutionId: assignedInstitution,
+      }))
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update account access.') }
+  }
+  const updateStatus = async (id: string, value: string) => {
+    try {
+      await API(`/super-admin/users/${id}`, request('PATCH', { accountStatus: value }))
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update account status.') }
+  }
+  const createAccount = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      await API('/super-admin/users', request('POST', { email: newEmail, displayName: newName, password: newPassword, role: newRole, institutionId: institutionId || undefined }))
+      setNewEmail(''); setNewName(''); setNewPassword(''); await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this account.') }
+    finally { setSaving(false) }
+  }
+  const createSchool = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      const result = await API<{ institution: { id: string; name: string }; administrator: { email: string } }>('/super-admin/institutions', request('POST', {
+        name: schoolName,
+        educationSector: schoolSector,
+        countryCode: schoolCountry,
+        timezone: schoolTimezone,
+        adminName: schoolAdminName,
+        adminEmail: schoolAdminEmail,
+        adminPassword: schoolAdminPassword,
+      }))
+      setSchoolName('')
+      setSchoolCountry('KE')
+      setSchoolTimezone('Africa/Nairobi')
+      setSchoolSector('university')
+      setSchoolAdminName('')
+      setSchoolAdminEmail('')
+      setSchoolAdminPassword('')
+      setInstitutionId(result.institution.id)
+      await load()
+      setError('')
+      setSuccess(`${result.institution.name} and its school administrator (${result.administrator.email}) were created.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not create the school.')
+    } finally {
+      setSaving(false)
+    }
+  }
+  const saveRewardSettings = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId) { setError('Select an institution first.'); return }
+    setSaving(true)
+    try {
+      await API('/rewards/settings', request('PUT', { institutionId, kshPerCoinMinor: Number(rewardCoinRate) }))
+      await load()
+      setSuccess('Institution reward coin rate saved.')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save the reward coin rate.') }
+    finally { setSaving(false) }
+  }
+  const saveSettings = async (event: FormEvent) => {
+    event.preventDefault()
+    try { await API('/super-admin/config', request('PATCH', settings)); await load(); setSuccess('Global configuration saved.'); setError('') }
+    catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save global configuration.') }
+  }
+  const createMonthlyBill = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId) { setError('Select an institution before creating a monthly bill.'); return }
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      await API('/super-admin/monthly-bills', request('POST', {
+        institutionId,
+        billingMonth: billMonth,
+        title: billTitle,
+        description: billDescription,
+        amountMinor: Math.round(Number(billAmount) * 100),
+        dueAt: billDueAt,
+      }))
+      setSuccess(`Draft created for ${selected?.name || 'the selected institution'}. Review the student count before posting.`)
+      setBillTitle('')
+      setBillDescription('')
+      setBillAmount('')
+      await loadMonthlyBills()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this monthly bill.') }
+    finally { setSaving(false) }
+  }
+  const postMonthlyBill = async (bill: MonthlyBill) => {
+    if (!window.confirm(`Post ${bill.title} for ${bill.billing_month} to ${bill.student_count} active students at ${bill.institution_name}?`)) return
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const result = await API<{ studentCount: number }>(`/super-admin/monthly-bills/${bill.id}/post`, request('POST'))
+      setSuccess(`${bill.title} posted to ${result.studentCount} students. Their institutional fee statements are now updated.`)
+      await Promise.all([loadMonthlyBills(), load()])
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not post this monthly bill.') }
+    finally { setSaving(false) }
+  }
+  if (!data) return <div className="panel"><div className="empty-state">{error || 'Loading global administration data...'}</div>{error && <Button variant="secondary" onClick={() => void load()}>Retry</Button>}</div>
+  const selected = data.institutions.find((item) => item.id === institutionId)
+  const money = (minor: number) => `KES ${(minor / 100).toLocaleString()}`
+  const sectionTitles: Record<string, string> = {
+    overview: 'Platform overview', institutions: 'Institution oversight', users: 'Users and permissions',
+    academic: 'Academic oversight', finance: 'Finance oversight', 'monthly-bills': 'Monthly bills', audit: 'Audit trails',
+    operations: 'Server and database', config: 'Platform configuration',
+  }
+  const filteredAudit = data.audit.filter((item) => `${item.action} ${item.actor} ${item.resource_type} ${item.resource_id || ''}`.toLowerCase().includes(auditQuery.toLowerCase()))
+  const humanBytes = (bytes: number) => bytes >= 1024 * 1024 * 1024
+    ? `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
+    : bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${(bytes / 1024).toFixed(0)} KB`
+  const formatUptime = (seconds: number) => {
+    const days = Math.floor(seconds / 86400)
+    const hours = Math.floor((seconds % 86400) / 3600)
+    const minutes = Math.floor((seconds % 3600) / 60)
+    return `${days}d ${hours}h ${minutes}m`
+  }
+  return <><PageHeading eyebrow="GLOBAL ADMINISTRATION" title={sectionTitles[section] || sectionTitles.overview} description="Platform-wide oversight of institutions, accounts, learning activity, finance, security, and service health." action={<Button variant="secondary" onClick={() => void load()} disabled={loading}>{loading ? 'Refreshing…' : 'Refresh overview'} <Activity size={14} /></Button>} />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    <section className="super-admin-toolbar panel"><div><span className="eyebrow">PLATFORM SCOPE</span><strong>Administrative view · no learner dashboard tools</strong></div><select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)} aria-label="Select institution for administration"><option value="">All institutions</option>{data.institutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></section>
+    {section === 'overview' && <>
+      <div className="super-admin-metrics">{[
+        { label: 'Institutions', value: data.metrics.institutions, note: 'Connected workspaces', tint: 'violet', icon: <Building2 size={18} /> },
+        { label: 'Accounts', value: data.metrics.users, note: `${data.metrics.activeUsers} active · ${data.metrics.suspendedUsers} suspended`, tint: 'blue', icon: <Users size={18} /> },
+        { label: 'Learners', value: data.metrics.students, note: `${data.metrics.educators} educators`, tint: 'mint', icon: <GraduationCap size={18} /> },
+        { label: 'Classes', value: data.institutions.reduce((total, item) => total + item.class_count, 0), note: 'Across all institutions', tint: 'amber', icon: <BookOpen size={18} /> },
+        { label: 'Active plans', value: data.metrics.activeSubscriptions, note: `${data.metrics.trialUsers} trials · ${data.metrics.graceUsers} grace`, tint: 'rose', icon: <CreditCard size={18} /> },
+        { label: 'Collected', value: money(data.metrics.revenueMinor), note: `${money(data.metrics.monthlyRecurringRevenueMinor)} active plan MRR`, tint: 'teal', icon: <TrendingUp size={18} /> },
+      ].map((item) => <MetricCard key={item.label} className={`super-admin-metric super-admin-metric-${item.tint}`} icon={item.icon} label={item.label} value={item.value} note={item.note} tint={item.tint} />)}</div>
+      <div className="super-admin-grid">
+        <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">PLATFORM ACTIVITY</span><h3>Learning events · last 7 days</h3></div><Activity size={19} /></div><div className="super-admin-chart"><ResponsiveContainer width="100%" height={220}><AreaChart data={data.activity}><defs><linearGradient id="platformActivity" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6366f1" stopOpacity={0.35} /><stop offset="95%" stopColor="#6366f1" stopOpacity={0} /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--line)" /><XAxis dataKey="day" tickFormatter={(value: string) => value.slice(5)} /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="events" stroke="#6366f1" fill="url(#platformActivity)" /></AreaChart></ResponsiveContainer></div></section>
+        <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ATTENTION REQUIRED</span><h3>Platform watchlist</h3></div><ShieldAlert size={19} /></div><div className="admin-detail-grid"><div><strong>{data.metrics.unverifiedUsers}</strong><small>Unverified accounts</small></div><div><strong>{data.operations.failedDocuments}</strong><small>Failed documents</small></div><div><strong>{data.operations.failedPayments}</strong><small>Failed payments</small></div><div><strong>{data.metrics.expiredSubscriptions}</strong><small>Expired plans</small></div></div><p className="config-footnote">These counts are sourced from account, document, payment, and subscription records.</p></section>
+      </div>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION PERFORMANCE</span><h3>Network-wide academic overview</h3></div><TrendingUp size={19} /></div><div className="super-admin-table">{data.academic.slice(0, 10).map((item) => <div className="admin-row" key={item.id}><span><strong>{item.name}</strong><small>{item.students} students · {item.assessments} completed assessments</small></span><em>{item.average_score}% weighted score</em></div>)}</div></section>
+    </>}
+    {section === 'schools' && <div className="super-admin-grid">
+      <section className="panel super-admin-panel">
+        <div className="panel-heading">
+          <div><span className="eyebrow">NEW SCHOOL</span><h3>Create school and school administrator</h3></div>
+          <Building2 size={19} />
+        </div>
+        {success && <div className="form-alert" role="status">{success}</div>}
+        <form className="admin-create-form" onSubmit={createSchool}>
+          <input required placeholder="School name" value={schoolName} onChange={(event) => { setSchoolName(event.target.value); setSuccess('') }} />
+          <select value={schoolSector} onChange={(event) => setSchoolSector(event.target.value)} aria-label="School education sector">
+            {schoolSectorOptions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}
+          </select>
+          <input required maxLength={2} placeholder="Country code (KE)" value={schoolCountry} onChange={(event) => setSchoolCountry(event.target.value.toUpperCase())} />
+          <input placeholder="Timezone" value={schoolTimezone} onChange={(event) => setSchoolTimezone(event.target.value)} />
+          <input placeholder="Administrator name" value={schoolAdminName} onChange={(event) => setSchoolAdminName(event.target.value)} />
+          <input required type="email" placeholder="Administrator email" value={schoolAdminEmail} onChange={(event) => setSchoolAdminEmail(event.target.value)} />
+          <input required minLength={10} type="password" placeholder="Temporary password (10+ characters)" value={schoolAdminPassword} onChange={(event) => setSchoolAdminPassword(event.target.value)} />
+          <Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create school and admin'} <Plus size={14} /></Button>
+        </form>
+      </section>
+      <section className="panel super-admin-panel">
+        <div className="panel-heading"><div><span className="eyebrow">CONNECTED SCHOOLS</span><h3>Schools on this platform</h3></div><Users size={19} /></div>
+        <div className="super-admin-table">
+          {data.institutions.map((item) => <div className="admin-row" key={item.id}>
+            <span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.administrator_count} administrators</small></span>
+            <em>{item.class_count} classes</em>
+            <Button variant="secondary" onClick={() => { setInstitutionId(item.id); setSuccess('') }}>Open</Button>
+          </div>)}
+        </div>
+        {!data.institutions.length && <div className="empty-state">No schools have been created yet.</div>}
+      </section>
+    </div>}
+    {section === 'institutions' && <div className="super-admin-grid">
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>{selected?.name || 'All institutions'}</h3></div><Building2 size={19} /></div><div className="super-admin-table">{data.institutions.map((item) => <div className="admin-row" key={item.id}><span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.class_count} classes</small></span><em>{item.student_chat_enabled ? 'Chat enabled' : 'Chat restricted'}</em><Button variant="secondary" onClick={() => setInstitutionId(item.id)}>Open</Button></div>)}</div></section>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION WORKSPACE</span><h3>{selected?.name || 'Select an institution'}</h3></div><Users size={19} /></div>{selected && <><div className="admin-detail-grid"><div><strong>{selected.member_count}</strong><small>Members</small></div><div><strong>{selected.student_count}</strong><small>Students</small></div><div><strong>{selected.educator_count}</strong><small>Educators</small></div><div><strong>{selected.class_count}</strong><small>Classes</small></div></div><div className="super-admin-table">{institutionMembers.map((member) => <div className="admin-row" key={member.id}><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><em>{member.role} · {member.account_status}</em></div>)}</div>{!institutionMembers.length && <div className="empty-state">This institution has no members.</div>}</>}</section>
+    </div>}
+    {section === 'monthly-bills' && <>
+      {success && <div className="form-alert" role="status">{success}</div>}
+      <section className="panel super-admin-panel monthly-bill-create-panel">
+        <div className="panel-heading"><div><span className="eyebrow">NEW INSTITUTION BILL</span><h3>{selected?.name || 'Select one institution above'}</h3></div><CalendarDays size={19} /></div>
+        <p className="billing-help">Create one bill per institution and month. Posting creates fee accounts for active students and sends an in-app notification. Students pay through the existing verified M-PESA flow.</p>
+        <form className="monthly-bill-form" onSubmit={(event) => void createMonthlyBill(event)}>
+          <label>Billing month<input type="month" required value={billMonth} onChange={(event) => setBillMonth(event.target.value)} /></label>
+          <label>Bill title<input required maxLength={120} value={billTitle} onChange={(event) => setBillTitle(event.target.value)} placeholder="Tuition, laboratory fees, etc." /></label>
+          <label>Amount per student (KES)<input type="number" required min="0.01" max="1000000" step="0.01" inputMode="decimal" value={billAmount} onChange={(event) => setBillAmount(event.target.value)} /></label>
+          <label>Due date<input type="date" required value={billDueAt} onChange={(event) => setBillDueAt(event.target.value)} /></label>
+          <label className="monthly-bill-description">Description<textarea maxLength={500} value={billDescription} onChange={(event) => setBillDescription(event.target.value)} placeholder="Optional details shown on student statements" /></label>
+          <div className="monthly-bill-preview"><span><strong>{eligibleStudentCount}</strong><small>active students will receive this bill</small></span><span><strong>{money(Math.round(eligibleStudentCount * Number(billAmount || 0) * 100))}</strong><small>total to post</small></span></div>
+          <Button type="submit" disabled={saving || !institutionId || eligibleStudentCount === 0}>{saving ? 'Saving…' : 'Create bill draft'} <Plus size={14} /></Button>
+        </form>
+      </section>
+      <section className="panel super-admin-panel monthly-bill-list-panel"><div className="panel-heading"><div><span className="eyebrow">MONTHLY BILL REGISTER</span><h3>{selected?.name || 'Select an institution'}</h3></div><Button variant="secondary" onClick={() => void loadMonthlyBills()} disabled={!institutionId}>Refresh <Activity size={14} /></Button></div>
+        {monthlyBills.length ? <div className="monthly-bill-list">{monthlyBills.map((bill) => <article className="monthly-bill-row" key={bill.id}><div className="monthly-bill-row-copy"><strong>{bill.title} · {bill.billing_month}</strong><span>{bill.description || bill.institution_name} · Due {formattedDate(bill.due_at)}</span><small>{bill.student_count} students · {bill.paid_count} fully paid · {money(bill.outstanding_minor)} outstanding</small></div><div className="monthly-bill-row-actions"><span className={`payment-status status-${bill.status}`}>{bill.status}</span>{bill.status === 'draft' && <Button onClick={() => void postMonthlyBill(bill)} disabled={saving || bill.student_count === 0}>Post to students <ArrowRight size={14} /></Button>}</div></article>)}</div> : <div className="empty-state">No monthly bills have been drafted for this institution.</div>}
+      </section>
+    </>}
+    {section === 'users' && <div className="super-admin-grid">
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h3>Create a platform account</h3></div><UserPlus size={19} /></div><form className="admin-create-form" onSubmit={createAccount}><input required type="email" placeholder="Email address" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} /><input placeholder="Display name" value={newName} onChange={(event) => setNewName(event.target.value)} /><input required minLength={10} type="password" placeholder="Temporary password (10+ characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /><select value={newRole} onChange={(event) => setNewRole(event.target.value as Role)} aria-label="New account role">{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create account'} <Plus size={14} /></Button></form></section>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT DIRECTORY</span><h3>Search and manage users</h3></div><ShieldCheck size={19} /></div><form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); void loadAccounts() }}><input type="search" placeholder="Search name or email" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} /><select value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value)} aria-label="Filter by role"><option value="">All roles</option>{roleOptions.map((value) => <option key={value} value={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><select value={userStatusFilter} onChange={(event) => setUserStatusFilter(event.target.value)} aria-label="Filter by account status"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option></select><Button type="submit" variant="secondary">Search <Search size={14} /></Button></form><div className="super-admin-table">{accounts.map((account) => <article className="super-admin-account" key={account.id}><div className="admin-row"><span><strong>{account.display_name || account.email}</strong><small>{account.email} · {account.roles.join(', ') || 'No assigned role'} · {account.email_verified ? 'Verified' : 'Unverified'}</small></span><select value={account.account_status} onChange={(event) => void updateStatus(account.id, event.target.value)} aria-label={`Status for ${account.email}`}><option value="active">Active</option><option value="suspended">Suspended</option></select></div><div className="super-admin-account-controls"><select value={accountRoleDrafts[account.id] || account.roles[0] || 'student'} onChange={(event) => setAccountRoleDrafts((current) => ({ ...current, [account.id]: event.target.value as Role }))} aria-label={`New role for ${account.email}`}>{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><select value={accountInstitutionDrafts[account.id] || institutionId || data.institutions[0]?.id || ''} onChange={(event) => setAccountInstitutionDrafts((current) => ({ ...current, [account.id]: event.target.value }))} aria-label={`Institution for ${account.email}`}>{data.institutions.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><Button variant="quiet" onClick={() => void updateAccount(account)}>Save assignment</Button></div></article>)}</div>{accountCursor && <Button variant="secondary" onClick={() => void loadAccounts(true, accountCursor)}>Load more accounts <ArrowDown size={14} /></Button>}{!accounts.length && <div className="empty-state">No accounts match those filters.</div>}</section>
+    </div>}
+    {section === 'academic' && <><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">LEARNING ACTIVITY</span><h3>Learning events · last 7 days</h3></div><TrendingUp size={19} /></div><div className="super-admin-chart"><ResponsiveContainer width="100%" height={240}><AreaChart data={data.activity}><CartesianGrid strokeDasharray="3 3" stroke="var(--line)" /><XAxis dataKey="day" tickFormatter={(value: string) => value.slice(5)} /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="events" stroke="#6366f1" fill="#818cf833" /></AreaChart></ResponsiveContainer></div></section><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ASSESSMENT OUTCOMES</span><h3>Institution score and participation</h3></div><ClipboardCheck size={19} /></div><div className="super-admin-table">{data.academic.map((item) => <div className="admin-row" key={item.id}><span><strong>{item.name}</strong><small>{item.students} students · {item.assessments} submitted assessments</small></span><em>{item.average_score}% weighted average</em></div>)}</div></section></>}
+    {section === 'finance' && finance && <><div className="super-admin-metrics">{[['Collected', money(finance.summary.collected_minor), 'Verified institution fee payments'], ['Pending', money(finance.summary.pending_minor), 'Payments being processed'], ['Outstanding', money(finance.outstanding.outstanding_minor), 'Unpaid institution fees'], ['Subscriptions', money(finance.summary.subscription_revenue_minor), 'Subscription revenue']].map(([label, value, note]) => <article className="metric-card" key={String(label)}><span className="metric-label">{label}</span><strong className="metric-value">{value}</strong><small>{note}</small></article>)}</div><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">RECENT TRANSACTIONS</span><h3>Institution fee payments</h3></div><CreditCard size={19} /></div><div className="super-admin-table">{finance.recent.map((payment) => <div className="admin-row" key={payment.id}><span><strong>{payment.display_name} · {payment.category_name}</strong><small>{payment.payment_reference}</small></span><em>{payment.currency} {(payment.amount_minor / 100).toLocaleString()} · {payment.status}</em></div>)}</div>{!finance.recent.length && <div className="empty-state">No institution fee transactions recorded yet.</div>}</section></>}
+    {section === 'rewards' && <><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION COIN POLICY</span><h3>Reward conversion rate</h3></div><Target size={18} /></div>{error && <div className="form-alert" role="alert">{error}</div>}{success && <div className="form-alert auth-success" role="status">{success}</div>}<form className="admin-config-form" onSubmit={saveRewardSettings}><label>Institution<select value={institutionId} onChange={(event) => { setInstitutionId(event.target.value); const setting = rewardSettings.find((item) => item.institution_id === event.target.value); setRewardCoinRate(setting?.ksh_per_coin_minor ? String(setting.ksh_per_coin_minor) : '') }}><option value="">Select institution</option>{data.institutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>KSh minor units per 1 coin<input type="number" min="1" step="1" value={rewardCoinRate} onChange={(event) => setRewardCoinRate(event.target.value)} placeholder="For example 100 for KES 1 per coin" /></label><Button type="submit" disabled={saving || !institutionId || !rewardCoinRate}>Save coin rate <Check size={14} /></Button></form><div className="reward-admin-settings">{rewardSettings.map((setting) => <div key={setting.institution_id}><strong>{setting.institution_name}</strong><small>{setting.ksh_per_coin_minor ? `${setting.ksh_per_coin_minor} KSh minor units per coin` : 'Conversion not configured'}</small><em>{setting.reward_account_count} class reward accounts</em></div>)}</div><p className="billing-help">Class funds are credited only after a confirmed M-PESA payment. Avoid manually crediting coins for real-money awards.</p></section><RewardFinancePanel /></>}
+    {section === 'operations' && <><div className="super-admin-metrics">{[['Database', data.operations.databaseFile, `${humanBytes(data.operations.databaseSizeBytes)} main · ${humanBytes(data.operations.databaseWalSizeBytes)} WAL · schema ${data.operations.schemaVersion}`], ['Database mode', data.operations.journalMode.toUpperCase(), 'SQLite journal mode'], ['API process', formatUptime(data.operations.uptimeSeconds), `Node ${data.operations.nodeVersion}`], ['Active sessions', data.operations.activeSessions, 'Unrevoked, unexpired sessions'], ['Learning events', data.operations.eventsLast24Hours, 'Last 24 hours'], ['Document queue', data.operations.queuedDocuments + data.operations.processingDocuments, `${data.operations.queuedDocuments} queued · ${data.operations.processingDocuments} processing`]].map(([label, value, note]) => <article className="metric-card" key={String(label)}><span className="metric-label">{label}</span><strong className="metric-value">{value}</strong><small>{note}</small></article>)}</div><div className="super-admin-grid"><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">SERVER PROCESS</span><h3>Runtime status</h3></div><Activity size={19} /></div><div className="admin-detail-grid"><div><strong>{formatUptime(data.operations.uptimeSeconds)}</strong><small>Process uptime</small></div><div><strong>{humanBytes(data.operations.memoryBytes)}</strong><small>Resident memory</small></div><div><strong>{data.operations.nodeVersion}</strong><small>Node runtime</small></div><div><strong>{data.operations.activeSessions}</strong><small>Live sessions</small></div></div><p className="config-footnote">This panel reports the current API process; it does not replace external uptime checks or alerting.</p></section><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">DATA & BACKGROUND WORK</span><h3>Database and queue health</h3></div><ShieldCheck size={19} /></div><div className="admin-detail-grid"><div><strong>{data.operations.databaseFile}</strong><small>Database file</small></div><div><strong>{humanBytes(data.operations.databaseSizeBytes + data.operations.databaseWalSizeBytes)}</strong><small>Database + WAL size</small></div><div><strong>{data.operations.failedDocuments}</strong><small>Failed documents</small></div><div><strong>{data.operations.failedPayments}</strong><small>Failed payments</small></div></div><p className="config-footnote">SQLite WAL mode is enabled. Keep the database and its WAL files on persistent storage and back them up together using a SQLite-safe backup process.</p></section></div></>}
+    {section === 'audit' && <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">SECURITY OVERSIGHT</span><h3>Recent platform audit events</h3></div><Activity size={19} /></div><label className="audit-search"><Search size={15} /><input placeholder="Filter action, actor, or resource" value={auditQuery} onChange={(event) => setAuditQuery(event.target.value)} /></label><div className="super-admin-table">{filteredAudit.map((item) => <div className="admin-row" key={item.id}><span><strong>{item.action}</strong><small>{item.actor} · {item.resource_type} · {formattedDate(item.created_at)}</small></span><em>{item.resource_id || 'system'}</em></div>)}</div>{!filteredAudit.length && <div className="empty-state">No matching audit records in the latest 50 events.</div>}</section>}
+    {section === 'config' && <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">GLOBAL CONFIGURATION</span><h3>Platform policy and learning defaults</h3></div><Settings2 size={19} /></div><form className="admin-config-form" onSubmit={saveSettings}>
+      <div className="ai-access-policy">
+        <span className="ai-access-policy-icon"><Brain size={19} /></span>
+        <div><strong>AI service access</strong><p>Testing mode gives learners unrestricted free access. Hosted mode enables the 30-day free plan, then pauses AI-generated activities until a paid plan is active.</p></div>
+        <label>Access mode<select value={settings.ai_access_mode || 'hosted'} onChange={(event) => setSettings((current) => ({ ...current, ai_access_mode: event.target.value }))}><option value="testing" disabled={!testingModeAllowed}>Open testing access</option><option value="hosted">Hosted · 30-day free plan</option></select></label>
+      </div>
+      <label>AI model<input value={settings.ai_model || ''} onChange={(event) => setSettings((current) => ({ ...current, ai_model: event.target.value }))} /></label><label>Academic defaults<textarea value={settings.academic_defaults || ''} onChange={(event) => setSettings((current) => ({ ...current, academic_defaults: event.target.value }))} /></label><label>Examination rules<textarea value={settings.examination_rules || ''} onChange={(event) => setSettings((current) => ({ ...current, examination_rules: event.target.value }))} /></label><label>Platform policy<textarea value={settings.platform_policy || ''} onChange={(event) => setSettings((current) => ({ ...current, platform_policy: event.target.value }))} /></label><Button type="submit">Save global configuration <Check size={14} /></Button></form><p className="config-footnote">{data.metrics.aiInputTokens + data.metrics.aiOutputTokens} AI tokens recorded across the platform.</p></section>}
+  </>
+}
+
+type SubscriptionPlan = { id: string; name: string; currency: string; amount_minor: number; billing_period: string; entitlements_json: string }
+type Subscription = { id: string; plan_name: string; currency: string; amount_minor: number; billing_period: string; status: string; starts_at?: string; ends_at?: string }
+
+export function RolePortalsPage({ activeRole, onRoleChange, memberships, onNavigate }: { activeRole: Role; onRoleChange: (role: Role) => void; memberships: InstitutionMembership[]; onNavigate: (page: string) => void }) {
+  const assignedRoles = [...new Set(memberships.map((membership) => membership.role as Role))]
+  const roles = assignedRoles.length ? assignedRoles : ['student' as Role]
+  return <><PageHeading eyebrow="YOUR ASSIGNED ROLES" title="Role portals" description="Switch between dashboards assigned to your account. Administrators assign roles from the institution hub." />
+    <div className="portal-role-tabs">{roles.map((value) => { const item = portalRoles.find((role) => role.value === value) || portalRoles[0]; return <button className={value === activeRole ? 'portal-role-active' : ''} key={value} onClick={() => onRoleChange(value)}>{item.label}</button> })}</div>
+    <RoleDashboardPage role={activeRole} onNavigate={onNavigate} onRoleChange={onRoleChange} />
+  </>
+}
+
+export function InstitutionPage({ onError }: { onError: (message: string) => void }) {
+  const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
+  const [members, setMembers] = useState<Array<{ user_id: string; email: string; display_name: string; role: string }>>([])
+  const [name, setName] = useState('')
+  const [educationSector, setEducationSector] = useState('university')
+  const [selectedEducationSector, setSelectedEducationSector] = useState('university')
+  const [memberEmail, setMemberEmail] = useState('')
+  const [memberRole, setMemberRole] = useState('student')
+  const [selectedId, setSelectedId] = useState('')
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [className, setClassName] = useState('')
+  const [classLevel, setClassLevel] = useState('')
+  const [classTeacherId, setClassTeacherId] = useState('')
+  const [selectedClassId, setSelectedClassId] = useState('')
+  const [rosterStudentId, setRosterStudentId] = useState('')
+  const [institutionDirectory, setInstitutionDirectory] = useState<Array<{ institution_id: string; institution_name: string }>>([])
+  const [collaborationRequests, setCollaborationRequests] = useState<Array<{ id: string; title: string; status: string; collaboration_type: string; requester_institution_name: string; target_institution_name: string }>>([])
+  const [collaborationTargetId, setCollaborationTargetId] = useState('')
+  const [collaborationTitle, setCollaborationTitle] = useState('')
+  const [collaborationPurpose, setCollaborationPurpose] = useState('')
+  const [loading, setLoading] = useState(true)
+  const load = async (requestedId = selectedId) => {
+    try {
+      const result = await API<{ memberships: InstitutionMembership[] }>('/access')
+      setMemberships(result.memberships)
+      const collaborationResult = await API<{ requests: typeof collaborationRequests }>('/collaborations')
+      setCollaborationRequests(collaborationResult.requests)
+      try {
+        const directory = await API<{ institutions: typeof institutionDirectory }>('/institution-directory')
+        setInstitutionDirectory(directory.institutions)
+      } catch {
+        setInstitutionDirectory(result.memberships.map((membership) => ({
+          institution_id: membership.institution_id,
+          institution_name: membership.institution_name,
+        })))
+      }
+      const selected = result.memberships.find((item) => item.institution_id === requestedId) || result.memberships[0]
+      if (selected) {
+        setSelectedId(selected.institution_id)
+        setSelectedEducationSector(selected.institution_education_sector || 'university')
+        const admin = selected.role === 'administrator' || selected.role === 'super_admin'
+        if (admin || institutionAdminRoles.includes(selected.role as Role)) {
+          const memberResult = await API<{ members: Array<{ user_id: string; email: string; display_name: string; role: string }> }>(`/institutions/${selected.institution_id}/members`)
+          setMembers(memberResult.members)
+          setClassTeacherId(memberResult.members.find((member) => ['teacher', 'lecturer', 'tutor'].includes(member.role))?.user_id || '')
+        } else setMembers([])
+        if (admin || institutionAdminRoles.includes(selected.role as Role) || ['teacher', 'lecturer', 'tutor'].includes(selected.role)) {
+          const classResult = await API<{ classes: InstitutionClass[] }>(`/institutions/${selected.institution_id}/classes`)
+          setClasses(classResult.classes)
+          setSelectedClassId(classResult.classes[0]?.id || '')
+        } else setClasses([])
+      } else {
+        setMembers([])
+        setClasses([])
+      }
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not load institution access.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  const create = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!name.trim()) return
+    try {
+      const result = await API<{ institution: { id: string } }>('/institutions', request('POST', { name, educationSector }))
+      setName('')
+      await load(result.institution.id)
+      onError('Institution workspace created.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not create institution.') }
+  }
+  const invite = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedId || !memberEmail.trim()) return
+    try {
+      await API(`/institutions/${selectedId}/members`, request('POST', { email: memberEmail, role: memberRole }))
+      setMemberEmail('')
+      await load()
+      onError('Institution member access updated.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not update institution access.') }
+  }
+  const assignRole = async (member: { email: string; role: string }) => {
+    try {
+      await API(`/institutions/${selectedId}/members`, request('POST', { email: member.email, role: member.role }))
+      await load()
+      onError(`Role assigned to ${member.email}.`)
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not assign this role.') }
+  }
+  const createClass = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/institutions/${selectedId}/classes`, request('POST', { name: className, academicLevel: classLevel, teacherUserId: classTeacherId }))
+      setClassName('')
+      setClassLevel('')
+      await load(selectedId)
+      onError('Class created.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not create this class.') }
+  }
+  const addStudent = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/institutions/${selectedId}/classes/${selectedClassId}/students`, request('POST', { studentUserId: rosterStudentId }))
+      setRosterStudentId('')
+      await load(selectedId)
+      onError('Student added to the class roster.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not add this student to the class.') }
+  }
+  const updateInstitutionSector = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/institutions/${selectedId}`, request('PATCH', { educationSector: selectedEducationSector }))
+      await load(selectedId)
+      onError('Institution education level updated.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not update institution education level.') }
+  }
+  const createCollaboration = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedId || !collaborationTargetId || !collaborationTitle.trim()) return
+    try {
+      await API('/collaborations', request('POST', {
+        requesterInstitutionId: selectedId,
+        targetInstitutionId: collaborationTargetId,
+        title: collaborationTitle,
+        purpose: collaborationPurpose,
+        collaborationType: 'project',
+        submit: true,
+      }))
+      setCollaborationTitle('')
+      setCollaborationPurpose('')
+      await load(selectedId)
+      onError('Cross-institution collaboration request submitted.')
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not submit the collaboration request.')
+    }
+  }
+  const respondToCollaboration = async (requestId: string, status: 'negotiating' | 'accepted' | 'declined') => {
+    try {
+      await API(`/collaborations/${requestId}`, request('PATCH', { status }))
+      await load(selectedId)
+      onError(status === 'accepted' ? 'Collaboration accepted and project workspace created.' : `Collaboration marked ${status}.`)
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not update this collaboration.')
+    }
+  }
+  const selected = memberships.find((item) => item.institution_id === selectedId)
+  const teachers = members.filter((member) => ['teacher', 'lecturer', 'tutor'].includes(member.role))
+  const students = members.filter((member) => member.role === 'student')
+  return <><PageHeading eyebrow="CONNECTED LEARNING COMMUNITIES" title="Institution hub" description="Manage institution access, roles, and the academic workspace without changing application code." />
+    {loading ? <div className="empty-state">Loading your institution access...</div> : <div className="platform-grid">
+      <section className="panel platform-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR ACCESS</span><h3>Institutions and roles</h3></div><Building2 size={19} /></div>
+        {memberships.length ? <div className="institution-list">{memberships.map((item) => <button className={`institution-card ${selectedId === item.institution_id ? 'institution-selected' : ''}`} key={item.institution_id} onClick={() => { void load(item.institution_id) }}><span className="university-mark"><Building2 size={16} /></span><span><strong>{item.institution_name}</strong><small>{item.role} · {item.institution_education_sector || 'university'} · {item.country_code}</small></span><ChevronRight size={15} /></button>)}</div> : <div className="empty-state">You are not connected to an institution yet.</div>}
+        <form className="inline-create institution-create-form" onSubmit={create}><input required value={name} onChange={(event) => setName(event.target.value)} placeholder="New institution name" aria-label="New institution name" /><select value={educationSector} onChange={(event) => setEducationSector(event.target.value)} aria-label="Institution education level">{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select><Button type="submit">Create workspace <Plus size={14} /></Button></form>
+      </section>
+      <section className="panel platform-panel"><div className="panel-heading"><div><span className="eyebrow">ROLE-BASED ACCESS</span><h3>{selected ? `${selected.institution_name} members` : 'Member directory'}</h3></div><UsersIcon /></div>
+        {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) ? <><form className="institution-config-form" onSubmit={updateInstitutionSector}><label>Education level<select value={selectedEducationSector} onChange={(event) => setSelectedEducationSector(event.target.value)}>{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><Button type="submit">Save institution level <Check size={14} /></Button></form><div className="member-list">{members.map((member) => <div className="member-row" key={member.user_id}><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><select value={member.role} onChange={(event) => setMembers((current) => current.map((item) => item.user_id === member.user_id ? { ...item, role: event.target.value } : item))} aria-label={`Role for ${member.email}`}>{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button variant="secondary" onClick={() => void assignRole(member)}>Save role</Button></div>)}</div><form className="inline-create" onSubmit={invite}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value)} aria-label="Institution role">{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button type="submit">Add member <Plus size={14} /></Button></form>
+          <div className="class-roster-manager"><div className="panel-heading"><div><span className="eyebrow">CLASS ROSTERS</span><h3>Teacher-led classes</h3></div><GraduationCap size={18} /></div>
+            <form className="inline-create" onSubmit={createClass}><input required value={className} onChange={(event) => setClassName(event.target.value)} placeholder="Class name" aria-label="Class name" /><input value={classLevel} onChange={(event) => setClassLevel(event.target.value)} placeholder="Level (optional)" aria-label="Academic level" /><select required value={classTeacherId} onChange={(event) => setClassTeacherId(event.target.value)} aria-label="Class teacher"><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select><Button type="submit" disabled={!teachers.length}>Create class <Plus size={14} /></Button></form>
+            {classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.teacher_name || item.teacher_email} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span></div>)}
+            {classes.length > 0 && <form className="inline-create roster-add-form" onSubmit={addStudent}><select required value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)} aria-label="Class to add student to">{classes.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><select required value={rosterStudentId} onChange={(event) => setRosterStudentId(event.target.value)} aria-label="Student to add to class"><option value="">Select an enrolled student</option>{students.map((student) => <option value={student.user_id} key={student.user_id}>{student.display_name || student.email}</option>)}</select><Button type="submit" disabled={!students.length}>Add to roster <UserPlus size={14} /></Button></form>}
+          </div>
+        </> : selected && ['teacher', 'lecturer', 'tutor'].includes(selected.role) ? <div className="class-roster-manager"><div className="panel-heading"><div><span className="eyebrow">YOUR CLASSES</span><h3>Assigned rosters</h3></div><GraduationCap size={18} /></div>{classes.length ? classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.institution_name} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span></div>) : <div className="empty-state">No classes assigned yet.</div>}</div> : <div className="empty-state">Administrators can manage institution members and class rosters here.</div>}
+      </section>
+      {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) && <section className="panel platform-panel collaboration-panel">
+        <div className="panel-heading"><div><span className="eyebrow">INTER-INSTITUTION NETWORK</span><h3>Collaborations</h3></div><UsersIcon /></div>
+        <form className="institution-config-form" onSubmit={createCollaboration}>
+          <label>Partner institution
+            <select required value={collaborationTargetId} onChange={(event) => setCollaborationTargetId(event.target.value)}>
+              <option value="">Select institution</option>
+              {institutionDirectory.filter((item) => item.institution_id !== selectedId).map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}
+            </select>
+          </label>
+          <label>Project title<input required maxLength={180} value={collaborationTitle} onChange={(event) => setCollaborationTitle(event.target.value)} placeholder="Shared research or learning project" /></label>
+          <label>Purpose<textarea maxLength={5000} value={collaborationPurpose} onChange={(event) => setCollaborationPurpose(event.target.value)} placeholder="What will both institutions work on?" /></label>
+          <Button type="submit" disabled={!collaborationTargetId || !collaborationTitle.trim()}>Send collaboration request <ArrowRight size={14} /></Button>
+        </form>
+        <div className="collaboration-list">
+          {collaborationRequests.map((request) => <article className="collaboration-request" key={request.id}>
+            <span><strong>{request.title}</strong><small>{request.requester_institution_name} ↔ {request.target_institution_name} · {request.collaboration_type}</small></span>
+            <b className={`collaboration-status collaboration-${request.status}`}>{request.status}</b>
+            {request.target_institution_name === selected.institution_name && ['submitted','negotiating'].includes(request.status) && <div className="collaboration-actions">
+              <Button variant="secondary" onClick={() => void respondToCollaboration(request.id, 'negotiating')}>Negotiate</Button>
+              <Button onClick={() => void respondToCollaboration(request.id, 'accepted')}>Accept</Button>
+              <Button variant="quiet" onClick={() => void respondToCollaboration(request.id, 'declined')}>Decline</Button>
+            </div>}
+          </article>)}
+          {!collaborationRequests.length && <div className="empty-state">No cross-institution requests yet.</div>}
+        </div>
+      </section>}
+    </div>}
+  </>
+}
+
+function UsersIcon() {
+  return <span className="platform-icon"><GraduationCap size={18} /></span>
+}
+
+export function PlansPage({ onError }: { onError: (message: string) => void }) {
+  const [plans, setPlans] = useState<SubscriptionPlan[]>([])
+  const [subscriptions, setSubscriptions] = useState<Subscription[]>([])
+  const [loading, setLoading] = useState(true)
+  const load = async () => {
+    try {
+      const [planResult, subscriptionResult] = await Promise.all([
+        API<{ plans: SubscriptionPlan[] }>('/subscription-plans'),
+        API<{ subscriptions: Subscription[] }>('/subscriptions'),
+      ])
+      setPlans(planResult.plans)
+      setSubscriptions(subscriptionResult.subscriptions)
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not load plans and billing.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  const activate = async (planId: string) => {
+    try {
+      await API('/subscriptions', request('POST', { planId }))
+      await load()
+      onError('Subscription updated. Payment providers activate paid plans after verified checkout.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not activate this plan.') }
+  }
+  const active = subscriptions.find((item) => item.status === 'active')
+  return <><PageHeading eyebrow="SIMPLE, TRANSPARENT ACCESS" title="Plans & billing" description="Choose a learning plan in Kenyan shillings. Paid checkout remains protected behind verified provider callbacks." />
+    {loading ? <div className="empty-state">Loading plans...</div> : <><section className="panel current-plan"><div><span className="eyebrow">CURRENT ACCESS</span><h3>{active ? active.plan_name : 'No active plan'}</h3><p>{active ? `${active.status} · ${active.ends_at ? `renews ${formattedDate(active.ends_at)}` : 'provider checkout pending'}` : 'Activate the Free plan to start learning.'}</p></div><CreditCard size={22} /></section>
+      <div className="plans-grid">{plans.map((plan) => {
+        let entitlements: Record<string, unknown> = {}
+        try { entitlements = JSON.parse(plan.entitlements_json) } catch { entitlements = {} }
+        const isInstitutional = plan.name.toLowerCase() === 'institutional'
+        return <article className={`panel plan-card ${active?.plan_name === plan.name ? 'plan-active' : ''}`} key={plan.id}><span className="eyebrow">{plan.name.toUpperCase()}</span><h3>{plan.amount_minor ? `${plan.currency} ${(plan.amount_minor / 100).toLocaleString()}` : isInstitutional ? 'Custom' : 'Free'}</h3><p className="plan-period">{plan.billing_period} access</p><div className="plan-entitlements">{Object.entries(entitlements).map(([key, value]) => <span key={key}><Check size={14} /> {String(value)} {key.replaceAll('_', ' ')}</span>)}</div><Button variant={active?.plan_name === plan.name ? 'secondary' : 'primary'} onClick={() => isInstitutional ? onError('Institutional licensing requires an administrator-led setup.') : void activate(plan.id)}>{active?.plan_name === plan.name ? 'Active plan' : isInstitutional ? 'Contact institution' : plan.amount_minor ? 'Choose plan' : 'Activate free plan'}</Button></article>
+      })}</div></>}
+  </>
+}
+
+function DashboardWelcome({ eyebrow, title, description, icon }: { eyebrow: string; title: string; description: string; icon: ReactNode }) {
+  return <section className="dashboard-role-banner">
+    <div className="dashboard-role-copy"><span className="dashboard-role-eyebrow">{eyebrow}</span><h2>{title}</h2><p>{description}</p></div>
+    <span className="dashboard-role-icon" aria-hidden="true">{icon}</span>
+  </section>
+}
+function AIServiceAccessGate({ onNavigate }: { onNavigate: (page: string) => void }) {
+  return <section className="ai-service-gate panel" role="status">
+    <span className="ai-service-gate-icon"><ShieldAlert size={24} /></span>
+    <span className="eyebrow">YOUR 30-DAY FREE PLAN</span>
+    <h2>This AI service is paused</h2>
+    <p>Your free access lasts exactly 30 days after email verification. Choose a paid plan to restore AI tutor, laboratories, academic rewards, generated exams, class CATs and chat.</p>
+    <div className="ai-service-gate-available"><CheckCircle2 size={16} /><span>Notes, study planning, library, study videos and billing remain available.</span></div>
+    <Button onClick={() => onNavigate('payments')}>View plans and payment options <ArrowRight size={15} /></Button>
+  </section>
+}
+function PageHeading({ eyebrow, title, description, action }: { eyebrow: string; title: string; description?: string; action?: ReactNode }) {
+  return <div className="page-heading"><div><div className="eyebrow text-vester-blue">{eyebrow}</div><h1>{title}</h1>{description && <p>{description}</p>}</div>{action && <div className="heading-action">{action}</div>}</div>
+}
+function Button({ children, onClick, variant = 'primary', type = 'button', disabled = false, className = '' }: { children: ReactNode; onClick?: () => void; variant?: 'primary' | 'secondary' | 'quiet'; type?: 'button' | 'submit'; disabled?: boolean; className?: string }) {
+  return <button type={type} onClick={onClick} disabled={disabled} className={`button-${variant} ${className}`} aria-disabled={disabled}>{children}</button>
+}
+
+function DashboardPage({ user, data, tasks, attempts, mastery, onNavigate, onCreateSubject, onOpenVideos, onToggleTask }: { user: User; data: Dashboard | null; tasks: Task[]; attempts: Attempt[]; mastery: Mastery[]; onNavigate: (page: string) => void; onCreateSubject: () => void; onOpenVideos: (topic: string) => void; onToggleTask: (task: Task) => void }) {
+  const [now, setNow] = useState(() => new Date())
+  const [learningPlan, setLearningPlan] = useState<LearningPlan | null>(null)
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 60_000)
+    return () => window.clearInterval(timer)
+  }, [])
+  useEffect(() => {
+    let active = true
+    API<LearningPlan>('/learning/plan')
+      .then((plan) => { if (active) setLearningPlan(plan) })
+      .catch((error) => {
+        if (active) {
+          setLearningPlan(null)
+          console.error('Could not load the adaptive learning plan:', error)
+        }
+      })
+    return () => { active = false }
+  }, [])
+  const hour = eastAfricaHour(now)
+  const greeting = hour < 12 ? 'Good morning' : hour < 18 ? 'Good afternoon' : 'Good evening'
+  const focusTopic = learningPlan?.recommendations[0] || mastery.filter((item) => item.mastery_score < 70).slice().sort((left, right) => left.mastery_score - right.mastery_score)[0]
+  const nextRecommendations = learningPlan?.recommendations.slice(1, 4) || []
+  const todayKey = new Intl.DateTimeFormat('en-CA', { timeZone: EAST_AFRICA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+  const practicedToday = attempts.filter((attempt) => {
+    const submittedAt = new Date(`${attempt.submitted_at.replace(' ', 'T')}Z`)
+    return new Intl.DateTimeFormat('en-CA', { timeZone: EAST_AFRICA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(submittedAt) === todayKey
+  }).length
+  const dueTasks = tasks.filter((task) => !task.completed && task.due_date && task.due_date.slice(0, 10) <= todayKey).length
+  return <>
+    <div className="welcome-banner"><div className="welcome-copy"><span className="eyebrow light-eyebrow"><span className="live-dot" /> YOUR DAY, YOUR PACE · EAST AFRICA TIME</span><h1>{greeting}{user.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}.</h1><p>Curiosity looks good on you. What would you like to understand today?</p><div className="welcome-actions"><Button onClick={() => onNavigate('tutor')}>Talk to {user.tutorName || 'your tutor'} <ArrowRight size={16} /></Button><button className="text-button-light" onClick={() => onNavigate('subjects')}>Explore subjects <ArrowRight size={14} /></button></div></div><div className="welcome-art" aria-hidden="true"><div className="orbit orbit-one" /><div className="orbit orbit-two" /><div className="hero-book"><BookOpen size={54} strokeWidth={1.35} /><CheckCircle2 className="book-spark" size={19} /></div><div className="orbit-dot dot-a" /><div className="orbit-dot dot-b" /><div className="orbit-dot dot-c" /><div className="floating-label">Your next “aha”<span>is closer than you think</span></div></div><div className="banner-grain" /></div>
+    <div className="section-title-row"><div><span className="eyebrow">A QUICK LOOK</span><h2>Your learning, at a glance</h2></div><button className="subtle-link" onClick={() => onNavigate('progress')}>View progress <ArrowRight size={14} /></button></div>
+    <div className="stats-grid">
+      <MetricCard icon={<BookOpen size={17} />} label="Your subjects" value={data?.metrics.subjects ?? 0} note="In your learning space" tint="violet" />
+      <MetricCard icon={<CheckCircle2 size={17} />} label="Practice finished" value={data?.metrics.completedAssessments ?? 0} note="Completed assessments" tint="mint" />
+      <MetricCard icon={<Target size={17} />} label="Average score" value={`${data?.metrics.averageScore ?? 0}%`} note="Across submitted practice" tint="amber" />
+      <MetricCard icon={<CalendarDays size={17} />} label="Coming up" value={data?.metrics.activeTasks ?? 0} note="Open study activities" tint="rose" />
+    </div>
+    <RewardsDashboardCard audience="student" onNavigate={onNavigate} />
+    <section className="learning-loop panel">
+      <div className="learning-loop-main">
+        <div className="learning-loop-heading"><span className="learning-loop-icon"><Target size={17} /></span><div><span className="eyebrow">YOUR PERSONAL STUDY LOOP</span><h2>A good next step for today</h2></div></div>
+        {focusTopic ? <>
+          <div className="learning-focus-topic"><span>{focusTopic.subject_name} · {focusTopic.estimatedMinutes ? `${focusTopic.estimatedMinutes} min focus` : 'Recommended focus'}</span><strong>{focusTopic.topic}</strong><small>{focusTopic.reason || (focusTopic.mastery_score < 40 ? 'Revisit the foundations before advancing.' : 'Practise this topic to strengthen retention.')}</small>{focusTopic.objective && <small className="learning-focus-objective">Goal: {focusTopic.objective}</small>}</div>
+          <div className="learning-focus-progress"><span><i style={{ width: `${Math.min(100, Math.max(0, focusTopic.mastery_score))}%` }} /></span><small>{Math.round(focusTopic.mastery_score)}% mastery · {focusTopic.attempts} practice {focusTopic.attempts === 1 ? 'attempt' : 'attempts'}</small></div>
+          <div className="learning-focus-actions"><Button onClick={() => onNavigate(focusTopic.prerequisiteBlocked ? 'tutor' : 'exams')}><Target size={15} /> {focusTopic.nextAction || 'Practise this topic'}</Button><Button variant="secondary" onClick={() => onOpenVideos(focusTopic.topic)}><Play size={15} /> Watch a lesson</Button><Button variant="quiet" onClick={() => onNavigate('tutor')}><MessageCircle size={15} /> Ask your tutor</Button></div>
+          {nextRecommendations.length > 0 && <div className="learning-plan-queue"><span className="eyebrow">THEN, WHEN YOU’RE READY</span>{nextRecommendations.map((item, index) => <button key={item.id} onClick={() => onOpenVideos(item.topic)} aria-label={`Open a lesson for ${item.topic}`}><i>{index + 2}</i><span><strong>{item.topic}</strong><small>{item.subject_name} · {Math.round(item.mastery_score)}% mastery</small></span><ArrowRight size={14} /></button>)}</div>}
+        </> : mastery.length > 0 ? <div className="learning-focus-topic"><span>STRONG FOUNDATIONS</span><strong>Your tracked topics are on track</strong><small>You’ve reached 70% mastery across your current topics. Keep it growing with a new lesson or practice set.</small><Button onClick={() => onNavigate('exams')}>Find your next challenge <ArrowRight size={14} /></Button></div> : <div className="learning-focus-topic"><span>START WITH A QUICK CHECK-IN</span><strong>Your first practice helps us find the right level</strong><small>Try a short assessment to build a personal topic plan.</small><Button onClick={() => onNavigate('exams')}>Explore practice <ArrowRight size={14} /></Button></div>}
+      </div>
+      <div className="learning-loop-today"><span className="eyebrow">TODAY · {formatEastAfricaDate(now, { weekday: 'short', month: 'short', day: 'numeric' }).toUpperCase()}</span><div><CheckCircle2 size={16} /><span><strong>{practicedToday}</strong><small>practice {practicedToday === 1 ? 'result' : 'results'} today</small></span></div><div><CalendarDays size={16} /><span><strong>{dueTasks}</strong><small>{dueTasks === 1 ? 'study step' : 'study steps'} due</small></span></div><Button variant="quiet" onClick={() => onNavigate('planner')}>View my study plan <ArrowRight size={14} /></Button></div>
+    </section>
+    <div className="dashboard-columns">
+      <section className="panel subject-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR COURSES</span><h3>Keep your momentum</h3></div><button className="icon-btn" onClick={onCreateSubject} aria-label="Add a subject"><Plus size={18} /></button></div>
+        {data?.subjects.length ? <div className="subject-list">{data.subjects.slice(0, 4).map((subject, i) => <button className="subject-row" key={subject.id} onClick={() => onNavigate('subjects')}><span className="subject-icon" style={{ '--subject-color': subject.color || subjectColors[i % subjectColors.length] } as React.CSSProperties}><BookOpen size={17} /></span><span className="subject-details"><strong>{subject.name}</strong><small>{subject.code || 'Your course'}</small></span><span className="subject-open"><ArrowUpRight size={15} /></span></button>)}</div> : <EmptyState icon={<BookOpen size={19} />} title="Your subjects live here" text="Add a course to shape your personal learning space." action={<Button variant="secondary" onClick={onCreateSubject}>Add your first subject <Plus size={14} /></Button>} />}
+        <button className="panel-footer-link" onClick={() => onNavigate('subjects')}>All subjects <ArrowRight size={14} /></button>
+      </section>
+      <section className="panel focus-panel"><div className="panel-heading"><div><span className="eyebrow">A GENTLE NUDGE</span><h3>Your next small step</h3></div><span className="sparkle-soft"><Target size={17} /></span></div>
+        {data?.upcoming.length ? <div className="focus-list">{data.upcoming.slice(0, 3).map((task) => <div className={`focus-item ${task.completed ? 'focus-item-complete' : ''}`} key={task.id}><button className={`focus-task-toggle ${task.completed ? 'done' : ''}`} onClick={() => onToggleTask(task)} aria-label={`${task.completed ? 'Reopen' : 'Complete'} ${task.title}`} title={task.completed ? 'Reopen task' : 'Mark complete'}><Check size={13} /></button><div><strong>{task.title}</strong><small>{task.subject_name || task.task_type}{task.due_date ? ` · ${friendlyDate(task.due_date)}` : ''}</small></div></div>)}</div> : <EmptyState icon={<BookOpen size={18} />} title="Make a little room to learn" text="Set a gentle reminder for your next study session." action={<Button variant="secondary" onClick={() => onNavigate('planner')}>Plan a study session <ArrowRight size={14} /></Button>} />}
+        <button className="panel-footer-link" onClick={() => onNavigate('planner')}>Open planner <ArrowRight size={14} /></button>
+      </section>
+    </div>
+    <div className="dashboard-bottom">
+      <section className="panel chart-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR MOMENTUM</span><h3>Practice over time</h3></div><button className="chart-period" onClick={() => onNavigate('progress')}>All time <ChevronDown size={13} /></button></div>{data?.recent.length ? <ProgressChart attempts={data.recent} /> : <EmptyState icon={<Activity size={18} />} title="Your progress takes shape as you practice" text="Try an assessment and come back to see your results here." action={<Button variant="secondary" onClick={() => onNavigate('exams')}>Explore practice <ArrowRight size={14} /></Button>} />}</section>
+      <section className="panel tutor-card"><div className="tutor-card-top"><div className="tutor-avatar"><GraduationCap size={21} /></div><span className="online-indicator"><i /> READY WHEN YOU ARE</span></div><span className="eyebrow">YOUR PERSONAL TUTOR</span><h3>{user.tutorName || 'Alex'}<span className="tutor-period">.</span></h3><p>Whether it's a tricky concept or a fresh idea, we can figure it out together.</p><button className="tutor-card-link" onClick={() => onNavigate('tutor')}>Start a conversation <ArrowRight size={15} /></button><div className="tutor-orb orb-one" /><div className="tutor-orb orb-two" /></section>
+    </div>
+    <div className="dashboard-bottom second-row">
+      <section className="panel recent-panel"><div className="panel-heading"><div><span className="eyebrow">LITTLE WINS</span><h3>Recent practice</h3></div><button className="subtle-link" onClick={() => onNavigate('progress')}>See all <ArrowRight size={14} /></button></div>{data?.recent.length ? data.recent.slice(0, 4).map((item) => <div className="recent-item" key={item.id}><span className="recent-icon"><CheckCircle2 size={16} /></span><div className="recent-copy"><strong>{item.title}</strong><small>{item.subject_name || item.topic} · {formattedDate(item.submitted_at)}</small></div><span className="recent-score">{Math.round(item.score / item.total * 100)}%</span></div>) : <div className="panel-empty-inline"><span className="empty-icon-sm"><Target size={17} /></span><span>Each practice is a chance to grow. Your results will appear here.</span></div>}</section>
+      <section className="quote-card"><span className="quote-mark">“</span><p>Education is not the filling of a pail, but the lighting of a fire.</p><small>W. B. Yeats <span>·</span> Keep your curiosity lit</small><div className="quote-stars">✳</div></section>
+    </div>
+    <span className="sr-only">Welcome to your personalized learning dashboard.</span>
+  </>
+}
+
+function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: string, kind?: ToastKind) => void }) {
+  const [assignments, setAssignments] = useState<AssignmentItem[]>([])
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [title, setTitle] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [assignmentType, setAssignmentType] = useState('written')
+  const [dueAt, setDueAt] = useState('')
+  const [maxScore, setMaxScore] = useState(100)
+  const [status, setStatus] = useState('published')
+  const [submissions, setSubmissions] = useState<Record<string, string>>({})
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [busyAssignmentId, setBusyAssignmentId] = useState('')
+  const [error, setError] = useState('')
+  const isEducator = ['teacher', 'lecturer', 'tutor'].includes(role)
+  const load = async () => {
+    try {
+      const [assignmentResult, classResult] = await Promise.all([
+        API<{ assignments: AssignmentItem[] }>('/assignments'),
+        isEducator ? API<{ classes: InstitutionClass[] }>('/teacher/classes') : Promise.resolve({ classes: [] }),
+      ])
+      setAssignments(assignmentResult.assignments)
+      setClasses(classResult.classes)
+      setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load assignments.')
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [role])
+  const createAssignment = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !title.trim() || !instructions.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/assignments', request('POST', {
+        classId, title, instructions, assignmentType, maxScore, status,
+        dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+      }))
+      setTitle('')
+      setInstructions('')
+      setDueAt('')
+      await load()
+      onNotify(status === 'draft' ? 'Assignment saved as a draft.' : 'Assignment published to your class.', 'success')
+    } catch (reason) {
+      onNotify(reason instanceof Error ? reason.message : 'Could not create this assignment.', 'error')
+    } finally { setSaving(false) }
+  }
+  const submitAssignment = async (assignment: AssignmentItem) => {
+    const content = submissions[assignment.id]?.trim()
+    if (!content || busyAssignmentId) return
+    setBusyAssignmentId(assignment.id)
+    try {
+      await API(`/assignments/${assignment.id}/submissions`, request('POST', { content }))
+      await load()
+      onNotify('Your assignment was submitted.', 'success')
+    } catch (reason) {
+      onNotify(reason instanceof Error ? reason.message : 'Could not submit this assignment.', 'error')
+    } finally { setBusyAssignmentId('') }
+  }
+  return <>
+    <PageHeading eyebrow="ACADEMIC WORK" title="Assignments" description={isEducator ? 'Create assignments for your assigned classes and review their submission progress.' : 'Review assignments published for your enrolled classes and submit your work here.'} />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {isEducator && <section className="panel assignment-create-panel">
+      <div className="panel-heading"><div><span className="eyebrow">EDUCATOR TOOLS</span><h3>Create an assignment</h3></div><FileText size={18} /></div>
+      {classes.length ? <form className="assignment-create-form" onSubmit={createAssignment}>
+        <label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+        <label>Title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+        <label>Instructions<textarea required maxLength={10000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
+        <label>Type<select value={assignmentType} onChange={(event) => setAssignmentType(event.target.value)}><option value="written">Written</option><option value="practical">Practical</option><option value="project">Project</option><option value="presentation">Presentation</option><option value="portfolio">Portfolio</option></select></label>
+        <label>Due date<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
+        <label>Maximum score<input type="number" min="1" max="100000" value={maxScore} onChange={(event) => setMaxScore(Number(event.target.value))} /></label>
+        <label>Publish state<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="published">Publish now</option><option value="draft">Save draft</option></select></label>
+        <Button type="submit" disabled={saving || !classId || !title.trim() || !instructions.trim()}>{saving ? 'Saving…' : status === 'draft' ? 'Save draft' : 'Publish assignment'} <ArrowRight size={14} /></Button>
+      </form> : <div className="connection-hint">No assigned classes are available for creating an assignment.</div>}
+    </section>}
+    <section className="panel assignment-list-panel">
+      <div className="panel-heading"><div><span className="eyebrow">{isEducator ? 'YOUR CLASSWORK' : 'YOUR COURSEWORK'}</span><h3>{isEducator ? 'Assignments you manage' : 'Assignments for your classes'}</h3></div><ClipboardCheck size={18} /></div>
+      {loading ? <div className="connection-hint">Loading assignments…</div> : assignments.length ? <div className="assignment-list">
+        {assignments.map((assignment) => <article className="assignment-entry" key={assignment.id}>
+          <div className="assignment-entry-header"><div><span className="eyebrow">{assignment.class_name} · {assignment.assignment_type.replaceAll('_', ' ')}</span><h4>{assignment.title}</h4></div><span className={`assignment-status assignment-${assignment.status}`}>{assignment.status}</span></div>
+          <p>{assignment.instructions}</p>
+          <div className="assignment-entry-meta"><span>{assignment.due_at ? `Due ${new Date(assignment.due_at.includes('T') ? assignment.due_at : `${assignment.due_at.replace(' ', 'T')}Z`).toLocaleString()}` : 'No due date'}</span><span>Maximum score: {assignment.max_score}</span></div>
+          {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>Submitted{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form"><label className="sr-only" htmlFor={`assignment-${assignment.id}`}>Your response for ${assignment.title}</label><textarea id={`assignment-${assignment.id}`} maxLength={100000} required value={submissions[assignment.id] || ''} onChange={(event) => setSubmissions((current) => ({ ...current, [assignment.id]: event.target.value }))} placeholder="Write your response…" /><Button onClick={() => void submitAssignment(assignment)} disabled={busyAssignmentId === assignment.id || !submissions[assignment.id]?.trim()}>{busyAssignmentId === assignment.id ? 'Submitting…' : 'Submit work'} <Send size={14} /></Button></div> : null}
+        </article>)}
+      </div> : <EmptyState icon={<FileText size={18} />} title="No assignments to show" text={isEducator ? 'Published assignments and drafts for your assigned classes will appear here.' : 'Your instructors’ published assignments appear here when available.'} />}
+    </section>
+  </>
+}
+
+function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: ToastKind) => void }) {
+  const [entries, setEntries] = useState<LearnerPortfolioEntry[]>([])
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [reflection, setReflection] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const load = async () => {
+    try {
+      const result = await API<{ portfolios: LearnerPortfolioEntry[] }>('/portfolios')
+      setEntries(result.portfolios)
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load your project portfolio.')
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!title.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/portfolios', request('POST', { title, description, reflection, submit: true }))
+      setTitle('')
+      setDescription('')
+      setReflection('')
+      await load()
+      onError('Project evidence submitted to your portfolio.', 'success')
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : 'Could not submit this project.')
+    } finally { setSaving(false) }
+  }
+  return <>
+    <PageHeading eyebrow="PROJECTS & RESEARCH" title="Project portfolio" description="Capture project work and reflect on what you learned. Entries are saved to your learner portfolio; they do not automatically change grades or official academic records." />
+    <section className="panel project-entry-panel">
+      <div className="panel-heading"><div><span className="eyebrow">ADD EVIDENCE</span><h3>Share a project or research activity</h3></div><Brain size={18} /></div>
+      <form className="project-entry-form" onSubmit={submit}>
+        <label>Project title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Renewable energy field study" /></label>
+        <label>What did you work on?<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Describe the question, project, methods, or contribution." /></label>
+        <label>Reflection<textarea maxLength={10000} value={reflection} onChange={(event) => setReflection(event.target.value)} placeholder="What did you learn? What would you improve next time?" /></label>
+        <Button type="submit" disabled={saving || !title.trim()}>{saving ? 'Submitting…' : 'Submit to my portfolio'} <ArrowRight size={14} /></Button>
+      </form>
+    </section>
+    <section className="panel project-portfolio-panel">
+      <div className="panel-heading"><div><span className="eyebrow">YOUR SUBMISSIONS</span><h3>Portfolio evidence</h3></div><FileText size={18} /></div>
+      {error && <div className="form-alert" role="alert">{error}</div>}
+      {loading ? <div className="connection-hint">Loading your portfolio…</div> : entries.length ? <div className="project-entry-list">{entries.map((entry) => <article className="project-entry-item" key={entry.id}>
+        <div><h4>{entry.title}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}</div>
+        <span className={`project-entry-status status-${entry.status}`}>{entry.status.replaceAll('_', ' ')}</span>
+      </article>)}</div> : <EmptyState icon={<Brain size={18} />} title="Your project work will appear here" text="Add a project above to keep a record of what you explored and learned." />}
+    </section>
+  </>
+}
+
+const money = (minor: number, currency = 'KES') => `${currency} ${(minor / 100).toLocaleString(undefined, { minimumFractionDigits: 2 })}`
+const paymentStatusLabel = (status: BillingPayment['status']) => status.charAt(0).toUpperCase() + status.slice(1)
+
+function BillingPage({ initialTab, memberships, onError }: { initialTab: 'statement' | 'payment'; memberships: InstitutionMembership[]; onError: (message: string) => void }) {
+  const [data, setData] = useState<BillingOverview | null>(null)
+  const [subscription, setSubscription] = useState<SubscriptionData | null>(null)
+  const [institutionId, setInstitutionId] = useState(() => memberships.find((item) => item.role === 'student' || item.role === 'parent')?.institution_id || '')
+  const [selectedAccount, setSelectedAccount] = useState('')
+  const [feeAmount, setFeeAmount] = useState('')
+  const [selectedPlanId, setSelectedPlanId] = useState('')
+  const [phone, setPhone] = useState('')
+  const [tab, setTab] = useState<'statement' | 'payment' | 'history' | 'receipts' | 'plans'>(initialTab)
+  const [submitting, setSubmitting] = useState(false)
+  const [review, setReview] = useState(false)
+  const [feeReview, setFeeReview] = useState(false)
+  const billingMemberships = memberships.filter((item) => item.role === 'student' || item.role === 'parent')
+  const feeAccount = data?.accounts.find((account) => account.id === selectedAccount)
+  const feeOutstandingMinor = feeAccount ? Math.max(0, feeAccount.assessed_minor - feeAccount.paid_minor) : 0
+  const load = async () => {
+    try {
+      const billingPath = institutionId ? `/billing/overview?institutionId=${encodeURIComponent(institutionId)}` : '/billing/overview'
+      const [result, subscriptionResult] = await Promise.all([API<BillingOverview>(billingPath), API<SubscriptionData>('/subscription')])
+      setData(result)
+      setSubscription(subscriptionResult)
+      if (!result.accounts.some((account) => account.id === selectedAccount)) setSelectedAccount(result.accounts[0]?.id || '')
+      if (!selectedPlanId) {
+        const availablePlan = subscriptionResult.plans.find((plan) => plan.id !== 'plan-free' && plan.id !== subscriptionResult.entitlement?.plan_id)
+          || subscriptionResult.plans.find((plan) => plan.id !== 'plan-free')
+        if (availablePlan) setSelectedPlanId(availablePlan.id)
+      }
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not load billing information.') }
+  }
+  useEffect(() => { void load() }, [institutionId])
+  useEffect(() => {
+    if (feeAccount) setFeeAmount((feeOutstandingMinor / 100).toFixed(2))
+  }, [selectedAccount, data])
+  const outstanding = data?.totalOutstandingMinor || 0
+  const lifecycle = subscription?.entitlement
+  const subscriptionExpiry = lifecycle?.state === 'TRIAL_ACTIVE' ? lifecycle.trial_ends_at : lifecycle?.state === 'GRACE_PERIOD' ? lifecycle.grace_ends_at : lifecycle?.period_ends_at
+  const daysRemaining = subscriptionExpiry ? Math.max(0, Math.ceil((new Date(`${subscriptionExpiry.replace(' ', 'T')}Z`).getTime() - Date.now()) / 86400000)) : 0
+  const subscribe = async (planId: string) => {
+    setSubmitting(true)
+    try {
+      await API('/subscription/checkout', request('POST', { planId, phoneNumber: phone, idempotencyKey: crypto.randomUUID() }))
+      setReview(false)
+      await load()
+      onError('M-PESA subscription prompt initiated. Access updates after Safaricom verifies the payment.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not initiate subscription payment.') }
+    finally { setSubmitting(false) }
+  }
+  const payInstitutionFee = async () => {
+    if (!feeAccount || !institutionId) return
+    setSubmitting(true)
+    try {
+      await API(`/billing/payments?institutionId=${encodeURIComponent(institutionId)}`, request('POST', {
+        feeAccountId: feeAccount.id,
+        feeCategoryId: feeAccount.fee_category_id,
+        amountMinor: Math.round(Number(feeAmount) * 100),
+        phoneNumber: phone,
+        idempotencyKey: crypto.randomUUID(),
+      }))
+      setFeeReview(false)
+      await load()
+      onError('Institution bill payment prompt sent. The balance updates after Safaricom verifies payment.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not initiate this bill payment.') }
+    finally { setSubmitting(false) }
+  }
+  const selectPlan = (planId: string) => {
+    setSelectedPlanId(planId)
+    setReview(false)
+    setTab('payment')
+  }
+  const selectedPlan = subscription?.plans.find((plan) => plan.id === selectedPlanId)
+  const toggleAutoRenew = async () => {
+    try {
+      const result = await API<{ entitlement: SubscriptionLifecycle }>('/subscription/preferences', request('PATCH', { autoRenew: !Boolean(lifecycle?.auto_renew) }))
+      setSubscription((current) => current ? { ...current, entitlement: result.entitlement } : current)
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not update renewal preference.') }
+  }
+  return <><PageHeading eyebrow="BILLING & PAYMENTS" title="Fees, payments and subscriptions" description="Review your institution fee statement, manage VESTER access, pay securely with M-PESA, and track verified transactions." />
+    {billingMemberships.length > 0 && <label className="billing-institution-select"><span>Institution fee account</span><select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}>{billingMemberships.map((membership) => <option key={membership.institution_id} value={membership.institution_id}>{membership.institution_name}</option>)}</select></label>}
+    {lifecycle && <section className="panel subscription-status-card"><div><span className="eyebrow">VESTER ACCESS</span><h3>{lifecycle.plan_name || 'VESTER FREE'} · {lifecycle.state.replaceAll('_', ' ')}</h3><p>{lifecycle.state === 'GRACE_PERIOD' ? `AI activities are paused. Payment grace window: ${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining.` : subscriptionExpiry ? `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining · expires ${formattedDate(subscriptionExpiry)}` : 'Choose a plan to continue using AI learning services.'}</p></div><div className="subscription-status-actions"><label className="renew-toggle"><input type="checkbox" checked={Boolean(lifecycle.auto_renew)} onChange={() => void toggleAutoRenew()} /> Auto-renew with my consent</label>{lifecycle.state !== 'ACTIVE' && lifecycle.state !== 'TRIAL_ACTIVE' && <Button onClick={() => setTab('plans')}>Renew access <ArrowRight size={15} /></Button>}</div></section>}
+    {lifecycle?.state === 'TRIAL_ACTIVE' && <section className="panel billing-access-note"><CheckCircle2 size={18} /><div><strong>AI-generated services are available during your 30-day free plan</strong><span>Your free period begins after email verification. After 30 days, AI-generated activities pause until you activate a paid plan. Institution fees remain available throughout.</span></div><Button variant="secondary" onClick={() => setTab('payment')}>Pay fees <ArrowRight size={15} /></Button></section>}
+    <div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Outstanding balance" value={money(outstanding)} note={`For ${data?.institution.institution_name || 'this institution'}`} tint="rose" /><MetricCard icon={<CheckCircle2 size={17} />} label="Verified payments" value={data?.payments.filter((item) => item.status === 'successful').length || 0} note="Successful transactions" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Awaiting confirmation" value={data?.payments.filter((item) => ['pending', 'processing'].includes(item.status)).length || 0} note="Safaricom callbacks pending" tint="amber" /></div>
+    <div className="billing-tabs">{[['statement', 'Fee statement'], ['payment', 'Make a payment'], ['history', 'Payment history'], ['receipts', 'Invoices & receipts'], ['plans', 'Payment plans']].map(([value, label]) => <button key={value} className={tab === value ? 'billing-tab-active' : ''} onClick={() => setTab(value as typeof tab)}>{label}</button>)}</div>
+    {tab === 'statement' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">FEE STATEMENT</span><h3>{data?.institution.institution_name || 'Institution account'}</h3></div><span className="portal-badge">Tenant-isolated</span></div><div className="billing-table">{data?.accounts.map((item) => <div className="billing-row" key={item.id}><span><strong>{item.category_name}</strong><small>{item.description}{item.due_at ? ` · Due ${formattedDate(item.due_at)}` : ''}</small></span><span><strong>{money(Math.max(0, item.assessed_minor - item.paid_minor), item.currency)}</strong><small>Outstanding of {money(item.assessed_minor, item.currency)}</small></span><Button variant="secondary" onClick={() => { setSelectedAccount(item.id); setTab('payment') }}>Pay this fee</Button></div>)}</div>{!data?.accounts.length && <div className="empty-state">No bills have been posted to this institution account yet.</div>}</section>}
+    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION MONTHLY BILL</span><h3>Pay a posted bill</h3></div><CreditCard size={18} /></div>{feeAccount ? <div className="billing-form"><label>Bill<select value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>{data?.accounts.map((account) => <option key={account.id} value={account.id}>{account.category_name} · {money(Math.max(0, account.assessed_minor - account.paid_minor), account.currency)} due</option>)}</select></label><div className="selected-bill"><span><small>{feeAccount.description}{feeAccount.due_at ? ` · Due ${formattedDate(feeAccount.due_at)}` : ''}</small><strong>{feeAccount.category_name}</strong></span><strong>{money(feeOutstandingMinor, feeAccount.currency)}<small> outstanding</small></strong></div><label>Amount to pay<input type="number" min="0.01" max={(feeOutstandingMinor / 100).toFixed(2)} step="0.01" value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} inputMode="decimal" /></label><label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>Safaricom will request your M-PESA PIN through the official STK prompt. VESTER never asks for your PIN.</span></div><Button onClick={() => setFeeReview(true)} disabled={feeOutstandingMinor <= 0 || !phone || !Number.isFinite(Number(feeAmount)) || Number(feeAmount) <= 0}>Review institution bill <ArrowRight size={15} /></Button></div> : <EmptyState icon={<CreditCard size={20} />} title="No posted institution bill" text="Your institution has not posted a bill to this account yet." />}</section>}
+    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">MONTHLY VESTER BILL</span><h3>Set your monthly plan</h3></div><span className="portal-badge">No registration fee</span></div><p className="billing-help">Choose one monthly VESTER plan. You will pay only the selected plan amount: KES 100, KES 150 or KES 200. Institutional registration and tuition fees are not included here.</p><div className="billing-form"><label>Monthly plan<select value={selectedPlanId} onChange={(event) => setSelectedPlanId(event.target.value)}>{subscription?.plans.filter((plan) => plan.id !== 'plan-free').map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.amount_minor, plan.currency)} per month</option>)}</select></label>{selectedPlan && <div className="selected-bill"><span><small>Selected bill</small><strong>{selectedPlan.name}</strong></span><strong>{money(selectedPlan.amount_minor, selectedPlan.currency)}<small> / month</small></strong></div>}<label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>VESTER never requests or stores your M-PESA PIN. Safaricom will request it through the official STK prompt.</span></div><Button onClick={() => setReview(true)} disabled={!selectedPlan || !phone}>Review selected bill <ArrowRight size={15} /></Button></div></section>}
+    {tab === 'history' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">PAYMENT HISTORY</span><h3>Transactions</h3></div></div><div className="billing-table">{data?.payments.map((item) => <div className="billing-row" key={item.id}><span><strong>{item.category_name}</strong><small>{item.payment_reference} · {formattedDate(item.created_at)}</small></span><span><strong>{money(item.amount_minor, item.currency)}</strong><small className={`payment-status status-${item.status}`}>{paymentStatusLabel(item.status)}{item.failure_reason ? ` · ${item.failure_reason}` : ''}</small></span>{item.status === 'successful' && item.receipt_number ? <a className="button-secondary billing-download" href={`/api/billing/payments/${item.id}/receipt`}>Download receipt</a> : <span className="billing-state-action">Awaiting update</span>}</div>)}</div></section>}
+    {tab === 'receipts' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">INVOICES & RECEIPTS</span><h3>Verified documents</h3></div></div><div className="billing-table">{data?.payments.filter((item) => item.status === 'successful').map((item) => <div className="billing-row" key={item.id}><span><strong>{item.receipt_number || item.payment_reference}</strong><small>{item.category_name} · {formattedDate(item.completed_at || item.created_at)}</small></span><strong>{money(item.amount_minor, item.currency)}</strong><a className="button-secondary billing-download" href={`/api/billing/payments/${item.id}/receipt`}>Download PDF</a></div>)}</div></section>}
+    {tab === 'plans' && <>
+      <section className="panel billing-panel">
+        <div className="panel-heading">
+          <div><span className="eyebrow">VESTER SUBSCRIPTIONS</span><h3>Choose your access plan</h3></div>
+          <span className="portal-badge">30-day billing</span>
+        </div>
+        <p className="billing-help">Choose a plan to preselect it for payment. You can review the amount and enter your M-PESA number before any payment prompt is sent.</p>
+        <div className="subscription-plan-grid">
+          {subscription?.plans.filter((plan) => plan.id !== 'plan-free').map((plan) => {
+            const isCurrent = lifecycle?.plan_id === plan.id && ['ACTIVE', 'TRIAL_ACTIVE'].includes(lifecycle.state)
+            const isSelected = selectedPlanId === plan.id
+            return <article className={`panel plan-card ${isSelected ? 'plan-selected' : ''} ${isCurrent ? 'plan-active' : ''}`} key={plan.id}>
+              <span className="eyebrow">{plan.name}</span>
+              <h3>{money(plan.amount_minor, plan.currency)}</h3>
+              <p className="plan-period">per month</p>
+              <div className="plan-entitlements">
+                <span><Check size={14} /> 30-day verified access</span>
+                <span><Check size={14} /> AI tutoring and resources</span>
+                <span><Check size={14} /> Cancel automatic renewal anytime</span>
+              </div>
+              <Button
+                variant={isSelected ? 'secondary' : 'primary'}
+                onClick={() => selectPlan(plan.id)}
+                disabled={isCurrent}
+              >
+                {isCurrent ? 'Current plan' : isSelected ? 'Selected · continue' : 'Choose this plan'}
+              </Button>
+            </article>
+          })}
+        </div>
+      </section>
+      <section className="panel billing-panel">
+        <div className="panel-heading"><div><span className="eyebrow">INSTITUTION PAYMENT PLANS</span><h3>Fee instalments</h3></div></div>
+        <EmptyState icon={<CalendarDays size={20} />} title="No fee instalment plan is active" text="Ask your institution finance office to approve an instalment plan for outstanding fees." />
+      </section>
+    </>}
+    {feeReview && feeAccount && <div className="modal-backdrop"><section className="modal-card"><button className="icon-btn modal-close" onClick={() => setFeeReview(false)} aria-label="Close review"><X size={18} /></button><span className="eyebrow">REVIEW INSTITUTION BILL</span><h2>{money(Math.round(Number(feeAmount) * 100), feeAccount.currency)}</h2><p>{feeAccount.category_name} · {data?.institution.institution_name}</p><p className="billing-help">The M-PESA prompt will be sent to the number ending {phone.replace(/\D/g, '').slice(-4)}. Payment posts to this institution bill after Safaricom verification.</p><div className="result-actions"><Button variant="secondary" onClick={() => setFeeReview(false)}>Edit details</Button><Button onClick={() => void payInstitutionFee()} disabled={submitting}>{submitting ? 'Starting…' : 'Initiate M-PESA prompt'} <ArrowRight size={15} /></Button></div></section></div>}
+    {review && selectedPlan && <div className="modal-backdrop"><section className="modal-card"><button className="icon-btn modal-close" onClick={() => setReview(false)}><X size={18} /></button><span className="eyebrow">REVIEW SELECTED BILL</span><h2>{money(selectedPlan.amount_minor, selectedPlan.currency)}</h2><p>{selectedPlan.name} monthly plan · M-PESA number ending {phone.replace(/\D/g, '').slice(-4)}</p><p className="billing-help">Selecting “Initiate M-PESA prompt” will send only this monthly bill to Safaricom. Do not enter your PIN here.</p><div className="result-actions"><Button variant="secondary" onClick={() => setReview(false)}>Edit details</Button><Button onClick={() => void subscribe(selectedPlan.id)} disabled={submitting}>{submitting ? 'Starting…' : 'Initiate M-PESA prompt'} <ArrowRight size={15} /></Button></div></section></div>}
+  </>
+}
+
+type LibraryBook = {
+  id: string
+  title: string
+  authors: string[]
+  publishedYear: number | null
+  source: string
+  coverUrl: string
+  readerUrl: string
+  externalUrl: string
+  availability: string
+  format: string
+  publicDomain: boolean
+  schoolPriority?: boolean
+}
+
+function LibraryPage({ subjects }: { subjects: Subject[] }) {
+  const [query, setQuery] = useState('')
+  const [subject, setSubject] = useState('')
+  const [books, setBooks] = useState<LibraryBook[]>([])
+  const [selected, setSelected] = useState<LibraryBook | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [searched, setSearched] = useState(false)
+  const [error, setError] = useState('')
+  const search = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!query.trim()) return
+    setLoading(true)
+    setError('')
+    setSelected(null)
+    try {
+      const params = new URLSearchParams({ q: query.trim() })
+      if (subject) params.set('subject', subject)
+      const result = await API<{ books?: LibraryBook[]; results?: LibraryBook[] }>(`/library/search?${params.toString()}`)
+      const matches = result.results || result.books || []
+      setBooks(matches)
+      setSearched(true)
+    } catch (reason) {
+      setBooks([])
+      setError(reason instanceof Error ? reason.message : 'Book search is unavailable. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <>
+    <PageHeading eyebrow="OPEN CATALOGS & READERS" title="Library" description="Search public book catalogs and read books in your workspace when a provider offers an online reader." />
+    <section className="library-search-panel">
+      <div className="library-search-copy"><span className="eyebrow">A WORLD OF BOOKS</span><h2>Find your next read.</h2><p>Search Open Library, Project Gutenberg, and Internet Archive. Reading access depends on each provider and book rights.</p></div>
+      <form className="library-search-form" onSubmit={(event) => void search(event)}>
+        <label className="library-subject-select"><span>Subject</span><select value={subject} onChange={(event) => setSubject(event.target.value)}><option value="">All subjects</option>{Array.from(new Set(['Mathematics', 'English', 'Kiswahili', 'Biology', 'Chemistry', 'Physics', 'Geography', 'History', 'CRE', 'IRE', 'Business Studies', 'Agriculture', 'Computer Studies', 'Literature', ...subjects.map((item) => item.name)])).map((name) => <option key={name} value={name}>{name}</option>)}</select></label>
+        <div className="library-query"><Search size={18} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search a title, author, or topic" aria-label="Search books" maxLength={120} /></div>
+        <Button type="submit" disabled={loading || !query.trim()}>{loading ? 'Searching…' : 'Search books'} <ArrowRight size={15} /></Button>
+      </form>
+      {error && <p className="library-error" role="alert">{error}</p>}
+    </section>
+    {selected && <section className="library-reader panel"><div className="library-reader-heading"><div><span className="eyebrow">{selected.source} · {selected.availability}</span><h2>{selected.title}</h2><p>{selected.authors.join(', ') || 'Author not listed'}{selected.publishedYear ? ` · ${selected.publishedYear}` : ''}</p></div><div className="library-reader-actions"><a className="button-secondary" href={selected.externalUrl} target="_blank" rel="noreferrer">Open at source <ArrowRight size={14} /></a><button type="button" className="icon-btn" onClick={() => setSelected(null)} aria-label="Close reader"><X size={16} /></button></div></div>{selected.readerUrl && <iframe className="library-reader-frame" src={selected.readerUrl} title={`Read ${selected.title}`} referrerPolicy="no-referrer" allow="fullscreen" />}</section>}
+    {books.length > 0 ? <section className="library-results"><div className="library-results-heading"><div><span className="eyebrow">SEARCH RESULTS</span><h2>{books.length} books and editions</h2></div><span>Choose a title to open its reader</span></div><div className="library-book-grid">{books.map((book) => <article className="library-book" key={book.id}><button className="library-book-cover" onClick={() => setSelected(book)} aria-label={`Read ${book.title}`}>{book.coverUrl ? <img src={book.coverUrl} alt="" loading="lazy" /> : <span><BookOpen size={25} /><small>{book.source}</small></span>}</button><div className="library-book-info"><span className="library-book-source">{book.source} · {book.format}</span>{book.schoolPriority && <span className="library-school-badge">School / revision priority</span>}<h3>{book.title}</h3><p>{book.authors.join(', ') || 'Author not listed'}</p><small>{book.availability}</small><Button variant="secondary" onClick={() => setSelected(book)} disabled={!book.readerUrl}>Read in page <BookOpen size={14} /></Button></div></article>)}</div></section> : searched && !loading && <div className="empty-state">No matching books were found. Try another title, author, or subject.</div>}
+    <p className="library-rights-note"><BookOpen size={15} /> The library links to provider-hosted books and readers. It does not bypass borrowing rules, paywalls, or copyright restrictions.</p>
+  </>
+}
+
+type LabActionDetail = { lab: LabId; parameters: Record<string, string | number> }
+
+function useLaboratoryAction(lab: LabId, apply: (parameters: Record<string, string | number>) => void) {
+  const applyRef = useRef(apply)
+  useEffect(() => { applyRef.current = apply }, [apply])
+  useEffect(() => {
+    const handleAction = (event: Event) => {
+      const detail = (event as CustomEvent<LabActionDetail>).detail
+      if (detail?.lab === lab) applyRef.current(detail.parameters)
+    }
+    window.addEventListener('laboratory:guided-action', handleAction)
+    return () => window.removeEventListener('laboratory:guided-action', handleAction)
+  }, [lab])
+}
+
+function LaboratoriesPage({ userId }: { userId: string }) {
+  const [lab, setLab] = useState<LabId>('electronics')
+  const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
+    { id: 'electronics', title: 'Electronics', description: 'Circuits and Ohm’s Law', icon: <Zap size={20} /> },
+    { id: 'programming', title: 'Programming', description: 'C and other runnable languages', icon: <BookOpen size={20} /> },
+    { id: 'statistics', title: 'Statistics', description: 'Data and distributions', icon: <TrendingUp size={20} /> },
+    { id: 'chemistry', title: 'Chemistry', description: 'Moles, pH and solutions', icon: <FlaskConical size={20} /> },
+    { id: 'biology', title: 'Biology', description: 'Inheritance and genetics', icon: <Activity size={20} /> },
+    { id: 'physics', title: 'Physics', description: 'Motion and projectiles', icon: <Target size={20} /> },
+    { id: 'mathematics', title: 'Mathematics', description: 'Quadratics and graphing', icon: <Brain size={20} /> },
+    { id: 'engineering', title: 'Engineering', description: 'Voltage and power analysis', icon: <Settings2 size={20} /> },
+  ]
+
+  return <>
+    <PageHeading eyebrow="PRACTICAL LEARNING" title="Laboratories" description="Choose a laboratory, adjust its parameters and observe the result." />
+    <nav className="lab-category-grid" aria-label="Laboratory categories">
+      {labs.map((item) => <button type="button" key={item.id} className={`lab-category ${lab === item.id ? 'active' : ''}`} onClick={() => setLab(item.id)}><span>{item.icon}</span><div><strong>{item.title}</strong><small>{item.description}</small></div></button>)}
+    </nav>
+    <LaboratoryPracticalGuide lab={lab} labTitle={labs.find((item) => item.id === lab)?.title || 'Laboratory'} />
+    <div id="lab-simulator">
+      {lab === 'electronics' && <ElectronicsLaboratory />}
+      {lab === 'programming' && <ProgrammingLaboratory />}
+      {lab === 'statistics' && <StatisticsLaboratory />}
+      {lab === 'chemistry' && <>
+        <Chemistry3DLab userId={userId} onRecordResult={(entry) => saveLabNotebookEntry(userId, 'chemistry', entry)} />
+        <ChemistryLaboratory />
+      </>}
+      {lab === 'biology' && <BiologyLaboratory />}
+      {lab === 'physics' && <PhysicsLaboratory />}
+      {lab === 'mathematics' && <MathematicsLaboratory />}
+      {lab === 'engineering' && <EngineeringLaboratory />}
+    </div>
+    <LaboratoryNotebook lab={lab} userId={userId} />
+  </>
+}
+
+function LaboratoryPracticalGuide({ lab, labTitle }: { lab: LabId; labTitle: string }) {
+  type Paper = { id: string; title: string; status: 'queued' | 'processing' | 'ready' | 'failed'; processing_error?: string }
+  const [file, setFile] = useState<File | null>(null)
+  const [paper, setPaper] = useState<Paper | null>(null)
+  const [status, setStatus] = useState('Upload a question paper to build a guided practical for this simulator.')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [guide, setGuide] = useState<LabGuidePlan | null>(null)
+  const [activeStep, setActiveStep] = useState(0)
+  const [draftAnswer, setDraftAnswer] = useState('')
+  const [answers, setAnswers] = useState<Record<number, string>>({})
+  const [stepStarted, setStepStarted] = useState(false)
+  const storageKey = paper ? `lab-guide:${paper.id}:${lab}` : ''
+
+  useEffect(() => {
+    setGuide(null)
+    setActiveStep(0)
+    setDraftAnswer('')
+    setStepStarted(false)
+    if (!paper) { setAnswers({}); return }
+    try { setAnswers(JSON.parse(localStorage.getItem(storageKey) || '{}') as Record<number, string>) } catch { setAnswers({}) }
+  }, [lab, paper?.id])
+
+  const runStep = (index: number, plan = guide) => {
+    const step = plan?.steps[index]
+    if (!step) return
+    setActiveStep(index)
+    setDraftAnswer(answers[index] || '')
+    setStepStarted(true)
+    window.dispatchEvent(new CustomEvent<LabActionDetail>('laboratory:guided-action', { detail: { lab, parameters: step.controls || {} } }))
+    window.requestAnimationFrame(() => document.getElementById('lab-simulator')?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+  }
+
+  const pollPaper = async (documentId: string) => {
+    for (let attempt = 0; attempt < 30; attempt += 1) {
+      const result = await API<{ document: Paper; passages: unknown[] }>(`/documents/${documentId}/passages`)
+      setPaper(result.document)
+      if (result.document.status === 'ready') {
+        setStatus(`Question paper read. Building your ${labTitle.toLowerCase()} project now…`)
+        await buildGuide(documentId)
+        return
+      }
+      if (result.document.status === 'failed') throw new Error(result.document.processing_error || 'The paper could not be read. Scanned PDFs may need OCR configured by your school.')
+      setStatus(`Reading the question paper… ${attempt + 1}/30`)
+      await new Promise<void>((resolve) => window.setTimeout(resolve, 1500))
+    }
+    setStatus('The paper is still processing. You can continue checking its status in your document library.')
+  }
+
+  const uploadPaper = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!file) return
+    setBusy(true)
+    setError('')
+    setGuide(null)
+    setStatus('Uploading question paper…')
+    try {
+      const response = await fetch('/api/documents', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type, 'X-File-Name': file.name }, body: file })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || 'Could not upload this question paper.')
+      const uploaded = payload.document as Paper
+      setPaper(uploaded)
+      setStatus('Upload complete. Reading the question paper…')
+      await pollPaper(uploaded.id)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not process this question paper.')
+      setStatus('')
+    } finally { setBusy(false) }
+  }
+
+  const buildGuide = async (documentId = paper?.id) => {
+    if (!documentId) return
+    setBusy(true)
+    setError('')
+    setGuide(null)
+    setStatus(`Building a ${labTitle.toLowerCase()} project from the processed paper…`)
+    try {
+      const result = await API<{ material: LabGuidePlan }>('/documents/generate', request('POST', { documentId, tool: 'lab-guide', labId: lab }))
+      if (!result.material || !Array.isArray(result.material.steps) || result.material.steps.length < 3) throw new Error('The guided project could not be prepared. Try another question paper.')
+      setGuide(result.material)
+      runStep(0, result.material)
+      setStatus(`${result.material.steps.length} guided steps are ready. Step 1 is now active in the simulator.`)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not build the guided practical.')
+      setStatus('')
+    } finally { setBusy(false) }
+  }
+
+  const recordAnswer = () => {
+    const answer = draftAnswer.trim()
+    if (!answer || !guide) return
+    const updated = { ...answers, [activeStep]: answer }
+    setAnswers(updated)
+    try { localStorage.setItem(storageKey, JSON.stringify(updated)) } catch { setError('This browser could not save the answer on this device.') }
+  }
+
+  const exportAnswers = () => {
+    if (!guide || !paper) return
+    const report = [guide.title, `${labTitle} · ${paper.title}`, '', guide.objective, '', ...guide.steps.flatMap((step, index) => [
+      `${index + 1}. ${step.title}`, step.explanation, `Action: ${step.action}`, `Question: ${step.question}`,
+      `Your answer: ${answers[index] || 'Not answered'}`, `Expected observation: ${step.expectedObservation}`,
+      ...(step.calculation ? [`Calculation: ${step.calculation}`] : []), '',
+    ])].join('\n')
+    const url = URL.createObjectURL(new Blob([report], { type: 'text/plain;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${lab}-practical-answers.txt`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const step = guide?.steps[activeStep]
+  const completed = Boolean(guide?.steps.every((_, index) => answers[index]?.trim()))
+  return <section className="lab-guide panel" aria-label={`${labTitle} question-paper practical guide`}>
+    <div className="lab-guide-heading"><div><span className="eyebrow">QUESTION PAPER → GUIDED PROJECT</span><h2>Work through it in the simulator</h2><p>Upload a paper and the tutor will turn its relevant question into explained, interactive steps for {labTitle.toLowerCase()}.</p></div><span className="lab-guide-step-count">{guide ? `${activeStep + 1} / ${guide.steps.length}` : 'PAPER-LED'}</span></div>
+    <form className="lab-guide-upload" onSubmit={(event) => void uploadPaper(event)}><label className="lab-guide-file"><span>Question paper</span><input type="file" accept=".pdf,.docx,.pptx,.txt,.md" onChange={(event) => setFile(event.target.files?.[0] || null)} /><small>{file?.name || 'PDF, DOCX, PPTX, TXT, or Markdown'}</small></label><Button type="submit" variant="secondary" disabled={busy || !file}>{busy ? 'Reading paper…' : 'Upload and start practical'} <Upload size={14} /></Button>{paper?.status === 'ready' && !guide && <Button type="button" onClick={() => void buildGuide()} disabled={busy}>{busy ? 'Preparing…' : `Retry ${labTitle.toLowerCase()} project`} <RotateCcw size={14} /></Button>}</form>
+    {status && <p className="lab-guide-status" role="status"><Activity size={15} />{status}</p>}{error && <p className="lab-inline-error" role="alert">{error}</p>}
+    {guide && step && <div className="lab-guide-project"><div className="lab-guide-progress" aria-label={`Step ${activeStep + 1} of ${guide.steps.length}`}><i style={{ width: `${(activeStep + 1) / guide.steps.length * 100}%` }} /></div><div className="lab-guide-step-heading"><div><span className="eyebrow">{guide.title}</span><h3>{activeStep + 1}. {step.title}</h3></div>{stepStarted && <span className="lab-guide-live">LIVE IN SIMULATOR</span>}</div><p className="lab-guide-explanation">{step.explanation}</p><div className="lab-guide-action"><strong>Do this in the project</strong><p>{step.action}</p><Button type="button" variant="secondary" onClick={() => runStep(activeStep)}>{stepStarted ? 'Replay this step' : 'Run this step'} <Play size={14} /></Button></div>{stepStarted && <div className="lab-guide-checkpoint"><label><span>{step.question}</span><textarea rows={3} maxLength={2000} value={draftAnswer} onChange={(event) => setDraftAnswer(event.target.value)} placeholder="Record your observation or answer" /></label>{answers[activeStep] ? <div className="lab-guide-recorded"><span><CheckCircle2 size={15} /> Answer recorded on this device</span><Button type="button" variant="secondary" onClick={recordAnswer} disabled={!draftAnswer.trim() || draftAnswer === answers[activeStep]}>Save changes <Check size={14} /></Button></div> : <Button type="button" onClick={recordAnswer} disabled={!draftAnswer.trim()}>Record answer <Check size={14} /></Button>}{answers[activeStep] && <div className="lab-guide-feedback"><strong>Expected observation</strong><p>{step.expectedObservation}</p>{step.calculation && <p><b>Calculation:</b> {step.calculation}</p>}</div>}{answers[activeStep] && <div className="lab-guide-navigation">{activeStep > 0 && <Button type="button" variant="secondary" onClick={() => runStep(activeStep - 1)}>Previous step <ArrowLeft size={14} /></Button>}{activeStep < guide.steps.length - 1 ? <Button type="button" onClick={() => runStep(activeStep + 1)}>Next step <ArrowRight size={14} /></Button> : <Button type="button" onClick={exportAnswers} disabled={!completed}>Download answer record <FileText size={14} /></Button>}</div>}</div>}</div>}
+    {completed && <p className="lab-guide-complete"><CheckCircle2 size={16} /> Practical complete. Your answers are saved in this browser.</p>}
+  </section>
+}
+
+type LabNotebookEntry = { id: string; measurement: string; observation: string; conclusion: string; recordedAt: string }
+
+function saveLabNotebookEntry(userId: string, lab: LabId, entry: Omit<LabNotebookEntry, 'id' | 'recordedAt'>) {
+  const storageKey = `lab-notebook:${userId}:${lab}`
+  const saved = localStorage.getItem(storageKey)
+  const parsed: unknown = saved ? JSON.parse(saved) : []
+  if (!Array.isArray(parsed) || parsed.some((item) => !item || typeof item.id !== 'string' || typeof item.measurement !== 'string' || typeof item.observation !== 'string' || typeof item.conclusion !== 'string' || typeof item.recordedAt !== 'string')) {
+    throw new Error('Saved practical notes have an unexpected format.')
+  }
+  const next: LabNotebookEntry[] = [{ ...entry, id: crypto.randomUUID(), recordedAt: new Date().toISOString() }, ...parsed]
+  localStorage.setItem(storageKey, JSON.stringify(next))
+  window.dispatchEvent(new CustomEvent('laboratory:notebook-updated', { detail: { userId, lab } }))
+}
+
+const labNotebookPrompts: Record<LabId, { title: string; objective: string; measurement: string }> = {
+  electronics: { title: 'Build and measure a circuit', objective: 'Change one circuit component at a time and observe how current responds.', measurement: 'Voltage, resistance and measured current' },
+  programming: { title: 'Test a C program', objective: 'Make a prediction, run the program with test input, then compare the output with your prediction.', measurement: 'Input used and actual program output' },
+  statistics: { title: 'Investigate a dataset', objective: 'Compare two datasets and explain how their centre and spread differ.', measurement: 'Dataset and calculated summary' },
+  chemistry: { title: 'Find an acid concentration', objective: 'Titrate a measured acid sample with a known base and identify the equivalence volume.', measurement: 'Volume of titrant at the colour change' },
+  biology: { title: 'Observe a biological specimen', objective: 'Change magnification and focus, then describe the structures visible in the selected sample.', measurement: 'Specimen, magnification and observed structures' },
+  physics: { title: 'Explore projectile motion', objective: 'Change launch angle while keeping speed constant; compare range and flight time.', measurement: 'Launch speed, angle, range and flight time' },
+  mathematics: { title: 'Map a quadratic graph', objective: 'Change one coefficient at a time and relate the graph shape to its roots.', measurement: 'Equation, discriminant and roots' },
+  engineering: { title: 'Design a voltage divider', objective: 'Vary one resistor and compare the predicted output voltage with your design target.', measurement: 'Source, resistor values and output voltage' },
+}
+
+function LaboratoryNotebook({ lab, userId }: { lab: LabId; userId: string }) {
+  const prompt = labNotebookPrompts[lab]
+  const storageKey = `lab-notebook:${userId}:${lab}`
+  const [entries, setEntries] = useState<LabNotebookEntry[]>([])
+  const [measurement, setMeasurement] = useState('')
+  const [observation, setObservation] = useState('')
+  const [conclusion, setConclusion] = useState('')
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const refreshEntries = () => {
+      try {
+        const saved = localStorage.getItem(storageKey)
+        const parsed: unknown = saved ? JSON.parse(saved) : []
+        if (!Array.isArray(parsed) || parsed.some((item) => !item || typeof item.id !== 'string' || typeof item.measurement !== 'string' || typeof item.observation !== 'string' || typeof item.conclusion !== 'string' || typeof item.recordedAt !== 'string')) {
+          throw new Error('Saved practical notes have an unexpected format.')
+        }
+        setEntries(parsed as LabNotebookEntry[])
+        setError('')
+      } catch (reason) {
+        setError(reason instanceof Error ? reason.message : 'Could not load saved practical notes.')
+      }
+    }
+    const handleNotebookUpdate = (event: Event) => {
+      const detail = (event as CustomEvent<{ userId: string; lab: LabId }>).detail
+      if (detail?.userId === userId && detail.lab === lab) refreshEntries()
+    }
+    refreshEntries()
+    window.addEventListener('laboratory:notebook-updated', handleNotebookUpdate)
+    return () => window.removeEventListener('laboratory:notebook-updated', handleNotebookUpdate)
+  }, [storageKey, userId, lab])
+
+  const saveEntries = (next: LabNotebookEntry[]) => {
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(next))
+      setEntries(next)
+      setError('')
+      return true
+    } catch {
+      setError('Could not save this practical on the device. Check available browser storage and try again.')
+      return false
+    }
+  }
+
+  const recordTrial = (event: FormEvent) => {
+    event.preventDefault()
+    if (!measurement.trim() || !observation.trim() || !conclusion.trim()) {
+      setError('Record a measurement, observation and conclusion for this trial.')
+      return
+    }
+    const next = [{ id: crypto.randomUUID(), measurement: measurement.trim(), observation: observation.trim(), conclusion: conclusion.trim(), recordedAt: new Date().toISOString() }, ...entries]
+    if (saveEntries(next)) {
+      setMeasurement('')
+      setObservation('')
+      setConclusion('')
+    }
+  }
+
+  const downloadNotebook = () => {
+    const content = [`${prompt.title}\n${prompt.objective}`, ...entries.map((entry, index) => `\nTrial ${entries.length - index} · ${new Date(entry.recordedAt).toLocaleString()}\nMeasurement: ${entry.measurement}\nObservation: ${entry.observation}\nConclusion: ${entry.conclusion}`)].join('\n')
+    const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `${lab}-practical-notebook.txt`
+    link.click()
+    URL.revokeObjectURL(url)
+  }
+
+  return <section className="lab-notebook panel" aria-label={`${lab} practical notebook`}>
+    <div className="lab-notebook-heading"><div><span className="eyebrow">YOUR DIGITAL LAB BOOK</span><h2>{prompt.title}</h2><p>{prompt.objective}</p></div><span className="lab-notebook-count">{entries.length} trial{entries.length === 1 ? '' : 's'} saved</span></div>
+    <form className="lab-notebook-form" onSubmit={recordTrial}>
+      <label><span>Measurement</span><input value={measurement} onChange={(event) => setMeasurement(event.target.value)} maxLength={240} placeholder={prompt.measurement} /></label>
+      <label><span>Observation</span><textarea value={observation} onChange={(event) => setObservation(event.target.value)} maxLength={1200} rows={3} placeholder="What changed when you adjusted the controls?" /></label>
+      <label><span>Conclusion</span><textarea value={conclusion} onChange={(event) => setConclusion(event.target.value)} maxLength={1200} rows={3} placeholder="What does the evidence tell you? What would you test next?" /></label>
+      {error && <p className="lab-inline-error" role="alert">{error}</p>}
+      <div className="lab-notebook-actions"><span>Saved on this device for your account.</span><Button type="submit" disabled={!measurement.trim() || !observation.trim() || !conclusion.trim()}>Record trial <Plus size={14} /></Button></div>
+    </form>
+    {entries.length > 0 && <div className="lab-notebook-entries">
+      {entries.map((entry, index) => <article key={entry.id}><div className="lab-notebook-entry-heading"><strong>Trial {entries.length - index}</strong><time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time><button type="button" aria-label={`Delete trial ${entries.length - index}`} onClick={() => saveEntries(entries.filter((item) => item.id !== entry.id))}><Trash2 size={14} /></button></div><p><b>Measurement:</b> {entry.measurement}</p><p><b>Observation:</b> {entry.observation}</p><p><b>Conclusion:</b> {entry.conclusion}</p></article>)}
+      <div className="lab-notebook-actions"><span>Keep your practical record for revision or sharing with your teacher.</span><Button type="button" variant="secondary" onClick={downloadNotebook}>Download lab book <FileText size={14} /></Button></div>
+    </div>}
+  </section>
+}
+
+function CircuitDiagram({ voltage, resistance, secondResistance, topology, switchClosed, current }: {
+  voltage: number; resistance: number; secondResistance: number; topology: 'single' | 'series' | 'parallel'; switchClosed: boolean; current: number
+}) {
+  const switchWire = switchClosed ? 'M330 60h24' : 'M330 60l21-12'
+  return <div className="lab-circuit">
+    <svg viewBox="0 0 430 170" role="img" aria-label={`${topology} circuit, ${voltage} volt source, ammeter reads ${current.toFixed(3)} amperes`}>
+      <path className="lab-svg-wire" d={`M55 60H${topology === 'parallel' ? 115 : topology === 'series' ? 105 : 150} ${topology === 'single' ? 'H150' : ''}`} />
+      {topology === 'single' && <><rect className="lab-svg-resistor" x="150" y="46" width="64" height="28" rx="4" /><text className="lab-svg-label" x="182" y="64" textAnchor="middle">{resistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M214 60H306" /></>}
+      {topology === 'series' && <><rect className="lab-svg-resistor" x="105" y="46" width="62" height="28" rx="4" /><text className="lab-svg-label" x="136" y="64" textAnchor="middle">{resistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M167 60H205" /><rect className="lab-svg-resistor" x="205" y="46" width="62" height="28" rx="4" /><text className="lab-svg-label" x="236" y="64" textAnchor="middle">{secondResistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M267 60H306" /></>}
+      {topology === 'parallel' && <><path className="lab-svg-wire" d="M115 60H330M115 60V130M115 130H390V60M190 60V78M190 112V130M260 60V78M260 112V130" /><rect className="lab-svg-resistor lab-svg-resistor-vertical" x="172" y="78" width="36" height="34" rx="4" /><text className="lab-svg-label" x="190" y="99" textAnchor="middle">{resistance.toFixed(1)}Ω</text><rect className="lab-svg-resistor lab-svg-resistor-vertical" x="242" y="78" width="36" height="34" rx="4" /><text className="lab-svg-label" x="260" y="99" textAnchor="middle">{secondResistance.toFixed(1)}Ω</text></>}
+      <path className="lab-svg-wire" d={`${topology === 'parallel' ? '' : 'M306 60H330'}${switchWire}M354 60H390V130`} />
+      <path className="lab-svg-wire" d="M390 130H55V92M55 60V70" />
+      <line className="lab-svg-battery" x1="42" y1="72" x2="68" y2="72" /><line className="lab-svg-battery" x1="48" y1="90" x2="62" y2="90" />
+      <text className="lab-svg-label" x="20" y="112">{voltage.toFixed(1)} V</text>
+      <circle className="lab-svg-switch-node" cx="330" cy="60" r="3" /><circle className="lab-svg-switch-node" cx="354" cy="60" r="3" />
+      <text className="lab-svg-small" x="331" y="42">{switchClosed ? 'CLOSED' : 'OPEN'}</text>
+      <circle className="lab-svg-meter" cx="390" cy="94" r="15" /><text className="lab-svg-meter-text" x="390" y="98" textAnchor="middle">A</text>
+      <text className="lab-svg-small" x="390" y="157" textAnchor="middle">{current.toFixed(3)} A</text>
+    </svg>
+  </div>
+}
+
+function ElectronicsLaboratory() {
+  const [voltage, setVoltage] = useState(12)
+  const [resistance, setResistance] = useState(4)
+  const [secondResistance, setSecondResistance] = useState(6)
+  const [topology, setTopology] = useState<'single' | 'series' | 'parallel'>('single')
+  const [switchClosed, setSwitchClosed] = useState(true)
+  const [workspace, setWorkspace] = useState(false)
+  const [circuitInput, setCircuitInput] = useState('')
+  const [circuitEmbedUrl, setCircuitEmbedUrl] = useState('')
+  const [circuitError, setCircuitError] = useState('')
+  const equivalentResistance = topology === 'single' ? resistance
+    : topology === 'series' ? resistance + secondResistance
+      : (resistance * secondResistance) / (resistance + secondResistance)
+  const current = switchClosed && equivalentResistance > 0 ? voltage / equivalentResistance : 0
+  const power = voltage * current
+  useLaboratoryAction('electronics', (parameters) => {
+    if (typeof parameters.voltage === 'number' && parameters.voltage >= 1 && parameters.voltage <= 24) setVoltage(parameters.voltage)
+    if (typeof parameters.resistance === 'number' && parameters.resistance >= 0.5 && parameters.resistance <= 20) setResistance(parameters.resistance)
+  })
+  const connectCircuit = (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      const url = new URL(circuitInput.trim())
+      const match = url.pathname.match(/^\/embed\/([^/]+)/)
+      if (!/^(www\.)?tinkercad\.com$/i.test(url.hostname) || !match) throw new Error('Paste a Tinkercad circuit embed link from the circuit share options.')
+      setCircuitEmbedUrl(`https://www.tinkercad.com/embed/${match[1]}?editbtn=1`)
+      setCircuitError('')
+      setWorkspace(true)
+    } catch (error) {
+      setCircuitEmbedUrl('')
+      setCircuitError(error instanceof Error ? error.message : 'That circuit link could not be opened.')
+    }
+  }
+  return <>
+    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} /><div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
+    <section className="lab-tinkercad panel"><div className="lab-tinkercad-heading"><div><span className="eyebrow">CIRCUIT BUILDER</span><h2>Connect a Tinkercad circuit</h2><p>Open Tinkercad to create or sign in, then paste the circuit’s shareable embed link here. Private editor pages require your Tinkercad account.</p></div><a className="button-secondary" href="https://www.tinkercad.com/circuits" target="_blank" rel="noreferrer">Launch Tinkercad <ArrowRight size={14} /></a></div><form className="lab-tinkercad-connect" onSubmit={connectCircuit}><label className="lab-text-field"><span>Circuit embed link</span><input type="url" value={circuitInput} onChange={(event) => setCircuitInput(event.target.value)} placeholder="https://www.tinkercad.com/embed/..." required /></label><Button type="submit">Connect circuit <ArrowRight size={14} /></Button></form>{circuitError && <p className="lab-inline-error" role="alert">{circuitError}</p>}{workspace && circuitEmbedUrl && <div className="lab-tinkercad-frame-wrap"><iframe className="lab-tinkercad-frame" src={circuitEmbedUrl} title="Shared Tinkercad circuit" referrerPolicy="no-referrer-when-downgrade" allow="fullscreen" /><a className="button-secondary" href={circuitEmbedUrl} target="_blank" rel="noreferrer">Open circuit separately <ArrowRight size={14} /></a></div>}</section>
+  </>
+}
+
+function ProgrammingLaboratory() {
+  type Compiler = { name: string; language: string; version: string }
+  const fallbackCompilers: Compiler[] = [
+    { name: 'gcc-13.2.0-c', language: 'C', version: '13.2.0' }, { name: 'gcc-13.2.0', language: 'C++', version: '13.2.0' },
+    { name: 'cpython-3.13.8', language: 'Python', version: '3.13.8' }, { name: 'nodejs-20.17.0', language: 'JavaScript', version: '20.17.0' },
+    { name: 'typescript-5.6.2', language: 'TypeScript', version: '5.6.2' }, { name: 'openjdk-jdk-21+35', language: 'Java', version: '21' },
+    { name: 'go-1.23.2', language: 'Go', version: '1.23.2' }, { name: 'rust-1.82.0', language: 'Rust', version: '1.82.0' },
+    { name: 'php-8.3.12', language: 'PHP', version: '8.3.12' }, { name: 'ruby-3.4.9', language: 'Ruby', version: '3.4.9' },
+    { name: 'mono-6.12.0.199', language: 'C#', version: '6.12.0' }, { name: 'swift-6.0.1', language: 'Swift', version: '6.0.1' },
+    { name: 'r-4.4.1', language: 'R', version: '4.4.1' }, { name: 'bash', language: 'Bash script', version: '5.2' },
+    { name: 'sqlite-3.46.1', language: 'SQL', version: '3.46.1' },
+  ]
+  const [compilers, setCompilers] = useState(fallbackCompilers)
+  const [language, setLanguage] = useState('C')
+  const [code, setCode] = useState('#include <stdio.h>\n\nint main(void) {\n    printf("Hello from C!\\n");\n    return 0;\n}\n')
+  const [stdin, setStdin] = useState('')
+  const [output, setOutput] = useState('')
+  const [running, setRunning] = useState(false)
+  useLaboratoryAction('programming', (parameters) => {
+    if (typeof parameters.language === 'string' && compilers.some((item) => item.language === parameters.language)) setLanguage(parameters.language)
+    if (typeof parameters.code === 'string' && parameters.code.length <= 2000) setCode(parameters.code)
+    setOutput('Guided step loaded. Run the program to see its output.')
+  })
+  useEffect(() => {
+    let active = true
+    fetch('https://wandbox.org/api/list.json').then((response) => {
+      if (!response.ok) throw new Error('Compiler list unavailable')
+      return response.json() as Promise<Compiler[]>
+    }).then((items) => {
+      if (!active || !Array.isArray(items)) return
+      const stable = items.filter((item) => item?.name && item?.language && !/head|snapshot|git/i.test(item.name))
+      const byLanguage = new Map<string, Compiler>()
+      stable.forEach((item) => {
+        const label = item.language === 'CPP' ? 'C++' : item.language === 'Bash script' ? 'Bash' : item.language
+        if (!byLanguage.has(label)) byLanguage.set(label, { ...item, language: label })
+      })
+      const allCompilers = [...byLanguage.values()]
+      if (allCompilers.some((item) => item.language === 'C')) setCompilers(allCompilers)
+    }).catch(() => undefined)
+    return () => { active = false }
+  }, [])
+  const selectedCompiler = compilers.find((item) => item.language === language) || compilers[0]
+  const starterFor = (selected: string) => ({
+    C: '#include <stdio.h>\n\nint main(void) {\n    printf("Hello from C!\\n");\n    return 0;\n}\n',
+    'C++': '#include <iostream>\n\nint main() {\n    std::cout << "Hello from C++!\\n";\n    return 0;\n}\n',
+    Python: 'print("Hello from Python!")\n',
+    JavaScript: 'console.log("Hello from JavaScript!");\n',
+    TypeScript: 'const message: string = "Hello from TypeScript!";\nconsole.log(message);\n',
+    Java: 'public class prog {\n    public static void main(String[] args) {\n        System.out.println("Hello from Java!");\n    }\n}\n',
+    Go: 'package main\n\nimport "fmt"\n\nfunc main() {\n    fmt.Println("Hello from Go!")\n}\n',
+    Rust: 'fn main() {\n    println!("Hello from Rust!");\n}\n',
+    PHP: '<?php\necho "Hello from PHP!\\n";\n',
+    Ruby: 'puts "Hello from Ruby!"\n',
+    'C#': 'using System;\n\nclass Program {\n    static void Main() { Console.WriteLine("Hello from C#!"); }\n}\n',
+    Swift: 'print("Hello from Swift!")\n',
+    R: 'cat("Hello from R!\\n")\n',
+    Bash: 'printf "Hello from Bash!\\n"\n',
+    SQL: 'SELECT "Hello from SQL!" AS message;\n',
+  } as Record<string, string>)[selected] || ''
+  const runCode = async () => {
+    if (code.length > 20000 || stdin.length > 4000) {
+      setOutput('Keep code under 20,000 characters and standard input under 4,000 characters.')
+      return
+    }
+    setRunning(true)
+    setOutput('Compiling and running in the Wandbox sandbox...')
+    try {
+      const response = await fetch('https://wandbox.org/api/compile.json', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ compiler: selectedCompiler.name, code, stdin, options: '', 'compiler-option-raw': '', 'runtime-option-raw': '' }),
+      })
+      if (!response.ok) throw new Error(`Compiler service returned HTTP ${response.status}.`)
+      const result = await response.json() as { status?: string; compiler_message?: string; program_message?: string; program_error?: string; signal?: string }
+      const lines = [result.compiler_message, result.program_message, result.program_error, result.signal ? `Signal: ${result.signal}` : ''].filter(Boolean)
+      setOutput(lines.join('\n') || (result.status === '0' ? 'Program finished with no output.' : `Compiler status: ${result.status || 'unknown'}`))
+    } catch (error) {
+      setOutput(error instanceof Error ? `${error.message}\nCheck your connection and try again.` : 'Could not reach the compiler service.')
+    } finally {
+      setRunning(false)
+    }
+  }
+  const fileExtension = ({ C: 'c', 'C++': 'cpp', Python: 'py', JavaScript: 'js', TypeScript: 'ts', Java: 'java', Go: 'go', Rust: 'rs', PHP: 'php', Ruby: 'rb', 'C#': 'cs', Swift: 'swift', R: 'r', Bash: 'sh', SQL: 'sql' } as Record<string, string>)[language] || 'txt'
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">PROGRAMMING LABORATORY</span><h2>Write and run code</h2></div><Button onClick={runCode} disabled={running}>{running ? 'Running…' : 'Run code'} <Play size={14} /></Button></div><div className="lab-programming-toolbar"><label><span>Language</span><select value={language} onChange={(event) => { setLanguage(event.target.value); setCode(starterFor(event.target.value)); setOutput('') }}>{[...compilers].sort((a, b) => a.language === 'C' ? -1 : b.language === 'C' ? 1 : a.language.localeCompare(b.language)).map((item) => <option key={item.name} value={item.language}>{item.language} · {item.version}</option>)}</select></label><span className="lab-compiler-version">{selectedCompiler.name}</span></div><div className="lab-code-grid"><label><span>{language === 'Java' ? 'prog.java' : `main.${fileExtension}`}</span><textarea value={code} onChange={(event) => setCode(event.target.value)} spellCheck={false} maxLength={20000} /></label><div className="lab-terminal"><span>Program output and compiler diagnostics</span><pre aria-live="polite">{output || 'Ready. Edit the starter program, then run it.'}</pre></div></div><label className="lab-stdin"><span>Standard input (optional)</span><textarea value={stdin} onChange={(event) => setStdin(event.target.value)} maxLength={4000} rows={3} placeholder="Input read by your program" /></label><p className="lab-programming-notice">Code runs on Wandbox’s public compiler service. Do not submit passwords, API keys, or private code. <a href="https://wandbox.org/" target="_blank" rel="noreferrer">About Wandbox</a></p></section>
+}
+
+function StatisticsLaboratory() {
+  const [raw, setRaw] = useState('12, 18, 15, 22, 18, 20, 18')
+  useLaboratoryAction('statistics', (parameters) => {
+    if (typeof parameters.data === 'string' && parameters.data.length <= 200) setRaw(parameters.data)
+  })
+  const values = raw.split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value))
+  const mean = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : 0
+  const variance = values.length ? values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length : 0
+  const frequency = new Map<number, number>()
+  values.forEach((value) => frequency.set(value, (frequency.get(value) || 0) + 1))
+  const maxFrequency = Math.max(0, ...frequency.values())
+  const modes = [...frequency].filter(([, count]) => count === maxFrequency && maxFrequency > 1).map(([value]) => value)
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">STATISTICS LABORATORY</span><h2>Dataset analysis</h2></div></div><label className="lab-text-field"><span>Comma-separated data</span><input value={raw} onChange={(event) => setRaw(event.target.value)} /></label><div className="lab-metrics"><div><span>Count</span><strong>{values.length}</strong></div><div><span>Mean</span><strong>{mean.toFixed(2)}</strong></div><div><span>Median</span><strong>{median.toFixed(2)}</strong></div><div><span>Mode</span><strong>{modes.length ? modes.join(', ') : 'No mode'}</strong></div><div><span>Std. deviation</span><strong>{Math.sqrt(variance).toFixed(2)}</strong></div></div><div className="lab-bars">{[...frequency].map(([value, count]) => <div key={value}><span>{value}</span><i style={{ height: `${Math.max(12, count / Math.max(1, maxFrequency) * 120)}px` }} /><b>{count}</b></div>)}</div></section>
+}
+
+function ChemistryLaboratory() {
+  const reagents = [
+    { name: 'Hydrochloric acid · HCl', kind: 'strong-acid', note: 'Strong acid' },
+    { name: 'Nitric acid · HNO₃', kind: 'strong-acid', note: 'Strong acid' },
+    { name: 'Sulfuric acid · H₂SO₄', kind: 'diprotic-acid', note: 'Diprotic acid (approx.)' },
+    { name: 'Ethanoic acid · CH₃COOH', kind: 'weak-acid', note: 'Weak acid' },
+    { name: 'Citric acid · C₆H₈O₇', kind: 'citric-acid', note: 'Weak, triprotic acid (first step)' },
+    { name: 'Sodium hydroxide · NaOH', kind: 'strong-base', note: 'Strong base' },
+    { name: 'Ammonia solution · NH₃', kind: 'weak-base', note: 'Weak base' },
+    { name: 'Distilled water · H₂O', kind: 'neutral', note: 'Neutral reference' },
+    { name: 'Sodium bicarbonate · NaHCO₃', kind: 'buffer', note: 'Weakly basic salt' },
+  ]
+  const apparatus = ['Safety goggles', 'Lab coat', 'Nitrile gloves', 'Clean beaker', 'Transfer pipette', 'Universal indicator', 'Rinsed pH meter']
+  const [reagentIndex, setReagentIndex] = useState(0)
+  const [concentration, setConcentration] = useState(0.01)
+  const [checked, setChecked] = useState(apparatus.map(() => true))
+  const [observation, setObservation] = useState<{ reagent: string; concentration: number; ph: number } | null>(null)
+  useLaboratoryAction('chemistry', (parameters) => {
+    if (typeof parameters.reagentIndex === 'number' && Number.isInteger(parameters.reagentIndex) && parameters.reagentIndex >= 0 && parameters.reagentIndex < reagents.length) setReagentIndex(parameters.reagentIndex)
+    if (typeof parameters.concentration === 'number' && [0.001, 0.01, 0.1].includes(parameters.concentration)) setConcentration(parameters.concentration)
+    setObservation(null)
+  })
+  const selected = reagents[reagentIndex]
+  const measureSample = () => {
+    const ka = selected.kind === 'weak-acid' ? 1.8e-5 : 7.4e-4
+    const kb = 1.8e-5
+    const concentrationValue = concentration
+    const weakAcidHydrogen = (-ka + Math.sqrt(ka ** 2 + 4 * ka * concentrationValue)) / 2
+    const weakBaseHydroxide = (-kb + Math.sqrt(kb ** 2 + 4 * kb * concentrationValue)) / 2
+    const phValue = selected.kind === 'strong-acid' ? -Math.log10(concentrationValue)
+      : selected.kind === 'diprotic-acid' ? -Math.log10(Math.min(1, concentrationValue * 1.7))
+        : selected.kind === 'weak-acid' ? -Math.log10(weakAcidHydrogen)
+          : selected.kind === 'citric-acid' ? -Math.log10(weakAcidHydrogen)
+            : selected.kind === 'strong-base' ? 14 + Math.log10(concentrationValue)
+              : selected.kind === 'weak-base' ? 14 + Math.log10(weakBaseHydroxide)
+                : selected.kind === 'buffer' ? 8.3 : 7
+    setObservation({ reagent: selected.name, concentration: concentrationValue, ph: Math.max(0, Math.min(14, phValue)) })
+  }
+  const indicatorColor = !observation ? 'var(--surface-soft)' : observation.ph < 3 ? '#d8483e' : observation.ph < 5 ? '#ec8145' : observation.ph < 7 ? '#e5c747' : observation.ph < 8 ? '#64aa6e' : observation.ph < 11 ? '#4295cc' : '#6554a4'
+  return <>
+    <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">CHEMISTRY LABORATORY · VIRTUAL PRACTICAL</span><h2>Acid-base investigation</h2></div><span className="lab-virtual-badge">SIMULATED REAGENTS ONLY</span></div><p className="lab-safety-note">This is a computer simulation. No chemicals are supplied or handled. Never use real acids or bases without a qualified teacher, approved lab, and its safety procedures.</p><div className="lab-chemistry-grid"><section className="lab-chemistry-side"><div className="lab-chemistry-section"><h3>Reagent cabinet</h3><p>Dilute solutions · choose a sample for measurement</p><label className="lab-text-field"><span>Virtual reagent</span><select value={reagentIndex} onChange={(event) => setReagentIndex(Number(event.target.value))}>{reagents.map((reagent, index) => <option key={reagent.name} value={index}>{reagent.name} · {reagent.note}</option>)}</select></label><label className="lab-text-field"><span>Concentration</span><select value={concentration} onChange={(event) => setConcentration(Number(event.target.value))}><option value={0.001}>0.001 mol/L · very dilute</option><option value={0.01}>0.010 mol/L · dilute</option><option value={0.1}>0.100 mol/L · dilute</option></select></label></div><div className="lab-chemistry-section"><h3>Apparatus & PPE</h3><p>Select the equipment in your virtual tray before measuring.</p><div className="lab-apparatus-list">{apparatus.map((item, index) => <label key={item}><input type="checkbox" checked={checked[index]} onChange={(event) => setChecked((items) => items.map((value, itemIndex) => itemIndex === index ? event.target.checked : value))} /><span>{item}</span></label>)}</div><Button onClick={measureSample} disabled={checked.some((item) => !item)}>Measure sample <ArrowRight size={14} /></Button></div></section><section className="lab-chemistry-observation"><div className="lab-chemistry-section"><h3>Observation bench</h3><p>Add indicator and read the virtual pH meter.</p><div className="lab-indicator-strip" aria-label={observation ? `Indicator colour for pH ${observation.ph.toFixed(2)}` : 'Universal indicator awaiting a measurement'}><i style={{ background: indicatorColor }} /><span>Universal indicator</span><strong>{observation ? `pH ${observation.ph.toFixed(2)}` : 'No reading'}</strong></div>{observation ? <div className="lab-observation-result" aria-live="polite"><span>{observation.reagent}</span><strong>{observation.ph < 7 ? 'Acidic' : observation.ph > 7 ? 'Alkaline' : 'Neutral'}</strong><p>{observation.concentration.toFixed(3)} mol/L · {observation.ph < 7 ? 'red/orange/yellow range' : observation.ph > 7 ? 'blue/purple range' : 'green range'} on universal indicator</p></div> : <div className="lab-observation-empty">Select a reagent and check the apparatus, then measure to record an observation.</div>}<div className="lab-ph-scale"><span>0 · acidic</span><i /><span>7 · neutral</span><i /><span>14 · alkaline</span></div></div><div className="lab-chemistry-section lab-method"><h3>Practical method</h3><ol><li>Put on eye protection, coat, and gloves.</li><li>Use a clean beaker and pipette for the selected dilute sample.</li><li>Add universal indicator; note its colour and read the pH.</li><li>Rinse the pH probe between samples in a real supervised laboratory.</li></ol></div></section></div></section>
+    <TitrationPractical />
+    <section className="lab-chemistry-simulation panel"><div><span className="eyebrow">INTERACTIVE SIMULATION</span><h2>Explore acid-base solutions</h2><p>Open PhET’s interactive model to compare strong and weak acids and bases, change concentration, and observe pH.</p><a className="button-secondary" href="https://phet.colorado.edu/en/simulations/acid-base-solutions" target="_blank" rel="noreferrer">Open PhET simulation <ArrowRight size={14} /></a></div><iframe src="https://phet.colorado.edu/sims/html/acid-base-solutions/latest/acid-base-solutions_en.html" title="PhET Acid-Base Solutions interactive simulation" allow="fullscreen" loading="lazy" /></section>
+  </>
+}
+
+function TitrationPractical() {
+  const samples = [
+    { name: 'Unknown A', concentration: 0.075 },
+    { name: 'Unknown B', concentration: 0.1 },
+    { name: 'Unknown C', concentration: 0.125 },
+  ]
+  const baseConcentration = 0.1
+  const acidVolume = 25
+  const [sampleIndex, setSampleIndex] = useState(1)
+  const [delivered, setDelivered] = useState(0)
+  const [endpointVolume, setEndpointVolume] = useState<number | null>(null)
+  const [calculatedConcentration, setCalculatedConcentration] = useState<number | null>(null)
+  const sample = samples[sampleIndex]
+  const titrationPh = (volume: number) => {
+    const acidMoles = sample.concentration * acidVolume / 1000
+    const baseMoles = baseConcentration * volume / 1000
+    const totalLitres = (acidVolume + volume) / 1000
+    if (Math.abs(acidMoles - baseMoles) < 1e-10) return 7
+    if (acidMoles > baseMoles) return -Math.log10((acidMoles - baseMoles) / totalLitres)
+    return 14 + Math.log10((baseMoles - acidMoles) / totalLitres)
+  }
+  const ph = titrationPh(delivered)
+  const indicatorPink = ph >= 8.2
+  const overshot = ph > 10
+  const graphPoints = Array.from({ length: 101 }, (_, index) => {
+    const volume = index / 2
+    const x = 36 + volume / 50 * 360
+    const y = 18 + (14 - titrationPh(volume)) / 14 * 136
+    return `${index === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
+  }).join(' ')
+  const recordEndpoint = () => {
+    setEndpointVolume(delivered)
+    setCalculatedConcentration(null)
+  }
+  const estimateConcentration = () => {
+    if (endpointVolume === null) return
+    setCalculatedConcentration(baseConcentration * endpointVolume / acidVolume)
+  }
+  const reset = () => {
+    setDelivered(0)
+    setEndpointVolume(null)
+    setCalculatedConcentration(null)
+  }
+  return <section className="lab-titration panel" aria-label="Interactive acid-base titration practical">
+    <div className="lab-workbench-heading"><div><span className="eyebrow">CHEMISTRY · VOLUMETRIC ANALYSIS</span><h2>Titrate an unknown acid on your phone</h2><p>Dispense standard sodium hydroxide into a measured monoprotic acid sample, watch the indicator and pH curve, then calculate the unknown concentration.</p></div><span className="lab-virtual-badge">SIMULATION · NOT REAL CHEMICALS</span></div>
+    <div className="lab-titration-safety"><ShieldAlert size={16} /><span>Virtual experiment only. Real titration requires a teacher-supervised laboratory, appropriate PPE and approved chemical-handling procedures.</span></div>
+    <div className="lab-titration-grid">
+      <div className="lab-titration-apparatus">
+        <div className="lab-titration-topline"><span>50 mL burette</span><label>Acid sample<select value={sampleIndex} onChange={(event) => { setSampleIndex(Number(event.target.value)); reset() }}>{samples.map((item, index) => <option key={item.name} value={index}>{item.name} · concentration unknown</option>)}</select></label></div>
+        <div className="lab-glassware-scene">
+          <div className="lab-burette"><span className="lab-burette-liquid" style={{ height: `${Math.max(3, (50 - delivered) / 50 * 100)}%` }} /><i className="lab-burette-meniscus" /><span className="lab-burette-reading">{delivered.toFixed(1)} mL delivered</span><i className="lab-burette-tap" /></div>
+          <div className="lab-drip" aria-hidden="true">⋮</div>
+          <div className={`lab-titration-flask ${indicatorPink ? 'lab-flask-pink' : ''}`} aria-label={`Flask indicator ${indicatorPink ? 'pink' : 'colourless'}`}><span className="lab-flask-solution" /><i className="lab-flask-swirl" /><strong>{indicatorPink ? 'PALE PINK' : 'COLOURLESS'}</strong></div>
+        </div>
+        <div className="lab-titration-controls">
+          <div className="lab-titration-reading"><span>Current pH</span><strong>{ph.toFixed(2)}</strong><small>{indicatorPink ? (overshot ? 'Colour is too dark — endpoint overshot' : 'Indicator has reached its endpoint range') : 'Add titrant until a faint pink colour persists'}</small></div>
+          <div className="lab-titration-volume"><label htmlFor="titration-volume">NaOH delivered <strong>{delivered.toFixed(1)} mL</strong></label><input id="titration-volume" type="range" min="0" max="50" step="0.1" value={delivered} onChange={(event) => { setDelivered(Number(event.target.value)); setEndpointVolume(null); setCalculatedConcentration(null) }} /><div><button type="button" onClick={() => { setDelivered((value) => Math.max(0, Number((value - 0.5).toFixed(1)))); setEndpointVolume(null); setCalculatedConcentration(null) }} disabled={delivered <= 0}>−0.5 mL</button><button type="button" onClick={() => { setDelivered((value) => Math.min(50, Number((value + (value < 15 ? 1 : 0.1)).toFixed(1)))); setEndpointVolume(null); setCalculatedConcentration(null) }}>Add {delivered < 15 ? '1.0' : '0.1'} mL</button></div></div>
+        </div>
+        <div className="lab-titration-actions"><Button type="button" variant="secondary" onClick={recordEndpoint} disabled={!indicatorPink || overshot}>Record first pale-pink endpoint</Button><Button type="button" variant="secondary" onClick={reset}>Reset burette <RotateCcw size={14} /></Button></div>
+      </div>
+      <div className="lab-titration-analysis">
+        <div className="lab-titration-chart-heading"><div><strong>pH curve</strong><span>Strong acid + strong base · 25.0 mL acid · 0.100 mol/L NaOH</span></div><span>Watch for the sharp pH change</span></div>
+        <svg className="lab-titration-chart" viewBox="0 0 420 184" role="img" aria-label={`Titration pH curve, current pH ${ph.toFixed(2)} at ${delivered.toFixed(1)} millilitres`}>
+          {[0, 7, 14].map((tick) => <g key={tick}><line x1="36" x2="396" y1={18 + (14 - tick) / 14 * 136} y2={18 + (14 - tick) / 14 * 136} /><text x="5" y={22 + (14 - tick) / 14 * 136}>{tick}</text></g>)}
+          <line className="lab-titration-axis" x1="36" x2="396" y1="154" y2="154" /><line className="lab-titration-axis" x1="36" x2="36" y1="18" y2="154" />
+          <path d={graphPoints} />
+          {endpointVolume !== null && <line className="lab-titration-equivalence" x1={36 + endpointVolume / 50 * 360} x2={36 + endpointVolume / 50 * 360} y1="18" y2="154" />}
+          <circle cx={36 + delivered / 50 * 360} cy={18 + (14 - ph) / 14 * 136} r="5" />
+          <text x="35" y="174">0</text><text x="210" y="174">25</text><text x="377" y="174">50 mL NaOH</text><text x="9" y="12">pH</text>
+        </svg>
+        <div className="lab-titration-equation"><span>Reaction</span><strong>HCl + NaOH → NaCl + H₂O</strong><small>At equivalence: n(acid) = n(base)</small></div>
+        {endpointVolume !== null && <div className="lab-titration-result"><div><span>Recorded endpoint</span><strong>{endpointVolume.toFixed(1)} mL</strong></div><Button type="button" onClick={estimateConcentration}>Calculate unknown concentration <ArrowRight size={14} /></Button>{calculatedConcentration !== null && <p role="status">c(acid) = c(base) × V(base) ÷ V(acid) = <strong>{calculatedConcentration.toFixed(4)} mol/L</strong>. The simulated sample is {sample.concentration.toFixed(4)} mol/L.</p>}</div>}
+      </div>
+    </div>
+    <p className="lab-titration-disclaimer">The simulator uses an ideal strong-acid/strong-base model and a simplified phenolphthalein transition. It omits measurement uncertainty, temperature effects and real glassware calibration.</p>
+  </section>
+}
+
+function BiologyLaboratory() {
+  const [activity, setActivity] = useState<'microscope' | 'genetics'>('microscope')
+  const [first, setFirst] = useState('Bb')
+  const [second, setSecond] = useState('Bb')
+  useLaboratoryAction('biology', (parameters) => {
+    if (typeof parameters.first === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.first)) setFirst(parameters.first)
+    if (typeof parameters.second === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.second)) setSecond(parameters.second)
+  })
+  const combine = (a: string, b: string) => a === b ? a : ([a, b].sort().join('').replace('bb', 'bb'))
+  const alleles = [first[0], first[1]]
+  const others = [second[0], second[1]]
+  const outcomes = alleles.flatMap((a) => others.map((b) => combine(a, b)))
+  const dominant = outcomes.filter((item) => item.includes('B')).length / outcomes.length * 100
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">BIOLOGY LABORATORY · VIRTUAL BENCH</span><h2>Microscope & genetics practicals</h2><p>Explore prepared digital specimens or investigate inheritance.</p></div></div><div className="lab-activity-tabs" role="tablist" aria-label="Biology practical"><button type="button" role="tab" aria-selected={activity === 'microscope'} className={activity === 'microscope' ? 'active' : ''} onClick={() => setActivity('microscope')}>Virtual microscope</button><button type="button" role="tab" aria-selected={activity === 'genetics'} className={activity === 'genetics' ? 'active' : ''} onClick={() => setActivity('genetics')}>Genetics cross</button></div>{activity === 'microscope' ? <MicroscopePractical /> : <><div className="lab-control-grid"><label><span>First genotype</span><select value={first} onChange={(event) => setFirst(event.target.value)}><option>BB</option><option>Bb</option><option>bb</option></select></label><label><span>Second genotype</span><select value={second} onChange={(event) => setSecond(event.target.value)}><option>BB</option><option>Bb</option><option>bb</option></select></label></div><div className="lab-punnett"><div /><b>{others[0]}</b><b>{others[1]}</b><b>{alleles[0]}</b><strong>{combine(alleles[0], others[0])}</strong><strong>{combine(alleles[0], others[1])}</strong><b>{alleles[1]}</b><strong>{combine(alleles[1], others[0])}</strong><strong>{combine(alleles[1], others[1])}</strong></div><div className="lab-formula"><span>Dominant phenotype</span><strong>{dominant.toFixed(0)}%</strong><p>Recessive phenotype: {(100 - dominant).toFixed(0)}%</p></div></>}</section>
+}
+
+function MicroscopePractical() {
+  const specimens = [
+    { id: 'onion', name: 'Onion epidermis', label: 'Plant epidermal cells', structures: 'Cell walls and nuclei', colour: '#b7e5d0' },
+    { id: 'cheek', name: 'Cheek cells', label: 'Animal epithelial cells', structures: 'Cell membranes, cytoplasm and nuclei', colour: '#f0b3c2' },
+    { id: 'leaf', name: 'Leaf surface', label: 'Stomata and guard cells', structures: 'Guard cells around stomatal pores', colour: '#9bc99d' },
+    { id: 'pond', name: 'Pond-water sample', label: 'Illustrative microorganisms', structures: 'Different forms and relative sizes', colour: '#8ec7df' },
+  ]
+  const [specimenId, setSpecimenId] = useState('onion')
+  const [magnification, setMagnification] = useState(100)
+  const [focus, setFocus] = useState(80)
+  const specimen = specimens.find((item) => item.id === specimenId) || specimens[0]
+  const cellCount = specimenId === 'leaf' ? magnification === 400 ? 3 : 6 : specimenId === 'pond' ? magnification === 400 ? 4 : 9 : magnification === 400 ? 4 : magnification === 100 ? 9 : 16
+  const blur = Math.max(0, (70 - focus) / 18)
+  return <div className="lab-microscope">
+    <div className="lab-microscope-controls">
+      <label className="lab-text-field"><span>Prepared slide</span><select value={specimenId} onChange={(event) => setSpecimenId(event.target.value)}>{specimens.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <div className="lab-magnification" aria-label="Objective lens magnification"><span>Objective lens</span>{[40, 100, 400].map((value) => <button key={value} type="button" aria-pressed={magnification === value} onClick={() => setMagnification(value)}>{value}×</button>)}</div>
+      <label className="lab-focus-control"><span>Fine focus <strong>{focus}%</strong></span><input type="range" min="0" max="100" value={focus} onChange={(event) => setFocus(Number(event.target.value))} /></label>
+      <div className="lab-microscope-note"><Microscope size={17} /><span>Use the focus control to sharpen the sample. Higher magnification shows fewer cells in the field of view.</span></div>
+    </div>
+    <div className="lab-microscope-view">
+      <div className={`lab-slide-art lab-slide-${specimenId}`} style={{ filter: `blur(${blur}px)` }}>
+        <svg viewBox="0 0 360 250" role="img" aria-label={`${specimen.label} microscope illustration at ${magnification} times magnification`}>
+          {specimenId === 'onion' && Array.from({ length: cellCount }, (_, index) => {
+            const columns = magnification === 400 ? 2 : magnification === 100 ? 3 : 4
+            const cellW = 340 / columns
+            const rows = Math.ceil(cellCount / columns)
+            const cellH = 230 / rows
+            const x = 10 + (index % columns) * cellW
+            const y = 10 + Math.floor(index / columns) * cellH
+            return <g key={index}><rect x={x} y={y} width={cellW - 3} height={cellH - 3} rx="8" /><ellipse cx={x + cellW * .63} cy={y + cellH * .53} rx="5" ry="7" /></g>
+          })}
+          {specimenId === 'cheek' && Array.from({ length: cellCount }, (_, index) => {
+            const x = 25 + ((index * 67) % 310)
+            const y = 30 + ((index * 83) % 190)
+            return <g key={index}><ellipse cx={x} cy={y} rx={27 + index % 4 * 3} ry={19 + index % 3 * 3} /><circle cx={x + 4} cy={y - 2} r="5" /></g>
+          })}
+          {specimenId === 'leaf' && Array.from({ length: cellCount }, (_, index) => {
+            const x = 60 + (index % 2) * 145
+            const y = 45 + Math.floor(index / 2) * 90
+            return <g key={index}><ellipse cx={x - 11} cy={y} rx="12" ry="28" transform={`rotate(28 ${x - 11} ${y})`} /><ellipse cx={x + 11} cy={y} rx="12" ry="28" transform={`rotate(-28 ${x + 11} ${y})`} /><circle cx={x} cy={y} r="4" /></g>
+          })}
+          {specimenId === 'pond' && Array.from({ length: cellCount }, (_, index) => {
+            const x = 35 + ((index * 73) % 290)
+            const y = 30 + ((index * 59) % 190)
+            return index % 3 === 0
+              ? <g key={index}><ellipse cx={x} cy={y} rx="22" ry="8" transform={`rotate(${index * 19} ${x} ${y})`} /><circle cx={x - 8} cy={y} r="2" /><circle cx={x + 8} cy={y} r="2" /></g>
+              : <g key={index}><circle cx={x} cy={y} r={8 + index % 4} /><circle cx={x + 2} cy={y - 1} r="2" /></g>
+          })}
+        </svg>
+      </div>
+      <span className="lab-microscope-stamp">{magnification}× · {specimen.label}</span>
+      <span className="lab-microscope-field">Estimated field: {magnification === 40 ? '4.5' : magnification === 100 ? '1.8' : '0.45'} mm</span>
+    </div>
+    <div className="lab-microscope-readings"><div><span>Sample</span><strong>{specimen.name}</strong></div><div><span>Structures to identify</span><strong>{specimen.structures}</strong></div><div><span>Illustrated field</span><strong>~{cellCount} visible structures</strong></div></div>
+    <p className="lab-microscope-disclaimer">Illustrative teaching diagrams, not clinical or diagnostic images. Real specimen preparation, staining and microscopy require appropriate supervision and hygiene.</p>
+  </div>
+}
+
+function PhysicsLaboratory() {
+  const [speed, setSpeed] = useState(20)
+  const [angle, setAngle] = useState(45)
+  const [elapsed, setElapsed] = useState(0)
+  const [running, setRunning] = useState(false)
+  useLaboratoryAction('physics', (parameters) => {
+    if (typeof parameters.speed === 'number' && parameters.speed >= 5 && parameters.speed <= 50) { setSpeed(parameters.speed); setElapsed(0); setRunning(false) }
+    if (typeof parameters.angle === 'number' && parameters.angle >= 5 && parameters.angle <= 85) { setAngle(parameters.angle); setElapsed(0); setRunning(false) }
+  })
+  const radians = angle * Math.PI / 180
+  const range = speed * speed * Math.sin(2 * radians) / 9.81
+  const height = (speed * Math.sin(radians)) ** 2 / (2 * 9.81)
+  const time = 2 * speed * Math.sin(radians) / 9.81
+  useEffect(() => {
+    if (!running) return
+    const timer = window.setInterval(() => setElapsed((current) => Math.min(time, current + 0.05)), 50)
+    return () => window.clearInterval(timer)
+  }, [running, time])
+  useEffect(() => {
+    if (running && elapsed >= time) setRunning(false)
+  }, [elapsed, running, time])
+  const simulationTime = Math.min(elapsed, time)
+  const projectileX = speed * Math.cos(radians) * simulationTime
+  const projectileY = Math.max(0, speed * Math.sin(radians) * simulationTime - 0.5 * 9.81 * simulationTime ** 2)
+  const trajectory = Array.from({ length: 51 }, (_, index) => {
+    const sampleTime = time * index / 50
+    const x = speed * Math.cos(radians) * sampleTime
+    const y = Math.max(0, speed * Math.sin(radians) * sampleTime - 0.5 * 9.81 * sampleTime ** 2)
+    return `${index === 0 ? 'M' : 'L'}${30 + x / range * 300},${145 - y / height * 112}`
+  }).join(' ')
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">PHYSICS LABORATORY · MOTION TRACKING</span><h2>Launch, track and measure a projectile</h2><p>Run a launch or drag the time control to inspect the projectile’s position during flight.</p></div><Button type="button" onClick={() => { setElapsed(0); setRunning(true) }} disabled={running}>{running ? 'In flight…' : 'Run launch'} <Play size={14} /></Button></div><div className="lab-control-grid"><label><span>Initial speed (m/s)</span><input type="range" min="5" max="50" value={speed} onChange={(event) => { setSpeed(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{speed} m/s</strong></label><label><span>Launch angle</span><input type="range" min="5" max="85" value={angle} onChange={(event) => { setAngle(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{angle}°</strong></label></div><div className="lab-projectile-scene"><svg viewBox="0 0 360 170" role="img" aria-label={`Projectile trajectory at ${speed} metres per second and ${angle} degrees, time ${simulationTime.toFixed(2)} seconds`}><line x1="30" x2="340" y1="145" y2="145" /><line x1="30" x2="30" y1="24" y2="145" /><path d={trajectory} /><circle cx={30 + projectileX / range * 300} cy={145 - projectileY / height * 112} r="7" /><text x="32" y="162">launch</text><text x="300" y="162">range</text><text x="4" y="19">height</text></svg><label className="lab-projectile-time"><span>Flight time <strong>{simulationTime.toFixed(2)} / {time.toFixed(2)} s</strong></span><input type="range" min="0" max={time} step="0.05" value={simulationTime} onChange={(event) => { setElapsed(Number(event.target.value)); setRunning(false) }} /></label><div className="lab-projectile-position"><span>Horizontal position <strong>{projectileX.toFixed(2)} m</strong></span><span>Vertical position <strong>{projectileY.toFixed(2)} m</strong></span></div></div><div className="lab-metrics"><div><span>Maximum height</span><strong>{height.toFixed(2)} m</strong></div><div><span>Range</span><strong>{range.toFixed(2)} m</strong></div><div><span>Flight time</span><strong>{time.toFixed(2)} s</strong></div></div></section>
+}
+
+function MathematicsLaboratory() {
+  const [a, setA] = useState(1)
+  const [b, setB] = useState(-5)
+  const [c, setC] = useState(6)
+  useLaboratoryAction('mathematics', (parameters) => {
+    if (typeof parameters.a === 'number' && parameters.a >= -10 && parameters.a <= 10 && parameters.a !== 0) setA(parameters.a)
+    if (typeof parameters.b === 'number' && parameters.b >= -100 && parameters.b <= 100) setB(parameters.b)
+    if (typeof parameters.c === 'number' && parameters.c >= -100 && parameters.c <= 100) setC(parameters.c)
+  })
+  const discriminant = b * b - 4 * a * c
+  const roots = discriminant < 0 || a === 0 ? 'No real roots' : discriminant === 0 ? `${(-b / (2 * a)).toFixed(2)} (repeated)` : `${((-b + Math.sqrt(discriminant)) / (2 * a)).toFixed(2)}, ${((-b - Math.sqrt(discriminant)) / (2 * a)).toFixed(2)}`
+  const plotLimit = Math.max(10, Math.abs(a) * 100 + Math.abs(b) * 10 + Math.abs(c))
+  const plot = Array.from({ length: 61 }, (_, index) => {
+    const xValue = -10 + index / 3
+    const yValue = a * xValue ** 2 + b * xValue + c
+    return `${index === 0 ? 'M' : 'L'}${20 + index * 5},${90 - yValue / plotLimit * 75}`
+  }).join(' ')
+  const rootPoints = discriminant < 0 || a === 0 ? [] : discriminant === 0
+    ? [-b / (2 * a)]
+    : [(-b - Math.sqrt(discriminant)) / (2 * a), (-b + Math.sqrt(discriminant)) / (2 * a)]
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">MATHEMATICS LABORATORY · GRAPHING</span><h2>Explore how coefficients shape a quadratic</h2><p>Change a, b or c and watch the parabola and real roots update.</p></div></div><div className="lab-control-grid"><label><span>Coefficient a</span><input type="number" value={a} onChange={(event) => setA(Number(event.target.value))} /></label><label><span>Coefficient b</span><input type="number" value={b} onChange={(event) => setB(Number(event.target.value))} /></label><label><span>Constant c</span><input type="number" value={c} onChange={(event) => setC(Number(event.target.value))} /></label></div><div className="lab-math-plot"><svg viewBox="0 0 340 190" role="img" aria-label={`Graph of ${a} x squared plus ${b} x plus ${c}; roots ${roots}`}><line x1="20" x2="320" y1="90" y2="90" /><line x1="170" x2="170" y1="15" y2="165" /><path d={plot} />{rootPoints.filter((root) => Math.abs(root) <= 10).map((root, index) => <circle key={`${root}-${index}`} cx={20 + (root + 10) * 15} cy="90" r="5" />)}<text x="316" y="104">x</text><text x="177" y="21">y</text><text x="20" y="183">−10</text><text x="306" y="183">10</text></svg></div><div className="lab-formula"><span>Equation</span><strong>{a}x² + ({b})x + ({c}) = 0</strong><p>Discriminant: {discriminant.toFixed(2)} · Roots: {a === 0 ? 'A must not be zero' : roots}</p></div></section>
+}
+
+function EngineeringLaboratory() {
+  const [source, setSource] = useState(12)
+  const [r1, setR1] = useState(100)
+  const [r2, setR2] = useState(100)
+  useLaboratoryAction('engineering', (parameters) => {
+    if (typeof parameters.source === 'number' && parameters.source >= 0 && parameters.source <= 24) setSource(parameters.source)
+    if (typeof parameters.r1 === 'number' && parameters.r1 >= 1 && parameters.r1 <= 10000) setR1(parameters.r1)
+    if (typeof parameters.r2 === 'number' && parameters.r2 >= 1 && parameters.r2 <= 10000) setR2(parameters.r2)
+  })
+  const output = r1 + r2 > 0 ? source * r2 / (r1 + r2) : 0
+  const current = r1 + r2 > 0 ? source / (r1 + r2) : 0
+  const power = source * current
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">ENGINEERING LABORATORY</span><h2>Voltage-divider analysis</h2></div></div><div className="lab-control-grid"><label><span>Source voltage (V)</span><input type="number" min="0" value={source} onChange={(event) => setSource(Number(event.target.value))} /></label><label><span>R1 (Ω)</span><input type="number" min="1" value={r1} onChange={(event) => setR1(Number(event.target.value))} /></label><label><span>R2 (Ω)</span><input type="number" min="1" value={r2} onChange={(event) => setR2(Number(event.target.value))} /></label></div><div className="lab-metrics"><div><span>Output voltage</span><strong>{output.toFixed(2)} V</strong></div><div><span>Series current</span><strong>{(current * 1000).toFixed(2)} mA</strong></div><div><span>Source power</span><strong>{power.toFixed(3)} W</strong></div></div></section>
+}
+
+type StudyVideo = {
+  id: string
+  title: string
+  description: string
+  channelTitle: string
+  thumbnailUrl: string
+  publishedAt: string
+}
+
+function StudyVideosPage({ subjects, initialTopic = '' }: { subjects: Subject[]; initialTopic?: string }) {
+  const [topic, setTopic] = useState(initialTopic)
+  const [subjectId, setSubjectId] = useState('')
+  const [videos, setVideos] = useState<StudyVideo[]>([])
+  const [selectedVideo, setSelectedVideo] = useState<StudyVideo | null>(null)
+  const [loading, setLoading] = useState(false)
+  const [hasSearched, setHasSearched] = useState(false)
+  const [error, setError] = useState('')
+  const selectedSubject = subjects.find((subject) => subject.id === subjectId)
+  const searchVideos = async (event: FormEvent) => {
+    event.preventDefault()
+    const query = [topic.trim(), selectedSubject?.name].filter(Boolean).join(' ')
+    if (!topic.trim()) {
+      setError('Enter a topic to find study videos.')
+      return
+    }
+    setLoading(true)
+    setError('')
+    try {
+      const result = await API<{ videos: StudyVideo[] }>(`/videos/search?q=${encodeURIComponent(query)}`)
+      setVideos(result.videos)
+      setSelectedVideo(result.videos[0] || null)
+      setHasSearched(true)
+    } catch (reason) {
+      setVideos([])
+      setSelectedVideo(null)
+      setError(reason instanceof Error ? reason.message : 'Video search is unavailable. Please try again.')
+    } finally {
+      setLoading(false)
+    }
+  }
+  return <>
+    <PageHeading eyebrow="LEARN WITH VIDEO" title="Study videos" description="Find a clear explanation for your topic and watch it right here in your learning space." />
+    <section className="video-search-hero">
+      <div className="video-search-copy">
+        <span className="video-search-kicker"><Play size={14} /> YOUR NEXT “AHA” MOMENT</span>
+        <h2>Make a tricky topic click.</h2>
+        <p>Search educational videos and keep learning without leaving VESTER.</p>
+        <form className="video-search-form" onSubmit={(event) => void searchVideos(event)}>
+          <label className="sr-only" htmlFor="study-video-topic">Topic to study</label>
+          <Search size={18} aria-hidden="true" />
+          <input id="study-video-topic" value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Try “photosynthesis” or “derivatives”" maxLength={120} />
+          {subjects.length > 0 && <label className="sr-only" htmlFor="study-video-subject">Subject</label>}
+          {subjects.length > 0 && <select id="study-video-subject" value={subjectId} onChange={(event) => setSubjectId(event.target.value)} aria-label="Filter by subject">
+            <option value="">All subjects</option>
+            {subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}
+          </select>}
+          <Button type="submit" disabled={loading || !topic.trim()}>{loading ? 'Searching…' : 'Find videos'} <ArrowRight size={15} /></Button>
+        </form>
+        {error && <p className="video-search-error" role="alert">{error}</p>}
+      </div>
+      <div className="video-search-art" aria-hidden="true"><div className="video-art-orbit video-art-orbit-one" /><div className="video-art-orbit video-art-orbit-two" /><span className="video-art-play"><Play size={30} fill="currentColor" /></span><span className="video-art-spark video-art-spark-one"><GraduationCap size={20} /></span><span className="video-art-spark video-art-spark-two"><BookOpen size={22} /></span></div>
+    </section>
+    {selectedVideo && <section className="video-player-section">
+      <div className="video-player-heading"><div><span className="eyebrow">NOW PLAYING</span><h2>{selectedVideo.title}</h2><p>{selectedVideo.channelTitle}</p></div><span className="video-embed-badge"><Play size={13} fill="currentColor" /> YouTube · in-page</span></div>
+      <div className="video-player-frame"><iframe src={`https://www.youtube.com/embed/${encodeURIComponent(selectedVideo.id)}?rel=0`} title={selectedVideo.title} allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share" referrerPolicy="strict-origin-when-cross-origin" allowFullScreen /></div>
+    </section>}
+    {videos.length > 0 && <section className="video-results-section">
+      <div className="video-results-heading"><div><span className="eyebrow">YOUR STUDY QUEUE</span><h2>{videos.length} helpful videos</h2></div><span>Choose a video to play here</span></div>
+      <div className="video-results-grid">{videos.map((video) => <button key={video.id} className={`video-result-card ${selectedVideo?.id === video.id ? 'video-result-selected' : ''}`} onClick={() => setSelectedVideo(video)} aria-pressed={selectedVideo?.id === video.id}>
+        <span className="video-thumbnail">{video.thumbnailUrl && <img src={video.thumbnailUrl} alt="" loading="lazy" />}<span className="video-thumbnail-play"><Play size={17} fill="currentColor" /></span></span>
+        <span className="video-result-copy"><strong>{video.title}</strong><small>{video.channelTitle}</small><span>{video.description}</span></span>
+      </button>)}</div>
+    </section>}
+    {!videos.length && !loading && !error && <section className="video-empty-state panel"><span className="video-empty-icon"><Play size={21} /></span><h2>{hasSearched ? 'No videos found for that topic' : 'Your next lesson is a search away'}</h2><p>{hasSearched ? 'Try a broader search phrase or choose a different subject.' : 'Search for a course topic to find videos you can watch without leaving this page.'}</p></section>}
+    <p className="video-search-note"><ShieldCheck size={14} /> Videos are provided by YouTube. Playback stays embedded in this page; availability depends on each creator’s embed settings.</p>
+  </>
+}
+
+function FinancePage({ role, onError }: { role: Role; onError: (message: string) => void }) {
+  const [data, setData] = useState<{ summary: { payments: number; collected_minor: number; pending_minor: number; subscription_revenue_minor?: number }; outstanding: { outstanding_minor: number }; recent: Array<{ id: string; display_name: string; category_name: string; amount_minor: number; currency: string; status: string; payment_reference: string }> } | null>(null)
+  useEffect(() => { API<typeof data>(role === 'super_admin' ? '/super-admin/finance' : '/finance/overview').then(setData).catch((error) => onError(error instanceof Error ? error.message : 'Could not load finance data.')) }, [])
+  return <><PageHeading eyebrow={role === 'super_admin' ? 'GLOBAL FINANCE OVERSIGHT' : 'INSTITUTION FINANCE'} title={role === 'super_admin' ? 'Finance oversight' : 'Finance dashboard'} description="Track collections, outstanding balances, reconciliation and verified payment activity." /><div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Collected" value={money(data?.summary.collected_minor || 0)} note="Verified institution payments" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Pending" value={money(data?.summary.pending_minor || 0)} note="Awaiting provider result" tint="amber" /><MetricCard icon={<TrendingUp size={17} />} label="Outstanding" value={money(data?.outstanding.outstanding_minor || 0)} note="Across student accounts" tint="rose" /><MetricCard icon={<FileText size={17} />} label={role === 'super_admin' ? 'Platform revenue' : 'Transactions'} value={role === 'super_admin' ? money(data?.summary.subscription_revenue_minor || 0) : data?.summary.payments || 0} note={role === 'super_admin' ? 'VESTER subscriptions only' : 'Payment records'} tint="violet" /></div><section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">RECONCILIATION</span><h3>Recent collections</h3></div></div><div className="billing-table">{data?.recent.map((payment) => <div className="billing-row" key={payment.id}><span><strong>{payment.display_name || 'Student'}</strong><small>{payment.category_name} · {payment.payment_reference}</small></span><span><strong>{money(payment.amount_minor, payment.currency)}</strong><small className={`payment-status status-${payment.status}`}>{payment.status}</small></span><span className="billing-state-action">{payment.status === 'successful' ? 'Reconciled' : 'Review'}</span></div>)}</div></section>{['administrator', 'finance_officer'].includes(role) && <RewardFinancePanel />}</>
+}
+
+function RewardFinancePanel() {
+  type FinanceClass = { id: string; name: string; institution_name: string; available_coins: number; reserved_coins: number; ksh_per_coin_minor?: number }
+  type Payout = { id: string; student_name: string; student_email: string; class_name: string; coin_units: number; amount_minor: number; phone_number: string; status: string; payment_reference: string; review_reason?: string; created_at: string }
+  type FundActivity = { id: string; source_type: string; class_name: string; actor_name: string; actor_email: string; amount_minor: number; coin_units: number; status: string; payment_reference: string; created_at: string; failure_reason?: string }
+  const [classes, setClasses] = useState<FinanceClass[]>([])
+  const [payouts, setPayouts] = useState<Payout[]>([])
+  const [fundActivity, setFundActivity] = useState<FundActivity[]>([])
+  const [classId, setClassId] = useState('')
+  const [amountKsh, setAmountKsh] = useState('')
+  const [phone, setPhone] = useState('')
+  const [rejectReasons, setRejectReasons] = useState<Record<string, string>>({})
+  const [message, setMessage] = useState('')
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const load = async () => {
+    try {
+      const result = await API<{ classes: FinanceClass[]; payouts: Payout[]; fundActivity: FundActivity[] }>('/rewards/payouts/review')
+      setClasses(result.classes)
+      setPayouts(result.payouts)
+      setFundActivity(result.fundActivity)
+      if (!classId && result.classes[0]) setClassId(result.classes[0].id)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load reward fund activity.') }
+  }
+  useEffect(() => { void load() }, [])
+  const deposit = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    setMessage('')
+    try {
+      await API(`/rewards/classes/${classId}/deposits`, request('POST', { amountKsh: Number(amountKsh), phoneNumber: phone, idempotencyKey: crypto.randomUUID() }))
+      setMessage('M-PESA payment request sent. The class account is credited only after Safaricom confirms the deposit.')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start the class deposit.') }
+    finally { setSaving(false) }
+  }
+  const review = async (payoutId: string, action: 'approve' | 'reject') => {
+    setSaving(true)
+    setError('')
+    setMessage('')
+    try {
+      await API(`/rewards/payouts/${payoutId}/${action}`, request('POST', action === 'reject' ? { reason: rejectReasons[payoutId] } : {}))
+      setRejectReasons((current) => ({ ...current, [payoutId]: '' }))
+      setMessage(action === 'approve' ? 'Payout submitted to M-PESA. Final status will arrive through the verified Daraja callback.' : 'Withdrawal rejected; the student can request the still-payable awards again.')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not review the withdrawal.') }
+    finally { setSaving(false) }
+  }
+  return <section className="panel reward-panel">
+    <div className="panel-heading"><div><span className="eyebrow">ACADEMIC AWARDS</span><h3>Class deposits & student withdrawals</h3><p>Deposits are credited after M-PESA confirmation. Review requests before approving a B2C transfer.</p></div><ShieldCheck size={18} /></div>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {message && <div className="form-alert auth-success" role="status">{message}</div>}
+    <form className="monthly-bill-form" onSubmit={(event) => void deposit(event)}>
+      <label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}><option value="">Select a class</option>{classes.map((item) => <option value={item.id} key={item.id}>{item.institution_name} · {item.name}</option>)}</select></label>
+      <label>Deposit amount (KSh)<input type="number" min="1" max="150000" step="1" required value={amountKsh} onChange={(event) => setAmountKsh(event.target.value)} /></label>
+      <label>Payer M-PESA number<input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678" /></label>
+      <Button type="submit" disabled={saving || !classId || !amountKsh || !phone}>Deposit to class <CreditCard size={14} /></Button>
+    </form>
+    <div className="reward-admin-settings">{classes.map((item) => <div key={item.id}><strong>{item.name} · {item.institution_name}</strong><small>{item.available_coins || 0} available · {item.reserved_coins || 0} reserved coins</small><em>{item.ksh_per_coin_minor ? `${item.ksh_per_coin_minor} KSh minor units per coin` : 'Conversion rate not configured'}</em></div>)}</div>
+    <div className="panel-heading"><div><span className="eyebrow">DEPOSIT RECONCILIATION</span><h3>Recent class-fund payments</h3></div><Button variant="secondary" onClick={() => void load()} disabled={saving}>Refresh <Activity size={14} /></Button></div>
+    {fundActivity.length ? <div className="reward-allocation-list">{fundActivity.map((item) => <article key={item.id}><div><strong>{item.class_name} · {item.source_type.replaceAll('_', ' ')}</strong><small>{item.actor_name || item.actor_email} · {item.payment_reference} · {formattedDate(item.created_at)}</small></div><b>{money(item.amount_minor)} · {item.coin_units} coins</b><span className={`reward-status reward-status-${item.status}`}>{item.status}</span><small>{item.failure_reason || ''}</small></article>)}</div> : <div className="empty-state">No M-PESA class deposits or student contributions yet.</div>}
+    <div className="panel-heading"><div><span className="eyebrow">FINANCE REVIEW</span><h3>Student withdrawal requests</h3></div><Button variant="secondary" onClick={() => void load()} disabled={saving}>Refresh <Activity size={14} /></Button></div>
+    {payouts.filter((item) => item.status === 'pending_review').map((payout) => <article className="reward-period-row" key={payout.id}><div><strong>{payout.student_name || payout.student_email} · {payout.class_name}</strong><small>{payout.coin_units} coins · {payout.phone_number} · {payout.payment_reference}</small></div><b>{money(payout.amount_minor)}</b><label>Reason if rejecting<input value={rejectReasons[payout.id] || ''} onChange={(event) => setRejectReasons((current) => ({ ...current, [payout.id]: event.target.value }))} /></label><Button onClick={() => void review(payout.id, 'approve')} disabled={saving}>Approve & send M-PESA</Button><Button variant="secondary" onClick={() => void review(payout.id, 'reject')} disabled={saving || !rejectReasons[payout.id]?.trim()}>Reject</Button></article>)}
+    {!payouts.some((item) => item.status === 'pending_review') && <div className="empty-state">No student withdrawals are waiting for review.</div>}
+    {payouts.some((item) => item.status !== 'pending_review') && <><div className="panel-heading"><div><span className="eyebrow">PAYOUT HISTORY</span><h3>Previous withdrawal requests</h3></div></div><div className="reward-allocation-list">{payouts.filter((item) => item.status !== 'pending_review').map((payout) => <article key={payout.id}><div><strong>{payout.student_name || payout.student_email} · {payout.class_name}</strong><small>{payout.phone_number} · {payout.payment_reference} · {formattedDate(payout.created_at)}</small></div><b>{money(payout.amount_minor)} · {payout.coin_units} coins</b><span className={`reward-status reward-status-${payout.status}`}>{payout.status.replaceAll('_', ' ')}</span><small>{payout.review_reason || ''}</small></article>)}</div></>}
+  </section>
+}
+
+function MetricCard({ icon, label, value, note, tint, className = '' }: { icon: ReactNode; label: string; value: string | number; note: string; tint: string; className?: string }) {
+  return <div className={`metric-card ${className}`}><span className={`metric-icon ${tint}`}>{icon}</span><div className="metric-label">{label}</div><strong className="metric-value">{value}</strong><span className="metric-note">{note}</span></div>
+}
+function ProgressChart({ attempts }: { attempts: Attempt[] }) {
+  const data = attempts.slice().reverse().map((attempt, index) => ({ name: `#${index + 1}`, score: Math.round(attempt.score / attempt.total * 100) }))
+  return <div className="chart-area"><ResponsiveContainer width="100%" height={185}><AreaChart data={data} margin={{ top: 10, right: 7, left: -20, bottom: 0 }}><defs><linearGradient id="scoreFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#7570ed" stopOpacity={0.2} /><stop offset="95%" stopColor="#7570ed" stopOpacity={0.01} /></linearGradient></defs><CartesianGrid strokeDasharray="3 5" vertical={false} stroke="var(--line)" /><XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} dy={9} /><YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} tickFormatter={(value: number) => `${value}%`} /><Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, color: 'var(--text)', boxShadow: 'var(--shadow)' }} formatter={(value) => [`${value}%`, 'Score']} /><Area type="monotone" dataKey="score" stroke="#6b68df" strokeWidth={2.5} fill="url(#scoreFill)" activeDot={{ r: 5, fill: '#6b68df', stroke: 'var(--surface)', strokeWidth: 3 }} /></AreaChart></ResponsiveContainer></div>
+}
+function EmptyState({ icon, title, text, action }: { icon: ReactNode; title: string; text: string; action?: ReactNode }) {
+  return <div className="empty-state"><span className="empty-icon">{icon}</span><strong>{title}</strong><p>{text}</p>{action}</div>
+}
+
+function TutorRobot({ small = false }: { small?: boolean }) {
+  return <svg className={`robot-art ${small ? 'robot-art-small' : ''}`} viewBox="0 0 120 132" role="img" aria-label="Friendly robot tutor">
+    <ellipse cx="60" cy="123" rx="35" ry="6" fill="currentColor" opacity=".12" />
+    <path d="M60 13v9" stroke="#8887e9" strokeWidth="4" strokeLinecap="round" />
+    <circle cx="60" cy="10" r="5" fill="#ffb766" />
+    <rect x="25" y="23" width="70" height="58" rx="22" fill="#f7f6ff" stroke="#7775df" strokeWidth="4" />
+    <path d="M25 47h-7a8 8 0 0 0 0 16h7m70-16h7a8 8 0 0 1 0 16h-7" fill="#deddff" stroke="#7775df" strokeWidth="4" />
+    <rect x="36" y="39" width="48" height="25" rx="12" fill="#252849" />
+    <circle cx="48" cy="51" r="4" fill="#8df3d0" />
+    <circle cx="72" cy="51" r="4" fill="#8df3d0" />
+    <path d="M53 59q7 6 14 0" fill="none" stroke="#8df3d0" strokeWidth="2" strokeLinecap="round" />
+    <path d="M42 84h36l13 31H29z" fill="#a5a2ff" stroke="#7775df" strokeWidth="4" strokeLinejoin="round" />
+    <path d="M48 85v17m24-17v17" stroke="#7775df" strokeWidth="4" strokeLinecap="round" />
+    <circle cx="60" cy="101" r="5" fill="#ffd28c" />
+    <path d="M34 94l-9 12m61-12 9 12" stroke="#7775df" strokeWidth="5" strokeLinecap="round" />
+    <circle cx="24" cy="108" r="6" fill="#8df3d0" />
+    <circle cx="96" cy="108" r="6" fill="#8df3d0" />
+  </svg>
+}
+
+function FloatingTutor({ user, onOpenTutor }: { user: User | null; onOpenTutor: () => void }) {
+  const [position, setPosition] = useState(() => {
+    try {
+      const saved = localStorage.getItem('tutor-robot-position-v2')
+      if (saved) {
+        const parsed = JSON.parse(saved) as { right: number; bottom: number }
+        if (Number.isFinite(parsed.right) && Number.isFinite(parsed.bottom)) return parsed
+      }
+    } catch { /* use the default position */ }
+    return { right: 24, bottom: 24 }
+  })
+  const [open, setOpen] = useState(false)
+  const [paused, setPaused] = useState(() => localStorage.getItem('tutor-robot-wandering-enabled') !== 'true')
+  const [hidden, setHidden] = useState(() => localStorage.getItem('tutor-robot-hidden') === 'true')
+  const [question, setQuestion] = useState('')
+  const [answer, setAnswer] = useState('')
+  const [answering, setAnswering] = useState(false)
+  const moved = useRef(false)
+  const drag = useRef<{ x: number; y: number; right: number; bottom: number } | null>(null)
+
+  useEffect(() => {
+    localStorage.setItem('tutor-robot-position-v2', JSON.stringify(position))
+  }, [position])
+  useEffect(() => {
+    localStorage.setItem('tutor-robot-wandering-enabled', String(!paused))
+  }, [paused])
+  useEffect(() => {
+    localStorage.setItem('tutor-robot-hidden', String(hidden))
+  }, [hidden])
+  useEffect(() => {
+    if (!user || paused || open || window.matchMedia('(max-width: 640px), (hover: none)').matches) return
+    let timer = 0
+    const roam = () => {
+      timer = window.setTimeout(() => {
+        if (!drag.current) {
+          const maxRight = Math.max(16, window.innerWidth - 136)
+          const maxBottom = Math.max(16, window.innerHeight - 148)
+          setPosition({
+            right: Math.round(16 + Math.random() * (maxRight - 16)),
+            bottom: Math.round(16 + Math.random() * (maxBottom - 16)),
+          })
+        }
+        roam()
+      }, 1800 + Math.random() * 2600)
+    }
+    roam()
+    return () => window.clearTimeout(timer)
+  }, [user, paused, open])
+  useEffect(() => {
+    const keepOnScreen = () => setPosition((current) => ({
+      right: Math.min(current.right, Math.max(16, window.innerWidth - 136)),
+      bottom: Math.min(current.bottom, Math.max(16, window.innerHeight - 148)),
+    }))
+    window.addEventListener('resize', keepOnScreen)
+    return () => window.removeEventListener('resize', keepOnScreen)
+  }, [])
+
+  const handlePointerDown = (event: React.PointerEvent<HTMLButtonElement>) => {
+    drag.current = { x: event.clientX, y: event.clientY, right: position.right, bottom: position.bottom }
+    moved.current = false
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+  const handlePointerMove = (event: React.PointerEvent<HTMLButtonElement>) => {
+    if (!drag.current) return
+    const deltaX = event.clientX - drag.current.x
+    const deltaY = event.clientY - drag.current.y
+    if (Math.abs(deltaX) > 4 || Math.abs(deltaY) > 4) moved.current = true
+    if (!moved.current) return
+    setOpen(false)
+    setPosition({
+      right: Math.max(16, Math.min(window.innerWidth - 136, drag.current.right - deltaX)),
+      bottom: Math.max(16, Math.min(window.innerHeight - 148, drag.current.bottom - deltaY)),
+    })
+  }
+  const handlePointerUp = () => { drag.current = null }
+  const askTutor = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault()
+    const text = question.trim()
+    if (!text || answering) return
+    setAnswering(true)
+    setAnswer('')
+    try {
+      const response = await fetch('/api/companion/answer', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ question: text }),
+      })
+      const payload = await response.json()
+      if (!response.ok) throw new Error(payload.error || `The tutor request failed (HTTP ${response.status}).`)
+      if (typeof payload.answer !== 'string' || !payload.answer.trim()) throw new Error('The tutor returned an empty answer. Please try again.')
+      setAnswer(payload.answer.trim())
+      setQuestion('')
+    } catch (error) {
+      setAnswer(error instanceof Error ? error.message : 'Could not reach your tutor. Please try again.')
+    } finally {
+      setAnswering(false)
+    }
+  }
+
+  if (!user) return null
+  const name = user.tutorName || 'Alex'
+  if (hidden) return <button className="floating-tutor-reopen" aria-label="Show tutor robot" onClick={() => setHidden(false)}><TutorRobot small /><span>Show tutor</span></button>
+  return <div className="floating-tutor" style={{ right: position.right, bottom: position.bottom }}>
+    {open && <div className="floating-tutor-card">
+      <button className="icon-btn floating-tutor-close" aria-label="Close tutor card" onClick={() => setOpen(false)}><X size={15} /></button>
+      <div className="floating-tutor-intro"><TutorRobot small /><span><strong>{name}</strong><small>{paused ? 'TAKING A LITTLE REST' : 'READY TO HELP'}</small></span></div>
+      <p>Hi {user.displayName?.split(' ')[0] || 'there'}! Ask a study question or open a full tutoring session.</p>
+      <form className="floating-tutor-form" onSubmit={askTutor}>
+        <label className="sr-only" htmlFor="floating-tutor-question">Ask your tutor a question</label>
+        <input id="floating-tutor-question" value={question} onChange={(event) => setQuestion(event.target.value)} maxLength={240} placeholder="Ask your tutor…" />
+        <button className="floating-tutor-action" type="submit" disabled={answering || !question.trim()} aria-label="Send question">{answering ? 'Thinking…' : <Send size={15} />}</button>
+      </form>
+      {answer && <p className="floating-tutor-answer" role="status">{answer}</p>}
+      <p className="floating-tutor-privacy">Only your own saved study data is used for personal questions. Your typed question and relevant study data may be sent to the configured AI provider. The robot cannot see your screen or listen in the background.</p>
+      <button className="floating-tutor-action floating-tutor-full" onClick={() => { setOpen(false); onOpenTutor() }}>Open full tutor <ArrowRight size={14} /></button>
+      <button className="floating-tutor-pause" onClick={() => setPaused((value) => !value)}>{paused ? <Play size={14} /> : <Pause size={14} />}{paused ? 'Let the robot wander' : 'Stop the robot here'}</button>
+      <button className="floating-tutor-pause" onClick={() => { setOpen(false); setHidden(true) }}>Hide robot</button>
+    </div>}
+    <button className="floating-tutor-bubble" aria-label={`Drag or talk with ${name}`} title={`Drag or talk with ${name}`} onPointerDown={handlePointerDown} onPointerMove={handlePointerMove} onPointerUp={handlePointerUp} onPointerCancel={handlePointerUp} onClick={() => { if (moved.current) { moved.current = false; return } setOpen((value) => !value) }}>
+      <TutorRobot />
+    </button>
+  </div>
+}
+
+function renderTutorInline(text: string): ReactNode[] {
+  const tokens: ReactNode[] = []
+  const pattern = /(!\[[^\]]*]\([^)]+\)|\[[^\]]+]\([^)]+\)|\*\*[^*]+\*\*|`[^`]+`|\*[^*\n]+\*)/g
+  let cursor = 0
+  let match: RegExpExecArray | null
+  while ((match = pattern.exec(text))) {
+    if (match.index > cursor) tokens.push(text.slice(cursor, match.index))
+    const token = match[0]
+    if (token.startsWith('![')) {
+      const end = token.indexOf('](')
+      const alt = token.slice(2, end)
+      const src = token.slice(end + 2, -1)
+      try {
+        const privateTutorImage = /^\/api\/tutor\/images\/[0-9a-f-]{36}$/i.test(src)
+        if (privateTutorImage || new URL(src).protocol === 'https:') {
+          tokens.push(<figure className="tutor-image-figure" key={`image-${match.index}`}><img src={src} alt={alt || 'Tutor illustration'} loading="lazy" onError={(event) => { event.currentTarget.hidden = true }} />{alt && <figcaption>{alt}</figcaption>}</figure>)
+        } else tokens.push(alt || 'Image unavailable.')
+      } catch { tokens.push(alt || 'Image unavailable.') }
+    } else if (token.startsWith('[')) {
+      const end = token.indexOf('](')
+      const label = token.slice(1, end)
+      const href = token.slice(end + 2, -1)
+      try {
+        if (new URL(href).protocol === 'https:') tokens.push(<a href={href} target="_blank" rel="noreferrer" key={`link-${match.index}`}>{label}</a>)
+        else tokens.push(label)
+      } catch { tokens.push(label) }
+    } else if (token.startsWith('**')) tokens.push(<strong key={`strong-${match.index}`}>{token.slice(2, -2)}</strong>)
+    else if (token.startsWith('`')) tokens.push(<code key={`code-${match.index}`}>{token.slice(1, -1)}</code>)
+    else tokens.push(<em key={`em-${match.index}`}>{token.slice(1, -1)}</em>)
+    cursor = match.index + token.length
+  }
+  if (cursor < text.length) tokens.push(text.slice(cursor))
+  return tokens
+}
+
+function TutorResponse({ content }: { content: string }) {
+  const lines = content.replace(/\r\n?/g, '\n').split('\n')
+  const blocks: ReactNode[] = []
+  let index = 0
+  while (index < lines.length) {
+    const line = lines[index]
+    if (!line.trim()) { index += 1; continue }
+    const fence = line.match(/^\s*```([\w-]*)/)
+    if (fence) {
+      const code: string[] = []
+      index += 1
+      while (index < lines.length && !/^\s*```/.test(lines[index])) code.push(lines[index++])
+      if (index < lines.length) index += 1
+      blocks.push(<pre className="tutor-code-block" key={`block-${index}`}><code data-language={fence[1] || undefined}>{code.join('\n')}</code></pre>)
+      continue
+    }
+    const heading = line.match(/^\s{0,3}(#{1,3})\s+(.+)$/)
+    if (heading) {
+      const Heading = `h${heading[1].length + 2}` as 'h3' | 'h4' | 'h5'
+      blocks.push(<Heading key={`block-${index}`}>{renderTutorInline(heading[2])}</Heading>)
+      index += 1
+      continue
+    }
+    const listItem = line.match(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/)
+    if (listItem) {
+      const ordered = /^\s*\d+[.)]\s+/.test(line)
+      const items: ReactNode[] = []
+      while (index < lines.length && /^\s*(?:[-*+]\s+|\d+[.)]\s+)/.test(lines[index])) {
+        const item = lines[index].replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+)/, '')
+        items.push(<li key={`item-${index}`}>{renderTutorInline(item)}</li>)
+        index += 1
+      }
+      const List = ordered ? 'ol' : 'ul'
+      blocks.push(<List key={`block-${index}`}>{items}</List>)
+      continue
+    }
+    if (/^\s*>/.test(line)) {
+      const quote: string[] = []
+      while (index < lines.length && /^\s*>/.test(lines[index])) quote.push(lines[index++].replace(/^\s*>\s?/, ''))
+      blocks.push(<blockquote key={`block-${index}`}>{renderTutorInline(quote.join(' '))}</blockquote>)
+      continue
+    }
+    const paragraph = [line]
+    index += 1
+    while (index < lines.length && lines[index].trim()
+      && !/^\s*(?:```|#{1,3}\s|>|[-*+]\s+|\d+[.)]\s+)/.test(lines[index])) paragraph.push(lines[index++])
+    blocks.push(<p key={`block-${index}`}>{renderTutorInline(paragraph.join(' '))}</p>)
+  }
+  return <div className="tutor-response-content">{blocks}</div>
+}
+
+function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user: User; conversations: Conversation[]; subjects: Subject[]; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+  const [conversationId, setConversationId] = useState('')
+  const [messages, setMessages] = useState<Message[]>([])
+  const [subjectId, setSubjectId] = useState('')
+  const [input, setInput] = useState('')
+  const [attachedImage, setAttachedImage] = useState<string | null>(null)
+  const [imageLoading, setImageLoading] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [voiceMode, setVoiceMode] = useState(false)
+  const [listening, setListening] = useState(false)
+  const [speaking, setSpeaking] = useState(false)
+  const [showHistory, setShowHistory] = useState(() => window.matchMedia('(min-width: 641px)').matches)
+  const messagesEnd = useRef<HTMLDivElement>(null)
+  const imageUploadInput = useRef<HTMLInputElement>(null)
+  const cameraInput = useRef<HTMLInputElement>(null)
+  const recognition = useRef<SpeechRecognitionInstance | null>(null)
+  const voiceModeRef = useRef(voiceMode)
+  voiceModeRef.current = voiceMode
+
+  const openConversation = async (id: string) => {
+    setConversationId(id)
+    try { const result = await API<{ messages: Message[] }>(`/conversations/${id}`); setMessages(result.messages) }
+    catch (error) { onError((error as Error).message) }
+  }
+  const newConversation = async () => {
+    try {
+      const result = await API<{ conversation: Conversation }>('/conversations', request('POST', { subjectId: subjectId || undefined }))
+      setConversationId(result.conversation.id)
+      setMessages([])
+      await onRefresh()
+    } catch (error) { onError((error as Error).message) }
+  }
+  const sendMessage = async (text = input) => {
+    const content = text.trim()
+    const imageDataUrl = attachedImage
+    if ((!content && !imageDataUrl) || busy || imageLoading) return
+    const prompt = content || 'Please help me understand this image.'
+    setBusy(true)
+    setInput('')
+    setAttachedImage(null)
+    setMessages((old) => [...old, { id: `draft-${Date.now()}`, role: 'user', content: prompt, imageUrl: imageDataUrl || undefined }])
+    let activeId = conversationId
+    try {
+      if (!activeId) {
+        const created = await API<{ conversation: Conversation }>('/conversations', request('POST', { subjectId: subjectId || undefined }))
+        activeId = created.conversation.id
+        setConversationId(activeId)
+      }
+      const result = await API<{ userMessage: Message; assistantMessage: Message }>(`/conversations/${activeId}/messages`, request('POST', { content: prompt, imageDataUrl: imageDataUrl || undefined }))
+      setMessages((old) => [...old.filter((message) => !message.id.startsWith('draft-')), result.userMessage, result.assistantMessage])
+      await onRefresh()
+      if (voiceModeRef.current && 'speechSynthesis' in window) {
+        window.speechSynthesis.cancel()
+        const utterance = new SpeechSynthesisUtterance(result.assistantMessage.content)
+        utterance.rate = 1
+        utterance.onstart = () => setSpeaking(true)
+        utterance.onend = () => setSpeaking(false)
+        utterance.onerror = () => setSpeaking(false)
+        window.speechSynthesis.speak(utterance)
+      }
+    } catch (error) {
+      setMessages((old) => old.filter((message) => !message.id.startsWith('draft-')))
+      setInput(content)
+      setAttachedImage(imageDataUrl)
+      onError((error as Error).message)
+    } finally { setBusy(false) }
+  }
+  const chooseTutorImage = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setImageLoading(true)
+    try { setAttachedImage(await prepareImageDataUrl(file, 512 * 1024)) }
+    catch (error) { onError((error as Error).message) }
+    finally { setImageLoading(false) }
+  }
+  const toggleMic = () => {
+    if (listening) { recognition.current?.stop(); setListening(false); return }
+    const SpeechRecognition = (window as WindowWithSpeech).SpeechRecognition || (window as WindowWithSpeech).webkitSpeechRecognition
+    if (!SpeechRecognition) { onError('Speech recognition is not available in this browser. You can still use the text input.'); return }
+    const instance = new SpeechRecognition()
+    recognition.current = instance
+    instance.lang = navigator.language || 'en-US'
+    instance.continuous = false
+    instance.interimResults = false
+    instance.onresult = (event) => {
+      const transcript = event.results[0]?.[0]?.transcript
+      if (transcript) { setInput(transcript); if (voiceModeRef.current) void sendMessage(transcript) }
+    }
+    instance.onerror = (event) => { setListening(false); if (event.error !== 'no-speech') onError(`Microphone issue: ${event.error}. Check browser permissions and try again.`) }
+    instance.onend = () => setListening(false)
+    try { instance.start(); setListening(true) } catch { onError('The microphone could not be started. Check browser permissions and try again.') }
+  }
+  useEffect(() => { messagesEnd.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, busy])
+  useEffect(() => () => { recognition.current?.stop(); window.speechSynthesis?.cancel() }, [])
+
+  return <div className="tutor-workspace">
+    <aside className={`conversation-sidebar ${showHistory ? '' : 'history-hidden'}`}><div className="conversation-sidebar-head"><div><span className="eyebrow">YOUR CONVERSATIONS</span><h3>Learning history</h3></div><button className="icon-btn" onClick={() => setShowHistory(false)} aria-label="Hide history"><ChevronLeft size={17} /></button></div><Button onClick={() => void newConversation()} className="new-chat-button"><Plus size={15} /> New conversation</Button><div className="history-search"><Search size={14} /><span>Search your conversations</span></div><div className="conversation-list">{conversations.map((conversation) => <button key={conversation.id} className={`conversation-entry ${conversation.id === conversationId ? 'conversation-selected' : ''}`} onClick={() => void openConversation(conversation.id)}><MessageCircle size={15} /><span><strong>{conversation.title}</strong><small>{conversation.subject_name || formattedDate(conversation.updated_at)}</small></span><MoreHorizontal size={15} /></button>)}</div><div className="history-footer"><ShieldCheck size={14} /> Your conversations are private</div></aside>
+    <section className="chat-section"><div className="chat-header">{!showHistory && <button className="icon-btn" onClick={() => setShowHistory(true)} aria-label="Show history"><ArrowRight size={16} /></button>}<span className="chat-tutor-avatar"><GraduationCap size={19} /></span><div><strong>{user.tutorName || 'Alex'}</strong><span><i className="online-dot" /> Your personal tutor</span></div><div className="chat-header-tools"><label className="subject-chat-select"><BookOpen size={14} /><select value={subjectId} onChange={(event) => setSubjectId(event.target.value)}><option value="">All subjects</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select><ChevronDown size={13} /></label><button className={`voice-toggle ${voiceMode ? 'voice-toggle-on' : ''}`} onClick={() => { setVoiceMode((value) => !value); if (voiceMode) { window.speechSynthesis?.cancel(); setSpeaking(false) } }}><Headphones size={15} /> Voice mode {voiceMode && <span className="voice-live-dot" />}</button></div></div>
+      <div className="chat-messages">
+        {!messages.length ? <div className="chat-welcome"><div className="chat-welcome-orb"><GraduationCap size={26} /></div><span className="eyebrow">A SPACE TO THINK OUT LOUD</span><h2>Hello{user.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}.<br />I’m {user.tutorName || 'Alex'}.</h2><p>I’m your personal tutor. Call me {user.tutorName || 'Alex'} — what shall we learn together today?</p><div className="prompt-suggestions"><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, could you explain one of the hardest concepts in my course, step by step?`)}><span className="suggestion-icon violet"><Brain size={15} /></span><span><strong>Untangle a tough idea</strong><small>We can work through it together</small></span><ArrowUpRight size={14} /></button><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, can you quiz me on a topic and help me learn from my answers?`)}><span className="suggestion-icon mint"><Target size={15} /></span><span><strong>Practice with a quick quiz</strong><small>One question at a time</small></span><ArrowUpRight size={14} /></button><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, help me plan a focused study session for today.`)}><span className="suggestion-icon amber"><CalendarDays size={15} /></span><span><strong>Plan a study session</strong><small>Make the most of your time</small></span><ArrowUpRight size={14} /></button></div><div className="chat-safety"><ShieldCheck size={13} /> Thoughtful explanations, grounded in your questions</div></div> :
+          <div className="message-list">{messages.map((message) => <div key={message.id} className={`message-row ${message.role === 'user' ? 'message-user' : ''}`}><span className={`message-avatar ${message.role === 'user' ? 'user-message-avatar' : ''}`}>{message.role === 'user' ? initials(user.displayName || user.email) : <GraduationCap size={15} />}</span>          <div className="message-main"><span className="message-author">{message.role === 'user' ? user.displayName || 'You' : user.tutorName || 'Your tutor'} <small>{message.role === 'assistant' ? '· YOUR TUTOR' : ''}</small></span><div className="message-bubble">{message.role === 'assistant' ? <TutorResponse content={message.content} /> : message.content}{message.imageUrl && <img className="message-attachment" src={message.imageUrl} alt="Image attached to the tutoring question" />}</div>{message.role === 'assistant' && <div className="message-actions"><button title="Read aloud" onClick={() => { if (!('speechSynthesis' in window)) { onError('Text-to-speech is not supported in this browser.'); return } window.speechSynthesis.cancel(); const speech = new SpeechSynthesisUtterance(message.content); speech.onstart = () => setSpeaking(true); speech.onend = () => setSpeaking(false); window.speechSynthesis.speak(speech) }}><Volume2 size={13} /> Read aloud</button><button title="Save response to your notes" onClick={async () => { try { const title = message.content.split(/\s+/).slice(0, 8).join(' ').slice(0, 60) || 'Tutor explanation'; await API('/notes', request('POST', { title, content: message.content, subjectId: subjectId || undefined })); onError('Tutor explanation saved to your notes.') } catch (error) { onError((error as Error).message) } }}><Bookmark size={13} /> Save for notes</button></div>}</div></div>)}{busy && <div className="message-row"><span className="message-avatar"><GraduationCap size={15} /></span><div className="message-main"><span className="message-author">{user.tutorName || 'Your tutor'} <small>· THINKING</small></span><div className="typing-bubble"><i /><i /><i /></div></div></div>}<div ref={messagesEnd} /></div>}
+      </div>
+      {voiceMode && <div className={`voice-strip ${listening ? 'voice-strip-listening' : speaking ? 'voice-strip-speaking' : ''}`}><span className="voice-wave"><i /><i /><i /><i /><i /><i /><i /></span><span>{listening ? 'Listening to you…' : speaking ? `${user.tutorName} is speaking…` : 'Voice mode is on · speak whenever you’re ready'}</span>{speaking && <button onClick={() => { window.speechSynthesis.cancel(); setSpeaking(false) }}>Interrupt</button>}<span className="voice-tip">{listening ? 'Tap microphone to stop' : 'Tap the mic below to speak'}</span></div>}
+      <form className="composer-wrap" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}><div className="composer">
+        {attachedImage && <div className="composer-attachment"><img src={attachedImage} alt="Selected image preview" /><span>Image ready to send</span><button type="button" onClick={() => setAttachedImage(null)} aria-label="Remove attached image"><X size={14} /></button></div>}
+        <textarea value={input} onChange={(event) => setInput(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter' && !event.shiftKey) { event.preventDefault(); void sendMessage() } }} placeholder={`Message ${user.tutorName || 'your tutor'}…`} rows={1} />
+        <div className="composer-tools"><div className="composer-left">
+          <div className="composer-attach-tools">
+            <input ref={imageUploadInput} type="file" accept="image/*" hidden onChange={(event) => void chooseTutorImage(event)} />
+            <input ref={cameraInput} type="file" accept="image/*" capture="environment" hidden onChange={(event) => void chooseTutorImage(event)} />
+            <button type="button" onClick={() => imageUploadInput.current?.click()} disabled={imageLoading || busy} title="Upload an image from this device"><ImagePlus size={15} /> Upload image</button>
+            <button type="button" onClick={() => cameraInput.current?.click()} disabled={imageLoading || busy} title="Take a photo with your camera"><Camera size={15} /> Take photo</button>
+          </div>
+          {imageLoading && <span className="composer-hint">Preparing image…</span>}
+          {voiceMode && <span className="voice-ready-label"><span /> Voice ready</span>}<span className="composer-hint">Shift + Enter for a new line</span>
+        </div><div className="composer-right"><button type="button" className={`mic-button ${listening ? 'mic-listening' : ''}`} onClick={toggleMic} title={listening ? 'Stop listening' : 'Use voice input'}><Mic size={17} /></button><button className="send-button" type="submit" disabled={(!input.trim() && !attachedImage) || busy || imageLoading} aria-label="Send message"><Send size={16} /></button></div></div></div><div className="composer-disclaimer"><span><ShieldCheck size={12} /> Your conversations are private</span><span>Images are sent securely to the configured AI provider for analysis.</span></div></form>
+      {speaking && <span className="sr-only">Text-to-speech is active.</span>}
+    </section>
+  </div>
+}
+
+function SubjectsPage({ subjects, onAdd, onDelete }: { subjects: Subject[]; onAdd: () => void; onDelete: (id: string) => Promise<void> }) {
+  return <><PageHeading eyebrow="YOUR ACADEMIC HOME" title="My subjects" description="Build a learning space that feels like yours. Add the courses you're focusing on right now." action={<Button onClick={onAdd}><Plus size={16} /> Add a subject</Button>} />{subjects.length ? <div className="course-grid">{subjects.map((subject, i) => <article className="course-card" key={subject.id}><div className="course-card-top"><span className="course-icon" style={{ '--subject-color': subject.color || subjectColors[i % subjectColors.length] } as React.CSSProperties}><BookOpen size={20} /></span><button className="icon-btn course-more" onClick={() => { if (window.confirm(`Remove ${subject.name} from your subjects?`)) void onDelete(subject.id) }} title="Remove subject"><Trash2 size={15} /></button></div><div className="course-code">{subject.code || 'YOUR COURSE'}</div><h3>{subject.name}</h3><p>Your personalized learning space for everything you want to understand.</p><div className="course-divider" /><div className="course-card-foot"><span><span className="course-status-dot" /> Active subject</span><ArrowUpRight size={16} /></div></article>)}</div> : <EmptyState icon={<BookOpen size={20} />} title="Your learning, organized your way" text="Add a subject to make room for lessons, notes, practice and meaningful progress." action={<Button onClick={onAdd}><Plus size={15} /> Add your first subject</Button>} />}</>
+}
+
+function ExamsPage({ subjects, assessments, onGenerate, onRefresh, onError }: { subjects: Subject[]; assessments: Assessment[]; onGenerate: () => void; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+  const [selected, setSelected] = useState<Assessment | null>(null)
+  const [questions, setQuestions] = useState<Array<{ prompt: string; options: string[] }>>([])
+  const [answers, setAnswers] = useState<Record<number, number>>({})
+  const [attemptId, setAttemptId] = useState('')
+  const [current, setCurrent] = useState(0)
+  const [seconds, setSeconds] = useState(0)
+  const [result, setResult] = useState<{ score: number; total: number; percent: number; review: Array<{ prompt: string; options: string[]; selected: number | null; answer: number; explanation: string; correct: boolean }> } | null>(null)
+  const [starting, setStarting] = useState(false)
+  const start = async (assessment: Assessment) => {
+    setStarting(true)
+    try {
+      const [assessmentData, attemptData] = await Promise.all([
+        API<{ assessment: { questions: Array<{ prompt: string; options: string[] }> } }>(`/assessments/${assessment.id}`),
+        API<{ attempt: { id: string } }>(`/assessments/${assessment.id}/attempts`, request('POST')),
+      ])
+      setSelected(assessment)
+      setQuestions(assessmentData.assessment.questions)
+      setAnswers({})
+      setAttemptId(attemptData.attempt.id)
+      setCurrent(0)
+      setResult(null)
+      setSeconds(assessment.duration_minutes * 60)
+    } catch (error) { onError((error as Error).message) } finally { setStarting(false) }
+  }
+  const submit = useCallback(async () => {
+    if (!attemptId || result) return
+    try {
+      await API(`/attempts/${attemptId}`, request('PATCH', { answers }))
+      const submitted = await API<{ score: number; total: number; percent: number; review: NonNullable<typeof result>['review'] }>(`/attempts/${attemptId}/submit`, request('POST'))
+      setResult(submitted)
+      await onRefresh()
+    } catch (error) { onError((error as Error).message) }
+  }, [attemptId, answers, result, onRefresh, onError])
+  useEffect(() => {
+    if (!selected || result) return
+    const timer = window.setInterval(() => setSeconds((value) => {
+      if (value <= 1) { window.clearInterval(timer); void submit(); return 0 }
+      return value - 1
+    }), 1000)
+    return () => window.clearInterval(timer)
+  }, [selected, result, submit])
+  if (selected) {
+    const question = questions[current]
+    return <><div className="quiz-top"><button className="back-link" onClick={() => { if (result || window.confirm('Leave this practice? Your current answers will be lost.')) setSelected(null) }}><ArrowLeft size={15} /> Exit practice</button><div><span className="quiz-topic">{selected.subject_name || 'PRACTICE'} <i>·</i> {selected.difficulty}</span><h2>{selected.title}</h2></div><div className={`quiz-timer ${seconds < 60 ? 'timer-low' : ''}`}><Clock3 size={16} />{String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}</div></div>
+      {result ? <section className="result-card"><div className={`result-ring ${result.percent >= 70 ? 'result-good' : 'result-revise'}`}><strong>{result.percent}%</strong><span>{result.score} of {result.total} correct</span></div><span className="eyebrow">{result.percent >= 70 ? 'A SOLID STEP FORWARD' : 'EVERY ANSWER IS A CLUE'}</span><h2>{result.percent >= 70 ? 'Look at you go.' : 'You’re learning as you go.'}</h2><p>{result.percent >= 70 ? 'You’re building a strong foundation. Keep that understanding growing.' : 'Take a moment with the concepts that felt tricky. Understanding grows with practice.'}</p><p className="grading-note"><ShieldCheck size={14} /> Automatically scored against the practice answer key.</p><div className="answer-review">{result.review.map((item, index) => <article className={`answer-review-item ${item.correct ? 'review-correct' : 'review-incorrect'}`} key={index}><strong>{index + 1}. {item.prompt}</strong><span>{item.correct ? 'Correct' : `Correct answer: ${item.options[item.answer]}`}</span><p>{item.explanation}</p></article>)}</div><div className="result-actions"><Button variant="secondary" onClick={() => setSelected(null)}>Back to assessments</Button><Button onClick={() => void start(selected)}>Try again <ArrowRight size={15} /></Button></div></section> :
+      <div className="quiz-layout"><div className="quiz-progress-wrap"><div className="quiz-progress-meta"><span>Question {current + 1} <i>of</i> {questions.length}</span><span>{Object.keys(answers).length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(current + 1) / questions.length * 100}%` }} /></div><div className="quiz-card"><div className="question-count">QUESTION {String(current + 1).padStart(2, '0')}</div><h3>{question?.prompt}</h3><div className="answer-list">{question?.options.map((option, index) => <button key={`${current}-${index}`} className={`answer-option ${answers[current] === index ? 'answer-selected' : ''}`} onClick={() => { const updated = { ...answers, [current]: index }; setAnswers(updated); void API(`/attempts/${attemptId}`, request('PATCH', { answers: updated })).catch((error) => onError((error as Error).message)) }}><span className="answer-letter">{String.fromCharCode(65 + index)}</span>{option}{answers[current] === index && <Check size={16} />}</button>)}</div></div><div className="quiz-navigation"><button className="button-secondary" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)}><ChevronLeft size={15} /> Previous</button>{current < questions.length - 1 ? <Button onClick={() => setCurrent((value) => value + 1)}>Next question <ChevronRight size={15} /></Button> : <Button onClick={() => void submit()}>Finish practice <Check size={15} /></Button>}</div></div><aside className="quiz-side"><span className="eyebrow">YOUR QUESTIONS</span><div className="question-map">{questions.map((_, index) => <button key={index} className={`${index === current ? 'question-current' : ''} ${answers[index] !== undefined ? 'question-answered' : ''}`} onClick={() => setCurrent(index)}>{index + 1}</button>)}</div><p>Take your time. You can move between questions before you finish.</p><div className="practice-privacy"><ShieldCheck size={15} /><span>Your answers save as you go. Answers stay hidden until you finish.</span></div><Button variant="secondary" className="submit-practice" onClick={() => void submit()}>Submit assessment <ArrowRight size={15} /></Button></aside></div>}
+    </>
+  }
+  return <><PageHeading eyebrow="PRACTICE THAT MAKES PROGRESS" title="Exams & CATs" description="Try a practice assessment, get a clear result, and turn the hard bits into your next breakthrough." action={<Button onClick={onGenerate} disabled={!subjects.length}><ClipboardCheck size={15} /> Create a practice assessment</Button>} />{!subjects.length && <div className="inline-notice"><BookOpen size={17} /><span>Add a subject before you create an assessment.</span></div>}{assessments.length ? <div className="assessment-grid">{assessments.map((assessment) => <article className="assessment-card" key={assessment.id}><div className="assessment-card-top"><span className="assessment-icon"><Target size={18} /></span><span className={`difficulty-chip ${assessment.difficulty.toLowerCase()}`}>{assessment.difficulty}</span></div><span className="assessment-course">{assessment.subject_name || 'PRACTICE'}</span><h3>{assessment.title}</h3><p>{assessment.topic}</p><div className="assessment-meta"><span><Clock3 size={14} /> {assessment.duration_minutes} min</span><span><Brain size={14} /> AI-generated</span></div><Button variant="secondary" className="take-practice" onClick={() => void start(assessment)} disabled={starting}>Start practice <ArrowRight size={15} /></Button></article>)}</div> : <EmptyState icon={<Target size={20} />} title="Practice is where confidence grows" text="Build a fresh, AI-generated practice set based on one of your subjects and a topic you want to explore." action={subjects.length ? <Button onClick={onGenerate}><ClipboardCheck size={15} /> Create an assessment</Button> : <span>Add a subject to get started.</span>} />}</>
+}
+
+function AcademicRewardsStudent() {
+  const [data, setData] = useState<{
+    periods: Array<{ id: string; class_id: string; class_name: string; institution_name: string; period_start: string; period_end: string; status: string; targets_met?: number; report_json: string; total_score?: number; indicators_json?: string; previous_score?: number; improvement_score?: number; excellence_score?: number }>
+    allocations: Array<{ id: string; class_id: string; class_name: string; institution_id: string; institution_name: string; ksh_per_coin_minor?: number; award_type: string; coin_units: number; status: string; period_status: string; period_start: string; period_end: string }>
+    payouts: Array<{ id: string; class_id: string; amount_minor: number; coin_units: number; phone_number: string; status: string; payment_reference: string; created_at: string; review_reason?: string }>
+    contributions: Array<{ id: string; class_name: string; amount_minor: number; coin_units: number; status: string; payment_reference: string; created_at: string }>
+  } | null>(null)
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const [appealPeriod, setAppealPeriod] = useState('')
+  const [appealType, setAppealType] = useState('attendance')
+  const [appealReason, setAppealReason] = useState('')
+  const [phone, setPhone] = useState('')
+  const [contributionAmount, setContributionAmount] = useState('')
+  const [submitting, setSubmitting] = useState(false)
+  const load = async () => {
+    try { setData(await API<typeof data>('/rewards/student')); setError('') } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load rewards.') }
+  }
+  useEffect(() => { void load() }, [])
+  const openAppeal = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!appealPeriod || !appealReason.trim()) return
+    try {
+      await API(`/rewards/periods/${appealPeriod}/appeal`, request('POST', { appealType, reason: appealReason }))
+      setAppealPeriod(''); setAppealReason(''); setError('Appeal submitted for teacher review.')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit appeal.') }
+  }
+  const contribute = async (event: FormEvent, classId: string) => {
+    event.preventDefault()
+    setSubmitting(true)
+    try {
+      await API(`/rewards/classes/${classId}/contributions`, request('POST', { amountKsh: Number(contributionAmount), phoneNumber: phone, idempotencyKey: crypto.randomUUID() }))
+      setSuccess('M-PESA payment request sent. Your class account is credited after Safaricom confirms payment.')
+      setError('')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start the contribution.'); setSuccess('') }
+    finally { setSubmitting(false) }
+  }
+  const withdrawableByClass = (data?.allocations || []).filter((item) => item.status === 'payable').reduce<Record<string, { classId: string; className: string; institutionName: string; rate: number; coins: number }>>((groups, allocation) => {
+    const group = groups[allocation.class_id] || {
+      classId: allocation.class_id,
+      className: allocation.class_name,
+      institutionName: allocation.institution_name,
+      rate: allocation.ksh_per_coin_minor || 0,
+      coins: 0,
+    }
+    group.coins += allocation.coin_units
+    groups[allocation.class_id] = group
+    return groups
+  }, {})
+  const requestWithdrawal = async (classId: string) => {
+    setSubmitting(true)
+    try {
+      await API(`/rewards/classes/${classId}/withdrawals`, request('POST', { phoneNumber: phone, idempotencyKey: crypto.randomUUID() }))
+      setSuccess('Withdrawal request sent to your institution finance office for review.')
+      setError('')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not request the withdrawal.'); setSuccess('') }
+    finally { setSubmitting(false) }
+  }
+  return <><PageHeading eyebrow="MY ACADEMIC RECOGNITION" title="My Academic Rewards" description="See your evidence, academic improvement, contribution status, class targets and reward history." />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {success && <div className="form-alert auth-success" role="status">{success}</div>}
+    <div className="reward-metrics"><MetricCard icon={<Target size={17} />} label="Recent academic score" value={data?.periods.find((period) => period.total_score !== null)?.total_score !== undefined ? `${data.periods.find((period) => period.total_score !== null)?.total_score}%` : 'Pending'} note="Based on verified evidence" tint="violet" /><MetricCard icon={<TrendingUp size={17} />} label="Measured improvement" value={data?.periods.find((period) => period.improvement_score !== null)?.improvement_score !== undefined ? `${data.periods.find((period) => period.improvement_score !== null)?.improvement_score}%` : 'Pending'} note="Compared with previous period" tint="mint" /><MetricCard icon={<CreditCard size={17} />} label="Reward allocations" value={`${data?.allocations.reduce((sum, item) => sum + item.coin_units, 0) || 0} coins`} note="Recorded for this account" tint="amber" /></div>
+    {data?.periods.length ? <section className="panel reward-panel"><div className="panel-heading"><div><span className="eyebrow">WEEKLY REPORTS</span><h3>Your class periods</h3></div><CalendarDays size={18} /></div><div className="reward-period-list">{data.periods.map((period) => <article className="reward-period-row" key={period.id}><div><strong>{period.class_name} · {period.institution_name}</strong><small>{formattedDate(period.period_start)} – {formattedDate(period.period_end)} · {period.status}</small></div><div><span className="reward-status">{period.targets_met === 1 ? 'Class targets achieved' : period.targets_met === 0 ? 'Class targets not achieved' : 'Targets awaiting analysis'}</span><strong>{period.total_score === null || period.total_score === undefined ? 'Score pending' : `${period.total_score}/100`}</strong></div><Button variant="secondary" onClick={() => setAppealPeriod(period.id)}>Appeal record <ShieldAlert size={14} /></Button></article>)}</div></section> : <div className="empty-state">No reward periods are available for your enrolled classes yet.</div>}
+    {appealPeriod && <form className="panel reward-appeal-form" onSubmit={openAppeal}><div className="panel-heading"><div><span className="eyebrow">TRANSPARENT APPEAL</span><h3>Report an incorrect record</h3></div><ShieldCheck size={18} /></div><label>Record type<select value={appealType} onChange={(event) => setAppealType(event.target.value)}><option value="attendance">Attendance</option><option value="reading">Reading activity</option><option value="assessment">Assessment</option><option value="participation">Participation</option><option value="other">Other</option></select></label><label>Reason<textarea required maxLength={1000} value={appealReason} onChange={(event) => setAppealReason(event.target.value)} placeholder="Explain what appears inaccurate and provide source details." /></label><div className="reward-actions"><Button variant="secondary" type="button" onClick={() => setAppealPeriod('')}>Cancel</Button><Button type="submit">Submit appeal <Send size={14} /></Button></div></form>}
+    {data?.periods.some((period) => period.status === 'collecting') && <section className="panel reward-panel"><div className="panel-heading"><div><span className="eyebrow">VOLUNTARY CLASS SUPPORT</span><h3>Contribute to your class reward fund</h3><p>Contributions are voluntary and are credited only after Safaricom confirms the M-PESA payment.</p></div><CreditCard size={18} /></div><div className="reward-allocation-list">{[...new Map(data.periods.filter((period) => period.status === 'collecting').map((period) => [period.class_id, period])).values()].map((period) => <form key={period.class_id} className="reward-period-row" onSubmit={(event) => void contribute(event, period.class_id)}><div><strong>{period.class_name} · {period.institution_name}</strong><small>Open reward period · KES via M-PESA STK</small></div><label>Amount (KSh)<input type="number" min="1" max="150000" step="1" required value={contributionAmount} onChange={(event) => setContributionAmount(event.target.value)} /></label><label>M-PESA number<input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678" /></label><Button type="submit" disabled={submitting || !contributionAmount || !phone}>Contribute <ArrowRight size={14} /></Button></form>)}</div></section>}
+    {data?.contributions.length ? <section className="panel reward-panel"><div className="panel-heading"><div><span className="eyebrow">CLASS DEPOSIT ACTIVITY</span><h3>Your contributions</h3></div><CreditCard size={18} /></div><div className="reward-allocation-list">{data.contributions.map((contribution) => <article key={contribution.id}><div><strong>{contribution.class_name}</strong><small>{contribution.payment_reference} · {formattedDate(contribution.created_at)}</small></div><b>{money(contribution.amount_minor)} · {contribution.coin_units} coins</b><span className={`reward-status reward-status-${contribution.status}`}>{contribution.status}</span></article>)}</div></section> : null}
+    <section className="panel reward-panel"><div className="panel-heading"><div><span className="eyebrow">COINS & AWARDS</span><h3>Reward history</h3></div><CreditCard size={18} /></div>{data?.allocations.length ? <div className="reward-allocation-list">{data.allocations.map((allocation) => <article key={allocation.id}><div><strong>{allocation.award_type.replaceAll('_', ' ')}</strong><small>{allocation.class_name} · {formattedDate(allocation.period_start)} – {formattedDate(allocation.period_end)}</small></div><b>{allocation.coin_units} coins</b><span className={`reward-status reward-status-${allocation.status}`}>{allocation.status}</span></article>)}</div> : <div className="empty-state">No coin allocations have been approved yet.</div>}
+      {Object.values(withdrawableByClass).length > 0 && <div className="reward-payout-request"><h4>Withdraw approved awards</h4><p>VesterAI analysis is reviewed by your teacher first. Enter a valid M-PESA number; finance must review each request before it is sent.</p><label>M-PESA number<input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678" /></label>{Object.values(withdrawableByClass).map((group) => <div className="reward-period-row" key={group.classId}><div><strong>{group.className} · {group.institutionName}</strong><small>{group.coins} payable coins</small></div><b>{group.rate ? money(group.coins * group.rate) : 'Rate unavailable'}</b><Button onClick={() => void requestWithdrawal(group.classId)} disabled={submitting || !phone || !group.rate}>Request withdrawal <ArrowRight size={14} /></Button></div>)}</div>}
+      {data?.payouts.length ? <div className="reward-payout-history"><h4>Withdrawal requests</h4>{data.payouts.map((payout) => <article key={payout.id}><span>{payout.payment_reference}</span><b>{money(payout.amount_minor)}</b><span className={`reward-status reward-status-${payout.status}`}>{payout.status.replaceAll('_', ' ')}</span><small>{payout.review_reason || payout.phone_number}</small></article>)}</div> : null}
+    </section>
+  </>
+}
+
+function AcademicRewardsTeacher() {
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [periods, setPeriods] = useState<Array<any>>([])
+  const [appeals, setAppeals] = useState<Array<any>>([])
+  const [selectedPeriod, setSelectedPeriod] = useState('')
+  const [targets, setTargets] = useState({ attendancePct: 85, lessonCompletionPct: 80, revisionCompletionPct: 75, assessmentParticipationPct: 90, classImprovementPct: 5 })
+  const [excellenceWinnerCount, setExcellenceWinnerCount] = useState(1)
+  const [progressWinnerCount, setProgressWinnerCount] = useState(1)
+  const [weekStartDay, setWeekStartDay] = useState(1)
+  const [evidenceStudent, setEvidenceStudent] = useState('')
+  const [evidenceType, setEvidenceType] = useState('attendance_present')
+  const [evidenceValue, setEvidenceValue] = useState('1')
+  const [evidenceSource, setEvidenceSource] = useState('')
+  const [error, setError] = useState('')
+  const [success, setSuccess] = useState('')
+  const load = async () => {
+    try {
+      const result = await API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      setClasses(result.classes)
+      if (!classId && result.classes[0]) setClassId(result.classes[0].id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load classes.') }
+  }
+  useEffect(() => { void load() }, [])
+  useEffect(() => {
+    if (!classId) return
+    setSelectedPeriod('')
+    setEvidenceStudent('')
+    setEvidenceSource('')
+    void Promise.all([
+      API<{ program: any }>('/rewards/classes/' + classId + '/program'),
+      API<{ periods: Array<any> }>('/rewards/teacher/periods'),
+      API<{ appeals: Array<any> }>('/rewards/teacher/appeals'),
+    ]).then(([programResult, periodResult, appealsResult]) => {
+      void programResult.program
+      setPeriods(periodResult.periods.filter((period) => period.class_id === classId))
+      setAppeals(appealsResult.appeals)
+      if (programResult.program) {
+        const saved = JSON.parse(programResult.program.targets_json || '{}')
+        setTargets({
+          attendancePct: Number(saved.attendancePct ?? 85), lessonCompletionPct: Number(saved.lessonCompletionPct ?? 80), revisionCompletionPct: Number(saved.revisionCompletionPct ?? 75), assessmentParticipationPct: Number(saved.assessmentParticipationPct ?? 90), classImprovementPct: Number(saved.classImprovementPct ?? 5),
+        })
+        setWeekStartDay(programResult.program.week_start_day)
+        setExcellenceWinnerCount(programResult.program.excellence_winner_count)
+        setProgressWinnerCount(programResult.program.progress_winner_count)
+      }
+    }).catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load reward settings.'))
+  }, [classId])
+  const selectedClass = classes.find((item) => item.id === classId)
+  const saveProgram = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/rewards/classes/${classId}/program`, request('PUT', { targets, weekStartDay, excellenceWinnerCount, progressWinnerCount }))
+      setSuccess('Weekly reward targets saved.')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save targets.') }
+  }
+  const openPeriod = async () => {
+    try {
+      const result = await API<{ period: any }>(`/rewards/classes/${classId}/periods`, request('POST'))
+      setSuccess('Current weekly reward period is ready.')
+      setError('')
+      const periodResult = await API<{ periods: Array<any> }>('/rewards/teacher/periods')
+      setPeriods(periodResult.periods.filter((period) => period.class_id === classId))
+      setSelectedPeriod(result.period.id)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not open reward period.') }
+  }
+  const calculatePeriod = async (periodId: string) => {
+    try {
+      const result = await API<any>(`/rewards/periods/${periodId}/calculate`, request('POST'))
+      setSuccess(`Proposal calculated: ${result.targetChecks?.filter((check: any) => check.met).length || 0} targets met; ${result.distribution?.allocatedCoins || 0} coins proposed, ${result.distribution?.retainedCoins || 0} retained.`)
+      setError('')
+      const periodResult = await API<{ periods: Array<any> }>('/rewards/teacher/periods')
+      setPeriods(periodResult.periods.filter((period) => period.class_id === classId))
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not calculate reward proposal.') }
+  }
+  const reviewPeriod = async (periodId: string, action: 'approve' | 'reject') => {
+    if (action === 'reject') {
+      const reason = window.prompt('Rejection reason')
+      if (!reason?.trim()) return
+      try { await API(`/rewards/periods/${periodId}/${action}`, request('POST', { reason })); setSuccess('Distribution rejected. Funds remain in the class account.'); setError(''); const periodResult = await API<{ periods: Array<any> }>('/rewards/teacher/periods'); setPeriods(periodResult.periods.filter((period) => period.class_id === classId)) }
+      catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : 'Could not reject distribution.') }
+    } else {
+      if (!window.confirm('Approve this proposed distribution? Approved awards become payable to students, and any withdrawal request still requires finance review before M-PESA payout.')) return
+      try { await API(`/rewards/periods/${periodId}/approve`, request('POST')); setSuccess('Distribution approved. Awards are now payable; students may request withdrawals for finance review.'); setError(''); const periodResult = await API<{ periods: Array<any> }>('/rewards/teacher/periods'); setPeriods(periodResult.periods.filter((period) => period.class_id === classId)) }
+      catch (reasonError) { setError(reasonError instanceof Error ? reasonError.message : 'Could not approve distribution.') }
+    }
+  }
+  const reviewAppeal = async (appealId: string, status: 'under_review' | 'resolved' | 'declined') => {
+    const resolution = status === 'under_review' ? '' : window.prompt(status === 'resolved' ? 'Resolution summary' : 'Reason for declining')?.trim()
+    if (status !== 'under_review' && !resolution) return
+    try {
+      await API(`/rewards/appeals/${appealId}`, request('POST', { status, resolution }))
+      setSuccess(status === 'under_review' ? 'Appeal marked as under review.' : `Appeal ${status}.`)
+      setError('')
+      const result = await API<{ appeals: Array<any> }>('/rewards/teacher/appeals')
+      setAppeals(result.appeals)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update appeal.') }
+  }
+  const addEvidence = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedPeriod || !evidenceStudent || !evidenceSource.trim()) return
+    try {
+      await API(`/rewards/periods/${selectedPeriod}/evidence`, request('POST', { studentUserId: evidenceStudent, evidenceType, value: Number(evidenceValue), sourceRef: evidenceSource }))
+      setSuccess('Verified evidence recorded against the source reference.')
+      setEvidenceSource('')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not record evidence.') }
+  }
+  const students = selectedClass?.students || []
+  const classAppeals = appeals.filter((appeal) => appeal.class_id === classId)
+  const awaitingApprovalCount = periods.filter((period) => period.status === 'awaiting_approval').length
+  const openAppealCount = classAppeals.filter((appeal) => ['open', 'under_review'].includes(appeal.status)).length
+  const accountPeriod = periods[0]
+  const trendData = periods.slice(0, 8).reverse().map((period) => {
+    const report = period.report_json ? JSON.parse(period.report_json) : null
+    const scores = Array.isArray(report?.indicators) ? report.indicators.map((item: any) => item.score).filter(Number.isFinite) : []
+    return {
+      week: new Date(period.period_start).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }),
+      score: scores.length ? Math.round(scores.reduce((sum: number, score: number) => sum + score, 0) / scores.length) : null,
+    }
+  })
+  const latestReportPeriod = periods.find((period) => period.report_json)
+  const latestReport = latestReportPeriod ? JSON.parse(latestReportPeriod.report_json) : null
+  const targetLabels: Record<string, string> = {
+    attendancePct: 'Attendance',
+    lessonCompletionPct: 'Lessons',
+    revisionCompletionPct: 'Revision',
+    assessmentParticipationPct: 'Assessments',
+  }
+  const targetChartData = (latestReport?.targetChecks || [])
+    .filter((check: any) => targetLabels[check.key] && Number.isFinite(check.actual))
+    .map((check: any) => ({ name: targetLabels[check.key], target: check.target, actual: Math.round(check.actual) }))
+  const reviewCount = periods.filter((period) => ['awaiting_approval', 'approved'].includes(period.status)).length
+  return <div className="teacher-rewards-dashboard">
+    <PageHeading eyebrow="CLASS REWARD MANAGEMENT" title="Academic rewards" description="Set clear goals, recognize academic growth and keep every award transparent." />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {success && <div className="form-alert auth-success" role="status">{success}</div>}
+
+    <section className="reward-welcome">
+      <div className="reward-welcome-copy">
+        <span className="reward-welcome-kicker"><Award size={14} /> CLASSROOM RECOGNITION</span>
+        <h2>Celebrate progress, every week.</h2>
+        <p>Track learning goals, review award proposals and make student achievements visible.</p>
+      </div>
+      <div className="reward-welcome-art" aria-hidden="true"><span /><span /><span /></div>
+      <div className="reward-welcome-count"><strong>{selectedClass?.student_count || students.length}</strong><span>students in {selectedClass?.name || 'your class'}</span></div>
+    </section>
+
+    <section className="reward-summary-grid" aria-label="Class reward summary">
+      <article className="reward-summary-card reward-summary-violet">
+        <span className="reward-summary-icon"><CalendarDays size={18} /></span>
+        <div><small>Reward periods</small><strong>{periods.length}</strong><span>{periods.filter((period) => period.status === 'collecting').length} collecting now</span></div>
+      </article>
+      <article className="reward-summary-card reward-summary-amber">
+        <span className="reward-summary-icon"><ShieldCheck size={18} /></span>
+        <div><small>Awaiting approval</small><strong>{awaitingApprovalCount}</strong><span>{reviewCount} proposals reviewed or ready</span></div>
+      </article>
+      <article className="reward-summary-card reward-summary-rose">
+        <span className="reward-summary-icon"><ShieldAlert size={18} /></span>
+        <div><small>Student appeals</small><strong>{openAppealCount}</strong><span>Need teacher attention</span></div>
+      </article>
+      <article className="reward-summary-card reward-summary-mint">
+        <span className="reward-summary-icon"><CreditCard size={18} /></span>
+        <div><small>Available class coins</small><strong>{Number(accountPeriod?.available_coins || 0).toLocaleString()}</strong><span>{Number(accountPeriod?.reserved_coins || 0).toLocaleString()} reserved</span></div>
+      </article>
+    </section>
+
+    <div className="reward-chart-grid">
+      <section className="panel reward-panel reward-chart-panel">
+        <div className="panel-heading"><div><span className="eyebrow">ACADEMIC MOMENTUM</span><h3>Class score trend</h3></div><span className="reward-heading-icon reward-heading-violet"><TrendingUp size={17} /></span></div>
+        {trendData.some((item) => item.score !== null) ? <div className="reward-chart"><ResponsiveContainer width="100%" height={230}><AreaChart data={trendData} margin={{ top: 14, right: 12, left: -18, bottom: 0 }}>
+          <defs><linearGradient id="teacherRewardScore" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#7768ef" stopOpacity={0.28} /><stop offset="95%" stopColor="#7768ef" stopOpacity={0.02} /></linearGradient></defs>
+          <CartesianGrid strokeDasharray="3 5" vertical={false} stroke="var(--line)" />
+          <XAxis dataKey="week" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} dy={8} />
+          <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} tickFormatter={(value: number) => `${value}%`} />
+          <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, color: 'var(--text)', boxShadow: 'var(--shadow)' }} formatter={(value) => [`${value}%`, 'Average score']} />
+          <Area type="monotone" dataKey="score" stroke="#7768ef" strokeWidth={3} fill="url(#teacherRewardScore)" connectNulls activeDot={{ r: 5, fill: '#7768ef', stroke: 'var(--surface)', strokeWidth: 3 }} />
+        </AreaChart></ResponsiveContainer></div> : <div className="reward-chart-empty"><TrendingUp size={22} /><strong>Your class trend will appear here</strong><span>Complete a reward period to see verified scores.</span></div>}
+      </section>
+      <section className="panel reward-panel reward-chart-panel">
+        <div className="panel-heading"><div><span className="eyebrow">TARGET CHECK-IN</span><h3>Latest class targets</h3></div><span className="reward-heading-icon reward-heading-mint"><Target size={17} /></span></div>
+        {targetChartData.length ? <div className="reward-chart"><ResponsiveContainer width="100%" height={230}><BarChart data={targetChartData} margin={{ top: 12, right: 4, left: -20, bottom: 0 }}>
+          <CartesianGrid strokeDasharray="3 5" vertical={false} stroke="var(--line)" />
+          <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 10 }} dy={8} />
+          <YAxis domain={[0, 100]} axisLine={false} tickLine={false} tick={{ fill: 'var(--muted)', fontSize: 11 }} tickFormatter={(value: number) => `${value}%`} />
+          <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, color: 'var(--text)', boxShadow: 'var(--shadow)' }} formatter={(value) => [`${value}%`]} />
+          <Legend wrapperStyle={{ fontSize: 11, paddingTop: 10 }} />
+          <Bar dataKey="actual" name="Actual" fill="#30b995" radius={[5, 5, 0, 0]} maxBarSize={24} />
+          <Bar dataKey="target" name="Target" fill="#f3b84e" radius={[5, 5, 0, 0]} maxBarSize={24} />
+        </BarChart></ResponsiveContainer></div> : <div className="reward-chart-empty"><Target size={22} /><strong>No target results yet</strong><span>Results appear after the first period is calculated.</span></div>}
+      </section>
+    </div>
+
+    <section className="panel reward-panel reward-program-panel">
+      <div className="panel-heading"><div><span className="eyebrow">CLASS & TARGETS</span><h3>Weekly reward programme</h3><p>Choose your class, set measurable goals and decide how many learners can win each award.</p></div><span className="reward-heading-icon reward-heading-amber"><Target size={17} /></span></div>
+      {classes.length ? <>
+        <label className="reward-class-select">Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+        <form className="reward-target-form" onSubmit={saveProgram}>
+          <label>Attendance target (%)<input type="number" min="0" max="100" value={targets.attendancePct} onChange={(event) => setTargets({ ...targets, attendancePct: Number(event.target.value) })} /></label>
+          <label>Lesson completion (%)<input type="number" min="0" max="100" value={targets.lessonCompletionPct} onChange={(event) => setTargets({ ...targets, lessonCompletionPct: Number(event.target.value) })} /></label>
+          <label>Revision completion (%)<input type="number" min="0" max="100" value={targets.revisionCompletionPct} onChange={(event) => setTargets({ ...targets, revisionCompletionPct: Number(event.target.value) })} /></label>
+          <label>Assessment participation (%)<input type="number" min="0" max="100" value={targets.assessmentParticipationPct} onChange={(event) => setTargets({ ...targets, assessmentParticipationPct: Number(event.target.value) })} /></label>
+          <label>Class improvement (%)<input type="number" min="-100" max="100" value={targets.classImprovementPct} onChange={(event) => setTargets({ ...targets, classImprovementPct: Number(event.target.value) })} /></label>
+          <label>Week starts on<select value={weekStartDay} onChange={(event) => setWeekStartDay(Number(event.target.value))}>{[['1','Monday'],['2','Tuesday'],['3','Wednesday'],['4','Thursday'],['5','Friday'],['6','Saturday'],['7','Sunday']].map(([value,label]) => <option key={value} value={value}>{label}</option>)}</select></label>
+          <label>Excellence winners<input type="number" min="1" max="20" value={excellenceWinnerCount} onChange={(event) => setExcellenceWinnerCount(Number(event.target.value))} /></label>
+          <label>Progress winners<input type="number" min="1" max="20" value={progressWinnerCount} onChange={(event) => setProgressWinnerCount(Number(event.target.value))} /></label>
+          <div className="reward-program-actions"><Button type="submit">Save targets <Check size={14} /></Button><Button variant="secondary" type="button" onClick={openPeriod}>Open current weekly period <Plus size={14} /></Button></div>
+        </form>
+      </> : <div className="connection-hint">Assign this account to a class first.</div>}
+    </section>
+
+    <section className="panel reward-panel reward-list-panel">
+      <div className="panel-heading"><div><span className="eyebrow">PERIOD WORKSPACE</span><h3>Weekly proposals</h3><p>Calculate completed periods, then review the proposed coin distribution.</p></div><span className="reward-heading-icon reward-heading-violet"><Activity size={17} /></span></div>
+      {periods.length ? <div className="reward-period-list">{periods.map((period) => {
+        const calculationReady = period.status === 'collecting' && new Date(period.period_end).getTime() <= Date.now()
+        return <article className="reward-period-row" key={period.id}>
+          <div className="reward-period-copy"><strong>{period.class_name} · {formattedDate(period.period_start)} – {formattedDate(period.period_end)}</strong><small>{period.status} · {period.coin_total || 0} coins · Pools {period.equal_pool_coins || 0} / {period.excellence_pool_coins || 0} / {period.progress_pool_coins || 0}</small></div>
+          <span className={`reward-status reward-status-${period.status}`}>{period.status.replaceAll('_', ' ')}</span>
+          <div className="reward-actions">{period.status === 'collecting' && <Button variant="secondary" disabled={!calculationReady} onClick={() => void calculatePeriod(period.id)}>{calculationReady ? 'Calculate proposal' : 'Awaiting period end'} <Activity size={14} /></Button>}{period.status === 'awaiting_approval' && <><Button onClick={() => void reviewPeriod(period.id, 'approve')}>Approve <Check size={14} /></Button><Button variant="secondary" onClick={() => void reviewPeriod(period.id, 'reject')}>Reject <X size={14} /></Button></>}</div>
+        </article>
+      })}</div> : <div className="empty-state">No reward periods exist for this class yet. Open the current period to get started.</div>}
+    </section>
+
+    <div className="reward-workflow-grid">
+      <section className="panel reward-panel reward-appeals-panel">
+        <div className="panel-heading"><div><span className="eyebrow">STUDENT APPEALS</span><h3>Record reviews</h3><p>Keep student questions visible and close the loop with a clear decision.</p></div><span className="reward-heading-icon reward-heading-rose"><ShieldAlert size={17} /></span></div>
+        {classAppeals.length ? <div className="reward-period-list">{classAppeals.map((appeal) => <article className="reward-appeal-row" key={appeal.id}>
+          <div className="reward-appeal-content"><div className="reward-appeal-title"><strong>{appeal.student_name || appeal.student_email}</strong><span className={`reward-status reward-status-${appeal.status}`}>{appeal.status.replaceAll('_', ' ')}</span></div><small>{appeal.appeal_type} · {formattedDate(appeal.created_at)}</small><p>{appeal.reason}</p>{appeal.resolution && <small className="reward-resolution">Resolution: {appeal.resolution}</small>}</div>
+          <div className="reward-actions">{appeal.status === 'open' && <Button variant="secondary" onClick={() => void reviewAppeal(appeal.id, 'under_review')}>Review <ShieldCheck size={14} /></Button>}{['open', 'under_review'].includes(appeal.status) && <><Button onClick={() => void reviewAppeal(appeal.id, 'resolved')}>Resolve <Check size={14} /></Button><Button variant="secondary" onClick={() => void reviewAppeal(appeal.id, 'declined')}>Decline <X size={14} /></Button></>}</div>
+        </article>)}</div> : <div className="reward-chart-empty"><ShieldCheck size={22} /><strong>All caught up</strong><span>No student appeals for this class.</span></div>}
+      </section>
+
+      <form className="panel reward-evidence-form" onSubmit={addEvidence}>
+        <div className="panel-heading"><div><span className="eyebrow">VERIFIED EVIDENCE</span><h3>Add a source-backed record</h3><p>Every entry should point to a real attendance, lesson or assessment record.</p></div><span className="reward-heading-icon reward-heading-mint"><ClipboardCheck size={17} /></span></div>
+        <label>Period<select value={selectedPeriod} onChange={(event) => setSelectedPeriod(event.target.value)}><option value="">Select period</option>{periods.filter((period) => period.status === 'collecting').map((period) => <option key={period.id} value={period.id}>{formattedDate(period.period_start)} · collecting</option>)}</select></label>
+        <label>Student<select value={evidenceStudent} onChange={(event) => setEvidenceStudent(event.target.value)}><option value="">Select student</option>{students.map((student) => <option key={student.student_user_id} value={student.student_user_id}>{student.display_name || student.email}</option>)}</select></label>
+        <label>Evidence type<select value={evidenceType} onChange={(event) => setEvidenceType(event.target.value)}><option value="attendance_present">Attendance present</option><option value="attendance_absent">Attendance absent</option><option value="active_reading_seconds">Active reading seconds</option><option value="lesson_complete">Lesson complete</option><option value="revision_complete">Revision complete</option><option value="participation_review">Participation quality score</option></select></label>
+        <div className="reward-evidence-inline"><label>Value<input type="number" min="0" step="1" value={evidenceValue} onChange={(event) => setEvidenceValue(event.target.value)} /></label><label>Source reference<input required maxLength={200} value={evidenceSource} onChange={(event) => setEvidenceSource(event.target.value)} placeholder="Assessment ID, attendance ID, lesson ID..." /></label></div>
+        <Button type="submit" disabled={!selectedPeriod || !evidenceStudent}>Record verified evidence <Check size={14} /></Button>
+      </form>
+    </div>
+  </div>
+}
+
+function NotesPage({ notes, documents, search, onCreate, onRefresh, onError }: { notes: Note[]; documents: AcademicDocument[]; search: string; onCreate: () => void; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+  const [active, setActive] = useState<Note | null>(null)
+  const filtered = notes.filter((note) => `${note.title} ${note.content} ${note.subject_name || ''}`.toLowerCase().includes(search.toLowerCase()))
+  const save = async () => {
+    if (!active) return
+    try { await API(`/notes/${active.id}`, request('PATCH', { title: active.title, content: active.content })); await onRefresh(); onError('Note saved.') }
+    catch (error) { onError((error as Error).message) }
+  }
+  return <><PageHeading eyebrow="YOUR IDEAS, KEPT CLOSE" title="My notes" description="Collect what clicks, keep track of the little insights, and give your future self a head start." action={<Button onClick={() => { setActive(null); onCreate() }}><Plus size={15} /> New note</Button>} /><DocumentLibrary documents={documents} onRefresh={onRefresh} onError={onError} /><div className="notes-layout"><div className="notes-list"><div className="notes-list-heading"><span>ALL NOTES <i>{filtered.length}</i></span><Search size={15} /></div>{filtered.length ? filtered.map((note) => <button key={note.id} className={`note-list-item ${active?.id === note.id ? 'note-item-active' : ''}`} onClick={() => setActive(note)}><span className="note-list-icon"><FileText size={16} /></span><span><strong>{note.title}</strong><small>{note.subject_name || 'Personal note'} · {formattedDate(note.updated_at)}</small><p>{note.content || 'An empty page, ready for your ideas.'}</p></span></button>) : <div className="notes-empty-small">{search ? 'Nothing matches that search.' : 'Your notes will find a home here.'}</div>}</div><div className="note-editor">{active ? <><div className="note-editor-head"><div><span className="eyebrow">{active.subject_name || 'PERSONAL NOTE'}</span><input aria-label="Note title" value={active.title} onChange={(event) => setActive({ ...active, title: event.target.value })} /></div><button className="icon-btn" title="Delete note" onClick={async () => { if (window.confirm('Delete this note permanently?')) { try { await API(`/notes/${active.id}`, request('DELETE')); setActive(null); await onRefresh() } catch (error) { onError((error as Error).message) } } }}><Trash2 size={15} /></button></div><textarea className="note-content-editor" value={active.content} onChange={(event) => setActive({ ...active, content: event.target.value })} placeholder="Start collecting your thoughts…" /><div className="note-editor-footer"><span>Saved notes stay private in your workspace.</span><Button variant="secondary" onClick={() => void save()}>Save changes <Check size={14} /></Button></div></> : <EmptyState icon={<FileText size={20} />} title="A good place for a fresh thought" text="Choose a note from the list, or start a new one and keep your learning close." action={<Button variant="secondary" onClick={onCreate}><Plus size={14} /> Start a note</Button>} />}</div></div></>
+}
+
+function PlannerPage({ tasks, subjects, onCreate, onRefresh, onError }: { tasks: Task[]; subjects: Subject[]; onCreate: () => void; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+  const completed = tasks.filter((task) => task.completed).length
+  const pending = tasks.filter((task) => !task.completed)
+  const mark = async (task: Task) => {
+    try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await onRefresh() }
+    catch (error) { onError((error as Error).message) }
+  }
+  return <>  <PageHeading eyebrow="MAKE TIME FOR WHAT MATTERS" title="Study planner" description="A few thoughtful study blocks can go a long way. Plan something achievable, then make it yours." action={<Button onClick={onCreate}><Plus size={15} /> Add to my plan</Button>} /><div className="planner-summary"><div className="planner-summary-icon"><CalendarDays size={20} /></div><div><strong>{pending.length ? `${pending.length} little ${pending.length === 1 ? 'step' : 'steps'} ahead` : 'A fresh page, full of possibility'}</strong><span>{pending.length ? `${completed} completed so far · one thing at a time` : 'Add a study session, assignment or a reminder.'}</span></div><div className="planner-summary-progress"><div className="mini-progress"><span style={{ width: `${tasks.length ? completed / tasks.length * 100 : 0}%` }} /></div><small>{completed} of {tasks.length} done</small></div></div><div className="planner-columns"><section className="panel planner-day-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT'S ON YOUR MIND</span><h3>Your plan</h3></div><span className="today-pill">{formatEastAfricaDate(new Date(), { weekday: 'long', month: 'short', day: 'numeric' })} · EAT</span></div>{tasks.length ? <><div className="planner-task-list">{tasks.map((task) => <div className={`planner-task ${task.completed ? 'task-completed' : ''}`} key={task.id}><button className={`task-check ${task.completed ? 'task-check-done' : ''}`} onClick={() => void mark(task)} aria-label={task.completed ? 'Mark incomplete' : 'Mark completed'}>{task.completed && <Check size={13} />}</button><div className="task-main"><strong>{task.title}</strong><span>{task.subject_name || task.task_type}</span></div><span className="task-kind">{task.task_type}</span>{task.due_date && <time>{friendlyDate(task.due_date)}</time>}<button className="icon-btn delete-task" aria-label="Remove task" onClick={async () => { try { await API(`/tasks/${task.id}`, request('DELETE')); await onRefresh() } catch (error) { onError((error as Error).message) } }}><X size={14} /></button></div>)}</div><button className="add-task-inline" onClick={onCreate}><Plus size={15} /> Add another step</button></> : <EmptyState icon={<CalendarDays size={20} />} title="Let's make a plan that fits you" text="Add a study session, jot down a deadline, or make space for the subject on your mind." action={<Button variant="secondary" onClick={onCreate}>Add to my plan <Plus size={14} /></Button>} />}</section><aside className="planner-side"><section className="panel planner-tip-card"><span className="tip-icon"><CalendarDays size={17} /></span><span className="eyebrow">A GENTLE REMINDER</span><h3>Small plans are still plans.</h3><p>A focused 25-minute session is a lovely place to begin. You can always build from there.</p><button className="subtle-link" onClick={onCreate}>Add a study block <ArrowRight size={14} /></button></section><section className="panel planner-subject-card"><span className="eyebrow">YOUR SUBJECTS</span><h3>Keep your courses close.</h3>{subjects.slice(0, 4).map((subject, index) => <div className="planner-subject" key={subject.id}><span style={{ background: subject.color || subjectColors[index % subjectColors.length] }} /><span>{subject.name}</span><ChevronRight size={13} /></div>)}{!subjects.length && <p className="planner-empty-text">Add a subject to bring your learning into focus.</p>}</section></aside></div></>
+}
+
+function TimetablePage({ entries, remindersEnabled, onRemindersChange, onAdd, onDelete }: { entries: TimetableEntry[]; remindersEnabled: boolean; onRemindersChange: () => Promise<void>; onAdd: () => void; onDelete: (id: string) => Promise<void> }) {
+  const nextEntry = entries.map((entry) => {
+    const now = eastAfricaClock()
+    const daysUntil = (entry.weekday - now.getUTCDay() + 7) % 7
+    const [hour, minute] = entry.start_time.split(':').map(Number)
+    const date = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysUntil, hour, minute))
+    if (date <= now) date.setUTCDate(date.getUTCDate() + 7)
+    return { entry, date: new Date(date.getTime() - EAST_AFRICA_OFFSET_MS) }
+  }).sort((a, b) => a.date.getTime() - b.date.getTime())[0]
+  return <>
+    <PageHeading eyebrow="YOUR WEEK, AT A GLANCE" title="My timetable" description="Keep your classes and rest time together. Your weekly schedule is saved to your account." action={<Button onClick={onAdd}><Plus size={15} /> Add to timetable</Button>} />
+    <section className="timetable-controls panel">
+      <div className={`timetable-reminder-icon ${remindersEnabled ? 'reminders-active' : ''}`}><Bell size={19} /></div>
+      <div className="timetable-reminder-copy"><strong>{remindersEnabled ? 'Your reminders are on' : 'A gentle nudge, right on time'}</strong><span>Reminders work while this app is open. Browser notifications can be managed in your site settings.</span></div>
+      <Button variant={remindersEnabled ? 'secondary' : 'primary'} onClick={() => void onRemindersChange()}>{remindersEnabled ? 'Pause reminders' : 'Turn on reminders'}</Button>
+    </section>
+    {nextEntry && <section className="timetable-next panel"><span className="eyebrow">UP NEXT</span><div className={`timetable-entry-symbol ${nextEntry.entry.entry_type === 'rest' ? 'rest-symbol' : ''}`}>{nextEntry.entry.entry_type === 'rest' ? <Coffee size={18} /> : <GraduationCap size={18} />}</div><div className="timetable-next-copy"><strong>{nextEntry.entry.title}</strong><span>{nextEntry.entry.subject_name || (nextEntry.entry.entry_type === 'rest' ? 'Rest time' : 'Class')} · {formatEastAfricaDate(nextEntry.date, { weekday: 'long', month: 'short', day: 'numeric' })} at {nextEntry.entry.start_time} EAT</span></div><div className="timetable-next-time"><Clock3 size={15} /> {nextEntry.entry.end_time}</div></section>}
+    <section className="timetable-week">
+      {weekdays.map((day, weekday) => {
+        const dayEntries = entries.filter((entry) => entry.weekday === weekday)
+        const isToday = weekday === eastAfricaClock().getUTCDay()
+        return <article className={`timetable-day panel ${isToday ? 'timetable-today' : ''}`} key={day}>
+          <div className="timetable-day-heading"><span className="timetable-day-name">{shortWeekdays[weekday]}</span>{isToday && <span className="today-pill">Today</span>}<small>{dayEntries.length} {dayEntries.length === 1 ? 'event' : 'events'}</small></div>
+          {dayEntries.length ? <div className="timetable-day-list">{dayEntries.map((entry) => <div className={`timetable-entry ${entry.entry_type === 'rest' ? 'timetable-entry-rest' : ''}`} key={entry.id}><div className="timetable-entry-time">{entry.start_time}<span>{entry.end_time}</span></div><div className="timetable-entry-details"><strong>{entry.title}</strong><span>{entry.subject_name || (entry.entry_type === 'rest' ? 'Rest time' : 'Class')}</span></div><button className="icon-btn timetable-delete" aria-label={`Remove ${entry.title}`} title="Remove from timetable" onClick={() => { if (window.confirm(`Remove ${entry.title} from your timetable?`)) void onDelete(entry.id) }}><Trash2 size={14} /></button></div>)}</div> : <p className="timetable-empty-day">A little space in your week.</p>}
+        </article>
+      })}
+    </section>
+    {!entries.length && <div className="timetable-empty-callout"><EmptyState icon={<CalendarDays size={20} />} title="Give your week a little shape" text="Add a class or a rest period to start building your personal timetable." action={<Button variant="secondary" onClick={onAdd}><Plus size={15} /> Add your first event</Button>} /></div>}
+    <section className="timetable-tip"><ShieldCheck size={15} /><span>Your timetable is private to your account. Browser reminders require this app to stay open.</span></section>
+  </>
+}
+
+function DocumentLibrary({ documents, onRefresh, onError }: { documents: AcademicDocument[]; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+  const [query, setQuery] = useState('')
+  const [question, setQuestion] = useState('')
+  const [results, setResults] = useState<Array<{ title: string; original_name: string; content: string; chunk_index: number }>>([])
+  const [answer, setAnswer] = useState<{ answer: string; grounded: boolean; sources: Array<{ title: string; fileName: string; chunkIndex: number }> } | null>(null)
+  const [viewer, setViewer] = useState<{ document: AcademicDocument; passages: Array<{ id: string; chunk_index: number; content: string; page_number: number | null }> } | null>(null)
+  const [selectedDocumentId, setSelectedDocumentId] = useState('')
+  const [studyTool, setStudyTool] = useState<'flashcards' | 'summary' | 'practice' | 'concept-map'>('flashcards')
+  const [studyMaterial, setStudyMaterial] = useState<StudyMaterialResult | null>(null)
+  const [generating, setGenerating] = useState(false)
+  const [flippedCards, setFlippedCards] = useState<Record<number, boolean>>({})
+  const [cardIndex, setCardIndex] = useState(0)
+  const [cardsKnown, setCardsKnown] = useState<number[]>([])
+  const [cardsReviewed, setCardsReviewed] = useState<number[]>([])
+  const [cardSessionFinished, setCardSessionFinished] = useState(false)
+  const [revisionReviewed, setRevisionReviewed] = useState(false)
+  const [practiceAnswers, setPracticeAnswers] = useState<Record<number, string>>({})
+  const [practiceSubmitted, setPracticeSubmitted] = useState(false)
+  const [practiceScore, setPracticeScore] = useState<number | null>(null)
+  const [materialStartedAt, setMaterialStartedAt] = useState(0)
+  const [savingMaterial, setSavingMaterial] = useState(false)
+  const [uploading, setUploading] = useState(false)
+  const upload = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]
+    event.target.value = ''
+    if (!file) return
+    setUploading(true)
+    try {
+      const response = await fetch('/api/documents', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': file.type, 'X-File-Name': file.name }, body: file })
+      const payload = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(payload.error || 'Could not upload this document.')
+      await onRefresh()
+      onError(`${file.name} uploaded and queued for processing.`)
+    } catch (error) { onError((error as Error).message) } finally { setUploading(false) }
+  }
+  const searchDocuments = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!query.trim()) return
+    try { const result = await API<{ results: typeof results }>(`/documents/search?q=${encodeURIComponent(query)}`); setResults(result.results) } catch (error) { onError((error as Error).message) }
+  }
+  const askDocuments = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!question.trim()) return
+    try { setAnswer(await API<typeof answer>('/documents/ask', request('POST', { question }))) } catch (error) { onError((error as Error).message) }
+  }
+  const openViewer = async (document: AcademicDocument) => {
+    setSelectedDocumentId(document.id)
+    try { setViewer(await API<typeof viewer>(`/documents/${document.id}/passages`)) } catch (error) { onError((error as Error).message) }
+  }
+  const generateStudyMaterial = async () => {
+    if (!selectedDocumentId) { onError('Select a processed document first.'); return }
+    setGenerating(true)
+    setStudyMaterial(null)
+    setFlippedCards({})
+    setCardIndex(0)
+    setCardsKnown([])
+    setCardsReviewed([])
+    setCardSessionFinished(false)
+    setRevisionReviewed(false)
+    setPracticeAnswers({})
+    setPracticeSubmitted(false)
+    setPracticeScore(null)
+    setMaterialStartedAt(Date.now())
+    try {
+      const result = await API<StudyMaterialResult>('/documents/generate', request('POST', { documentId: selectedDocumentId, tool: studyTool }))
+      setStudyMaterial(result)
+    } catch (error) { onError((error as Error).message) } finally { setGenerating(false) }
+  }
+  const recordStudyActivity = async (activityType: string, score?: number, maxScore?: number, itemCount?: number) => {
+    try {
+      await API('/progress/activities', request('POST', {
+        activityType,
+        title: studyMaterial?.material.title || studyMaterial?.document.title || 'Study activity',
+        score,
+        maxScore,
+        itemCount,
+        durationSeconds: Math.max(0, Math.round((Date.now() - materialStartedAt) / 1000)),
+        completed: true,
+      }))
+      onError('Your study session was added to progress as learner-reported activity.')
+    } catch (error) { onError((error as Error).message) }
+  }
+  const reviewCurrentCard = (known: boolean) => {
+    if (!studyMaterial?.material.cards || cardSessionFinished) return
+    const updatedReviewed = [...new Set([...cardsReviewed, cardIndex])]
+    const updatedKnown = known ? [...new Set([...cardsKnown, cardIndex])] : cardsKnown.filter((index) => index !== cardIndex)
+    setCardsReviewed(updatedReviewed)
+    setCardsKnown(updatedKnown)
+    if (cardIndex + 1 >= studyMaterial.material.cards.length) {
+      setCardSessionFinished(true)
+      void recordStudyActivity('flashcard_review', updatedKnown.length, studyMaterial.material.cards.length, studyMaterial.material.cards.length)
+    } else {
+      setCardIndex((current) => current + 1)
+      setFlippedCards((current) => ({ ...current, [cardIndex + 1]: false }))
+    }
+  }
+  const submitPracticeAnswers = () => {
+    const questions = studyMaterial?.material.questions || []
+    if (!questions.length) return
+    if (questions.some((_, index) => !practiceAnswers[index]?.trim())) {
+      onError('Answer each question before checking your practice test.')
+      return
+    }
+    const normalize = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+    const score = questions.reduce((total, question, index) => {
+      const answerIndex = /^[a-d]$/i.test(question.answer) ? question.answer.toUpperCase().charCodeAt(0) - 65 : Number(question.answer)
+      const expected = question.options && Number.isInteger(answerIndex) && answerIndex >= 0 && answerIndex < question.options.length
+        ? question.options[answerIndex]
+        : question.answer
+      return total + (normalize(practiceAnswers[index]) === normalize(expected) ? 1 : 0)
+    }, 0)
+    setPracticeScore(score)
+    setPracticeSubmitted(true)
+    void recordStudyActivity('study_practice', score, questions.length, questions.length)
+  }
+  const saveGeneratedMaterial = async () => {
+    if (!studyMaterial) return
+    const material = studyMaterial.material
+    const sections = [`# ${material.title || studyMaterial.document.title}`, `Source: ${studyMaterial.document.title}`]
+    if (studyMaterial.tool === 'flashcards') {
+      sections.push(...(material.cards || []).map((card, index) => `## Card ${index + 1}\nQ: ${card.question}\nA: ${card.answer}${card.source ? `\nSource: ${card.source}` : ''}`))
+    } else if (studyMaterial.tool === 'summary') {
+      sections.push('## Key points', ...(material.keyPoints || []).map((point) => `- ${point}`))
+      sections.push(...(material.sections || []).map((section) => `## ${section.heading}\n${section.text}${section.source ? `\nSource: ${section.source}` : ''}`))
+      if (material.takeaways?.length) sections.push('## Takeaways', ...material.takeaways.map((item) => `- ${item}`))
+    } else if (studyMaterial.tool === 'practice') {
+      sections.push(...(material.questions || []).map((question, index) => `## Question ${index + 1}\n${question.question}${question.options?.length ? `\n${question.options.map((option) => `- ${option}`).join('\n')}` : ''}\nAnswer: ${question.answer}${question.explanation ? `\nExplanation: ${question.explanation}` : ''}`))
+    } else {
+      sections.push('## Concepts', ...(material.nodes || []).map((node) => `- ${node.label} (${node.group || 'concept'})`))
+      sections.push('## Relationships', ...(material.links || []).map((link) => `- ${link.from} → ${link.label} → ${link.to}`))
+    }
+    setSavingMaterial(true)
+    try {
+      await API('/notes', request('POST', { title: (material.title || `${studyMaterial.document.title} study material`).slice(0, 180), content: sections.join('\n\n') }))
+      await onRefresh()
+      onError('Study material saved to your notes.')
+    } catch (error) { onError((error as Error).message) }
+    finally { setSavingMaterial(false) }
+  }
+  return <section className="document-library">
+    <div className="document-library-head"><div><span className="eyebrow">ACADEMIC DOCUMENTS</span><h3>Search and learn from your uploaded notes</h3><p>{documents.length} document{documents.length === 1 ? '' : 's'} in your private library.</p></div><label className="button-secondary upload-button"><Upload size={15} />{uploading ? 'Uploading…' : 'Upload notes'}<input type="file" accept=".pdf,.docx,.pptx,.txt,.md" onChange={(event) => void upload(event)} disabled={uploading} /></label></div>
+    <div className="document-chips">{documents.slice(0, 6).map((document) => <button className={`document-chip status-${document.status}`} key={document.id} onClick={() => void openViewer(document)}><FileText size={13} />{document.title} · {document.status}</button>)}</div>
+    <form className="document-tool-row" onSubmit={(event) => void searchDocuments(event)}><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search uploaded notes" /><button type="submit">Search</button></form>
+    <form className="document-tool-row" onSubmit={(event) => void askDocuments(event)}><BookOpen size={15} /><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask a question grounded in your notes" /><button type="submit">Ask notes</button></form>
+    <section className="study-tools">
+      <div className="study-tools-heading"><div><span className="eyebrow">AI STUDY MATERIALS</span><h3>Turn this document into study tools</h3></div><Button onClick={() => void generateStudyMaterial()} disabled={generating || !selectedDocumentId}>{generating ? 'Generating…' : 'Generate'} <Brain size={14} /></Button></div>
+      <div className="study-tool-tabs">{([['flashcards', 'Flashcards'], ['summary', 'Revision guide'], ['practice', 'Practice test'], ['concept-map', 'Concept map']] as const).map(([id, label]) => <button type="button" key={id} className={studyTool === id ? 'active' : ''} onClick={() => setStudyTool(id)}>{label}</button>)}</div>
+      {!selectedDocumentId && <p className="study-tools-empty">Select a document above to generate grounded study materials.</p>}
+      {studyMaterial && <div className="study-material"><span className="eyebrow">{studyMaterial.document.title} · {studyMaterial.tool}</span>
+        <div className="study-material-actions"><Button variant="secondary" onClick={() => void saveGeneratedMaterial()} disabled={savingMaterial}>{savingMaterial ? 'Saving…' : <><Bookmark size={14} /> Save to notes</>}</Button></div>
+        {studyMaterial.tool === 'flashcards' && (() => {
+          const cards = studyMaterial.material.cards || []
+          if (!cards.length) return <p className="study-tools-empty">No flashcards were generated for this document.</p>
+          if (cardSessionFinished) return <div className="study-session-result"><strong>Flashcard session complete</strong><span>You marked {cardsKnown.length} of {cards.length} cards as known. This is learner-reported practice, not a mastery score.</span></div>
+          const card = cards[cardIndex]
+          return <div className="flashcard-session">
+            <span className="flashcard-count">Card {cardIndex + 1} of {cards.length} · {cardsKnown.length} known</span>
+            <button type="button" className={`flashcard ${flippedCards[cardIndex] ? 'flipped' : ''}`} onClick={() => setFlippedCards((current) => ({ ...current, [cardIndex]: !current[cardIndex] }))}>
+              <small>{flippedCards[cardIndex] ? 'Answer · click to flip back' : 'Question · click to reveal answer'}</small>
+              <strong>{flippedCards[cardIndex] ? card.answer : card.question}</strong>
+              {flippedCards[cardIndex] && card.source && <em>{card.source}</em>}
+            </button>
+            {flippedCards[cardIndex] && <div className="flashcard-review-actions"><Button variant="secondary" onClick={() => reviewCurrentCard(false)}>Review again</Button><Button onClick={() => reviewCurrentCard(true)}>I know this <Check size={14} /></Button></div>}
+          </div>
+        })()}
+        {studyMaterial.tool === 'summary' && <><div className="revision-summary"><h4>{studyMaterial.material.title}</h4><ul>{(studyMaterial.material.keyPoints || []).map((point, index) => <li key={index}>{point}</li>)}</ul></div><div className="revision-sections">{(studyMaterial.material.sections || []).map((section, index) => <article key={index}><h4>{section.heading}</h4><p>{section.text}</p><small>{section.source}</small></article>)}</div><Button variant="secondary" disabled={revisionReviewed} onClick={() => { setRevisionReviewed(true); void recordStudyActivity('revision_review', undefined, undefined, studyMaterial.material.keyPoints?.length || 0) }}>{revisionReviewed ? 'Review recorded' : 'Mark revision guide reviewed'}</Button></>}
+        {studyMaterial.tool === 'practice' && <div className="practice-list">
+          {(studyMaterial.material.questions || []).map((question, index) => <article key={index}>
+            <span>{index + 1} · {question.type}</span><h4>{question.question}</h4>
+            {question.options && question.options.length > 0
+              ? <div className="study-practice-options">
+                  {question.options.map((option, optionIndex) => (
+                    <label key={optionIndex}>
+                      <input
+                        type="radio"
+                        name={`study-question-${index}`}
+                        value={option}
+                        checked={practiceAnswers[index] === option}
+                        onChange={() => setPracticeAnswers((current) => ({ ...current, [index]: option }))}
+                        disabled={practiceSubmitted}
+                      />
+                      {option}
+                    </label>
+                  ))}
+                </div>
+              : <input
+                  className="study-practice-answer"
+                  value={practiceAnswers[index] || ''}
+                  onChange={(event) => setPracticeAnswers((current) => ({ ...current, [index]: event.target.value }))}
+                  placeholder="Your answer"
+                  disabled={practiceSubmitted}
+                />}
+            {practiceSubmitted && <div className="study-practice-feedback"><strong>Answer: {question.answer}</strong>{question.explanation && <small>{question.explanation}</small>}</div>}
+          </article>)}
+          {practiceSubmitted ? <div className="study-session-result"><strong>Your score: {practiceScore} / {studyMaterial.material.questions?.length || 0}</strong><span>Saved as learner-reported practice; it does not change official grades or awards.</span></div> : <Button onClick={submitPracticeAnswers} disabled={!studyMaterial.material.questions?.length}>Check answers</Button>}
+        </div>}
+        {studyMaterial.tool === 'concept-map' && <div className="concept-map"><div className="concept-nodes">{(studyMaterial.material.nodes || []).map((node) => <span className={`concept-node ${node.group || ''}`} key={node.id}>{node.label}</span>)}</div><div className="concept-links">{(studyMaterial.material.links || []).map((link, index) => <small key={index}><b>{link.from}</b> → {link.label} → <b>{link.to}</b></small>)}</div></div>}
+      </div>}
+    </section>
+    {results.length > 0 && <div className="document-results">{results.map((result, index) => <article key={`${result.original_name}-${result.chunk_index}-${index}`}><strong>{result.title}</strong><small>{result.original_name} · passage {result.chunk_index + 1}</small><p>{result.content}</p></article>)}</div>}
+    {answer && <div className="document-answer"><span className="eyebrow">{answer.grounded ? 'GROUNDED IN YOUR NOTES' : 'NOT ENOUGH SOURCE MATERIAL'}</span><p>{answer.answer}</p>{answer.sources.map((source) => <small key={`${source.fileName}-${source.chunkIndex}`}>Source: {source.title} · {source.fileName} · passage {source.chunkIndex + 1}</small>)}</div>}
+    {viewer && <div className="document-viewer"><div className="document-viewer-head"><div><span className="eyebrow">DOCUMENT VIEWER</span><h4>{viewer.document.title}</h4><small>{viewer.document.original_name} · {viewer.document.status}</small></div><button className="icon-btn" onClick={() => setViewer(null)} aria-label="Close document viewer"><X size={15} /></button></div>{viewer.passages.length ? viewer.passages.map((passage) => <article className="viewer-passage" key={passage.id}><span>Passage {passage.chunk_index + 1}{passage.page_number ? ` · Page ${passage.page_number}` : ''}</span><p>{passage.content}</p></article>) : <p className="viewer-empty">This document has no extracted passages yet. It may still be processing or require OCR.</p>}</div>}
+  </section>
+}
+
+function ActivityOverviewPanel({ activities }: { activities: ActivityOverview[] }) {
+  return <section className="panel activity-overview-panel">
+    <div className="panel-heading">
+      <div><span className="eyebrow">LEARNING ACTIVITY</span><h3>Recent activity and AI overviews</h3></div>
+      <span className="activity-advisory"><ShieldCheck size={13} /> Advisory only</span>
+    </div>
+    <p className="activity-overview-note">Scores and attendance come from recorded evidence. AI summaries are estimates to support learning; they do not change grades or award decisions.</p>
+    {activities.length ? <div className="activity-overview-list">{activities.map((activity) => (
+      <article className="activity-overview-item" key={activity.id}>
+        <div className="activity-overview-head">
+          <div><strong>{activity.title}</strong><small>{activity.activity_type.replace(/_/g, ' ')} · {formattedDate(activity.created_at)}</small></div>
+          <div className="activity-overview-badges">
+            {activity.score !== null && activity.max_score !== null && activity.max_score > 0 && <span>{activity.score} / {activity.max_score}</span>}
+            <span className={activity.verification_status === 'verified' ? 'activity-verified' : 'activity-recorded'}>{activity.verification_status === 'verified' ? 'Verified evidence' : 'Learner-reported'}</span>
+          </div>
+        </div>
+        {activity.overview_status === 'ready' && <>
+          <p className="activity-overview-summary">{activity.overview_text}</p>
+          {(activity.strengths.length > 0 || activity.focusAreas.length > 0 || activity.nextSteps.length > 0) && <div className="activity-insights-grid">
+            {activity.strengths.length > 0 && <div><strong>What went well</strong><ul>{activity.strengths.map((item, index) => <li key={`${activity.id}-strength-${index}`}>{item}</li>)}</ul></div>}
+            {activity.focusAreas.length > 0 && <div><strong>Worth revisiting</strong><ul>{activity.focusAreas.map((item, index) => <li key={`${activity.id}-focus-${index}`}>{item}</li>)}</ul></div>}
+            {activity.nextSteps.length > 0 && <div><strong>Next steps</strong><ul>{activity.nextSteps.map((item, index) => <li key={`${activity.id}-next-${index}`}>{item}</li>)}</ul></div>}
+          </div>}
+        </>}
+        {['pending', 'processing'].includes(activity.overview_status) && <p className="activity-overview-pending">Your overview is being prepared from this activity.</p>}
+        {activity.overview_status === 'failed' && <p className="activity-overview-pending">AI overview unavailable{activity.failure_reason ? `: ${activity.failure_reason}` : '.'} Your recorded activity is still available above.</p>}
+      </article>
+    ))}</div> : <EmptyState icon={<Activity size={18} />} title="Your learning activity will appear here" text="Completed assessments, class attendance, assignments, and study-tool sessions will be summarized here." />}
+  </section>
+}
+
+function ProgressPage({ attempts, mastery, subjects, metrics, activities }: { attempts: Attempt[]; mastery: Mastery[]; subjects: Subject[]; metrics?: Dashboard['metrics']; activities: ActivityOverview[] }) {
+  const total = attempts.length
+  const best = total ? Math.max(...attempts.map((attempt) => Math.round(attempt.score / attempt.total * 100))) : 0
+  return <>
+    <PageHeading eyebrow="YOUR GROWTH, IN YOUR OWN TIME" title="Your progress" description="No comparisons, no pressure. Just a clear picture of what you're learning and how far you've come." />
+    <div className="progress-stats">
+      <MetricCard icon={<Target size={17} />} label="Average practice" value={`${metrics?.averageScore || 0}%`} note="Across all completed practice" tint="violet" />
+      <MetricCard icon={<CheckCircle2 size={17} />} label="Assessments" value={total} note="Completed and recorded" tint="mint" />
+      <MetricCard icon={<TrendingUp size={17} />} label="Personal best" value={`${best}%`} note="Your highest practice score" tint="amber" />
+      <MetricCard icon={<BookOpen size={17} />} label="Learning subjects" value={subjects.length} note="Courses in your workspace" tint="rose" />
+    </div>
+    <ActivityOverviewPanel activities={activities} />
+    {mastery.length > 0 && <section className="panel mastery-panel"><div className="panel-heading"><div><span className="eyebrow">ADAPTIVE LEARNING PLAN</span><h3>Topics to strengthen next</h3></div><span className="history-count">{mastery.filter((item) => item.mastery_score >= 70).length} strong</span></div><div className="mastery-grid">{mastery.slice(0, 8).map((item) => <article className="mastery-item" key={item.id}><div className="mastery-item-head"><div><strong>{item.topic}</strong><small>{item.subject_name}</small></div><b>{Math.round(item.mastery_score)}%</b></div><div className="mastery-bar"><span style={{ width: `${item.mastery_score}%` }} /></div><p>{item.mastery_score < 40 ? 'Revisit the foundations before advancing.' : item.mastery_score < 70 ? 'Practise this topic to strengthen retention.' : 'Strong foundation. Keep applying it.'}</p></article>)}</div></section>}
+    <div className="progress-detail-grid"><section className="panel progress-chart-panel"><div className="panel-heading"><div><span className="eyebrow">ONE PRACTICE AT A TIME</span><h3>Your practice scores</h3></div><span className="history-count">{total} {total === 1 ? 'result' : 'results'}</span></div>{attempts.length ? <ProgressChart attempts={attempts.slice(0, 10).reverse()} /> : <EmptyState icon={<TrendingUp size={19} />} title="There's no single path to progress" text="Your practice scores will gather here as you complete assessments." />}</section><section className="panel growth-note"><div className="growth-icon"><Brain size={19} /></div><span className="eyebrow">A NOTE ON MASTERY</span><h3>Progress is a practice, not a finish line.</h3><p>Finishing an assessment shows you've practiced. Understanding grows over time through revisiting ideas, asking questions, and seeing concepts in new ways.</p><div className="growth-separator" /><span className="growth-caption"><ShieldCheck size={14} /> Your history only includes practice you completed.</span></section></div>
+    <section className="panel history-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR LEARNING HISTORY</span><h3>Practice you've completed</h3></div></div>{attempts.length ? attempts.map((attempt) => <div className="history-row" key={attempt.id}><span className="history-row-icon"><CheckCircle2 size={16} /></span><div><strong>{attempt.title}</strong><small>{attempt.subject_name || attempt.topic} · {formattedDate(attempt.submitted_at)}</small></div><span className="history-score">{attempt.score} / {attempt.total}</span><span className={`history-percent ${attempt.score / attempt.total >= 0.7 ? 'score-positive' : 'score-neutral'}`}>{Math.round(attempt.score / attempt.total * 100)}%</span></div>) : <div className="history-empty">Your completed practice will be easy to find here.</div>}</section>
+  </>
+}
+
+function SettingsPage({ user, role, aiConfigured, onAiConfiguredChange, onSave, onError }: { user: User; role: Role; aiConfigured: boolean; onAiConfiguredChange: (configured: boolean) => void; onSave: (updates: Partial<User>) => Promise<void>; onError: (message: string) => void }) {
+  const [form, setForm] = useState(user)
+  const [dirty, setDirty] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [apiKey, setApiKey] = useState('')
+  const [updatingAi, setUpdatingAi] = useState(false)
+  const [resendingVerification, setResendingVerification] = useState(false)
+  const [profilePhotoBusy, setProfilePhotoBusy] = useState(false)
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [newPassword, setNewPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [changingPassword, setChangingPassword] = useState(false)
+  const desktopKeyControls = Boolean(window.desktopTutor?.saveOpenAiApiKey && window.desktopTutor.disconnectOpenAiApiKey)
+  const update = (key: keyof User, value: string) => { setForm((old) => ({ ...old, [key]: value })); setDirty(true) }
+  const save = async () => {
+    setSaving(true)
+    try {
+      await onSave({
+        displayName: form.displayName,
+        university: form.university,
+        programme: form.programme,
+        yearOfStudy: form.yearOfStudy,
+        educationSector: form.educationSector,
+        institutionType: form.institutionType,
+        academicLevel: form.academicLevel,
+        tutorName: form.tutorName,
+        personality: form.personality,
+        teachingMode: form.teachingMode,
+      })
+      setDirty(false)
+    } catch (error) {
+      onError((error as Error).message)
+    } finally { setSaving(false) }
+  }
+  const connectAi = async () => {
+    const saveKey = window.desktopTutor?.saveOpenAiApiKey
+    if (!saveKey) return onError('AI key management is only available in the desktop app.')
+    if (!apiKey.trim()) return onError('Enter your OpenAI API key first.')
+    setUpdatingAi(true)
+    try {
+      await saveKey(apiKey)
+      setApiKey('')
+      onAiConfiguredChange(true)
+      onError('Your AI key is encrypted on this computer and connected.')
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not save the AI key.')
+    } finally {
+      setUpdatingAi(false)
+    }
+  }
+  const disconnectAi = async () => {
+    const disconnectKey = window.desktopTutor?.disconnectOpenAiApiKey
+    if (!disconnectKey) return onError('AI key management is only available in the desktop app.')
+    if (!window.confirm('Remove this app’s saved AI key? This does not revoke the key at OpenAI.')) return
+    setUpdatingAi(true)
+    try {
+      await disconnectKey()
+      setApiKey('')
+      onAiConfiguredChange(false)
+      onError('The AI key was removed from this app. Revoke it from your OpenAI account if you no longer need it.')
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not remove the AI key.')
+    } finally {
+      setUpdatingAi(false)
+    }
+  }
+  const resendVerification = async () => {
+    setResendingVerification(true)
+    try {
+      const result = await API<{ sent: boolean; alreadyVerified?: boolean }>('/auth/verify-email/resend', request('POST'))
+      onError(result.alreadyVerified ? 'Your email is already verified.' : 'A new verification email has been sent.')
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not resend the verification email.')
+    } finally {
+      setResendingVerification(false)
+    }
+  }
+    const updateProfilePhoto = async (event: React.ChangeEvent<HTMLInputElement>) => {
+      const file = event.target.files?.[0]
+      event.target.value = ''
+      if (!file) return
+      setProfilePhotoBusy(true)
+      try {
+        const profileImageData = await prepareImageDataUrl(file, 350 * 1024)
+        await onSave({ profileImageData })
+      } catch (error) {
+        onError((error as Error).message)
+      } finally { setProfilePhotoBusy(false) }
+    }
+    const removeProfilePhoto = async () => {
+      setProfilePhotoBusy(true)
+      try { await onSave({ profileImageData: '' }) }
+      catch (error) { onError((error as Error).message) }
+      finally { setProfilePhotoBusy(false) }
+    }
+    const changePassword = async (event: FormEvent) => {
+      event.preventDefault()
+      if (newPassword.length < 10) { onError('Use a new password with at least 10 characters.'); return }
+      if (newPassword !== confirmPassword) { onError('The new passwords do not match.'); return }
+      setChangingPassword(true)
+      try {
+        await API('/auth/password/change', request('POST', { currentPassword, newPassword }))
+        setCurrentPassword('')
+        setNewPassword('')
+        setConfirmPassword('')
+        onError('Password changed. Other active sessions have been signed out.')
+      } catch (error) {
+        onError((error as Error).message)
+      } finally { setChangingPassword(false) }
+    }
+  const exportPrivacyData = async () => {
+    try {
+      const result = await API<{ exportedAt: string; data: unknown }>('/privacy/export')
+      const blob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = `vester-data-export-${new Date().toISOString().slice(0, 10)}.json`
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      URL.revokeObjectURL(url)
+      onError('Your private data export was downloaded.')
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not export your private data.')
+    }
+  }
+  const deletePrivacyAccount = async () => {
+    if (!window.confirm('Delete your Vester account and personal learning records? This cannot be undone.')) return
+    const confirmation = window.prompt('Type DELETE MY ACCOUNT to confirm permanent account deletion.')
+    if (confirmation !== 'DELETE MY ACCOUNT') return
+    try {
+      await API('/privacy/delete-account', request('POST', { confirmation }))
+      window.location.reload()
+    } catch (error) {
+      onError(error instanceof Error ? error.message : 'Could not delete your account.')
+    }
+  }
+  return <>
+    <PageHeading eyebrow="MAKE IT FEEL LIKE YOURS" title="Settings" description="Shape your learning space, choose how your tutor teaches, and set preferences that work for you." action={<Button onClick={() => void save()} disabled={!dirty || saving}>{saving ? <span className="button-spinner" /> : <><Check size={15} /> Save preferences</>}</Button>} />
+    <div className="settings-layout">
+      <div className="settings-content">
+        <section className="panel settings-section">
+          <div className="settings-section-head"><span className="settings-section-icon violet"><GraduationCap size={18} /></span><div><h3>About you</h3><p>A little context helps your tutor make lessons more personal.</p></div></div>
+          <div className="settings-fields">
+            <label>What should we call you?<input value={form.displayName} onChange={(e) => update('displayName', e.target.value)} placeholder="Your name" /></label>
+            <label>Education level<select value={form.educationSector} onChange={(e) => update('educationSector', e.target.value)}>{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label>
+            <label>Institution type<select value={form.institutionType} onChange={(e) => update('institutionType', e.target.value)}>{institutionTypeOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label>
+            <label>School, college or institution<input value={form.university} onChange={(e) => update('university', e.target.value)} placeholder="Name of your learning institution" /></label>
+            <label>Programme, class or pathway<input value={form.programme} onChange={(e) => update('programme', e.target.value)} placeholder="e.g. Grade 6, Form 3, Computer Science, Plumbing" /></label>
+            <label>Class, year or academic level<input value={form.academicLevel} onChange={(e) => update('academicLevel', e.target.value)} placeholder="e.g. Class 4, Form 2, Year 1, Level 5" /></label>
+            <label>Year of study<select value={form.yearOfStudy} onChange={(e) => update('yearOfStudy', e.target.value)}><option value="">Not applicable</option>{['Year 1', 'Year 2', 'Year 3', 'Year 4', 'Year 5 or above'].map((year) => <option key={year}>{year}</option>)}</select></label>
+          </div>
+        </section>
+        <section className="panel settings-section">
+          <div className="settings-section-head"><span className="settings-section-icon mint"><GraduationCap size={18} /></span><div><h3>Meet your tutor</h3><p>Choose a name and a style that makes learning feel natural.</p></div></div>
+          <div className="settings-fields">
+            <label>Your tutor's name<input value={form.tutorName} onChange={(e) => update('tutorName', e.target.value)} placeholder="Alex" /></label>
+            <label>Teaching personality<select value={form.personality} onChange={(e) => update('personality', e.target.value)}>{['Encouraging', 'Patient and calm', 'Curious and Socratic', 'Direct and concise', 'Playful and friendly'].map((item) => <option key={item}>{item}</option>)}</select></label>
+            <label className="field-full">Preferred teaching mode<select value={form.teachingMode} onChange={(e) => update('teachingMode', e.target.value)}>{['University lecturer', 'Beginner foundations', 'Exam revision', 'Practical exercises', 'Interactive questions', 'Socratic exploration', 'Quick learning'].map((item) => <option key={item}>{item}</option>)}</select></label>
+          </div>
+        </section>
+        <section className="panel settings-section account-settings">
+          <div className="settings-section-head"><span className="settings-section-icon amber"><ShieldCheck size={18} /></span><div><h3>Your account</h3><p>We keep your account details in your personal learning space.</p></div></div>
+          <div className="settings-profile-photo">
+            <div className={`avatar ${user.profileImageData ? 'avatar-photo' : ''}`}>{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</div>
+            <div><strong>Profile picture</strong><small>Shown in your dashboard. JPEG, PNG, or WebP images only.</small><div className="settings-profile-actions">
+              <label><ImagePlus size={14} />{profilePhotoBusy ? 'Updating…' : 'Upload picture'}<input type="file" accept="image/*" onChange={(event) => void updateProfilePhoto(event)} disabled={profilePhotoBusy} /></label>
+              {user.profileImageData && <Button variant="secondary" onClick={() => void removeProfilePhoto()} disabled={profilePhotoBusy}>Remove</Button>}
+            </div></div>
+          </div>
+          <label>Email address<input value={user.email} disabled /></label>
+          {!user.emailVerified && <div className="account-security">
+            <span><ShieldAlert size={15} /></span>
+            <div><strong>Email not verified</strong><small>Verify your email to activate full learning access.</small></div>
+            <Button variant="secondary" onClick={() => void resendVerification()} disabled={resendingVerification}>
+              {resendingVerification ? 'Sending…' : 'Resend email'}
+            </Button>
+          </div>}
+          <div className="account-security"><span><ShieldCheck size={15} /></span><div><strong>Your account is yours.</strong><small>Your profile and learning records are private to your account.</small></div></div>
+          <form className="settings-password-form" onSubmit={(event) => void changePassword(event)}>
+            <div><strong>Change password</strong><small>Use your current password to confirm this change. Other active sessions will be revoked.</small></div>
+            <label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
+            <label>New password<input type="password" autoComplete="new-password" minLength={10} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+            <label>Confirm new password<input type="password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
+            <Button variant="secondary" type="submit" disabled={changingPassword}>{changingPassword ? 'Changing…' : 'Update password'}</Button>
+          </form>
+          <div className="account-security"><span><ShieldCheck size={15} /></span><div><strong>Privacy controls</strong><small>Export a copy or permanently delete your personal account and records.</small><div style={{ display: 'flex', gap: 8, marginTop: 8 }}><Button variant="secondary" onClick={() => void exportPrivacyData()}>Export data</Button><Button variant="secondary" onClick={() => void deletePrivacyAccount()}><Trash2 size={14} /> Delete account</Button></div></div></div>
+          {role === 'super_admin' && <div className="account-security"><span><ShieldCheck size={15} /></span><div><strong>Super admin access</strong><small>You can configure and oversee every education level, institution type, programme and learning workspace.</small></div></div>}
+        </section>
+      </div>
+      <aside className="settings-aside">
+        <section className="panel settings-aside-card">
+          <span className="settings-section-icon violet"><GraduationCap size={18} /></span><span className="eyebrow">YOUR TUTOR</span>
+          <h3>{form.tutorName || 'Alex'} is ready to learn with you.</h3>
+          <p>Your tutor uses your name, study programme, and preferred teaching style in AI conversations.</p>
+          <div className="tutor-preview-line"><span className="preview-avatar"><GraduationCap size={17} /></span><span><strong>{form.tutorName || 'Alex'}</strong><small>{form.personality} · {form.teachingMode}</small></span><span className="preview-status"><i /> Ready</span></div>
+        </section>
+        <section className="panel integration-card">
+          <span className="eyebrow">AI CONNECTION</span>
+          <div className="integration-status">
+            <span className={aiConfigured ? 'integration-ok' : 'integration-missing'}>{aiConfigured ? <CheckCircle2 size={17} /> : <CircleHelp size={17} />}</span>
+            <span><strong>{aiConfigured ? 'AI key configured' : 'AI tutor needs setup'}</strong><small>{aiConfigured ? 'Ready for questions the local tutor cannot answer.' : 'Configure an API key to enable AI fallback.'}</small></span>
+          </div>
+          {desktopKeyControls ? <>
+            <label className="ai-key-label">OpenAI API key<input className="ai-key-input" type="password" autoComplete="new-password" value={apiKey} onChange={(event) => setApiKey(event.target.value)} placeholder="Paste your API key" /></label>
+            <div className="ai-key-actions">
+              <Button onClick={() => void connectAi()} disabled={updatingAi || !apiKey.trim()}>{updatingAi ? <span className="button-spinner" /> : 'Connect key'}</Button>
+              {aiConfigured && <Button variant="secondary" onClick={() => void disconnectAi()} disabled={updatingAi}>Disconnect</Button>}
+            </div>
+            <p>Encrypted on this computer. The question and your tutor profile are sent to OpenAI only when saved data cannot answer. Disconnect removes this app’s copy; revoke the key at OpenAI separately.</p>
+          </> : <p>AI provider keys are kept on the server and never sent to your browser. Add OPENAI_API_KEY to the server environment.</p>}
+        </section>
+        <div className="settings-footer-note"><ShieldCheck size={14} /> Your choices help make each lesson a little more you.</div>
+      </aside>
+    </div>
+  </>
+}
+
+function Modal({ children, onClose }: { children: ReactNode; onClose: () => void }) {
+  useEffect(() => { const handle = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }; window.addEventListener('keydown', handle); return () => window.removeEventListener('keydown', handle) }, [onClose])
+  return <div className="modal-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose() }}><div className="modal-card">{children}</div></div>
+}
+function CreateForm({ kind, subjects, onCancel, onSave }: { kind: 'subject' | 'note' | 'task' | 'exam' | 'timetable'; subjects: Subject[]; onCancel: () => void; onSave: (data: Record<string, unknown>) => Promise<void> }) {
+  const [name, setName] = useState('')
+  const [code, setCode] = useState('')
+  const [title, setTitle] = useState('')
+  const [content, setContent] = useState('')
+  const [subjectId, setSubjectId] = useState('')
+  const [type, setType] = useState('Study session')
+  const [dueDate, setDueDate] = useState('')
+  const [topic, setTopic] = useState('')
+  const [difficulty, setDifficulty] = useState('Intermediate')
+  const [count, setCount] = useState(5)
+  const [duration, setDuration] = useState(20)
+  const [entryType, setEntryType] = useState<'class' | 'rest'>('class')
+  const [weekday, setWeekday] = useState(eastAfricaClock().getUTCDay())
+  const [startTime, setStartTime] = useState('09:00')
+  const [endTime, setEndTime] = useState('10:00')
+  const [reminderMinutes, setReminderMinutes] = useState(10)
+  const [busy, setBusy] = useState(false)
+  const config = {
+    subject: { eyebrow: 'A NEW LEARNING SPACE', title: 'Add a subject', text: 'Make room for a course you want to explore.' },
+    note: { eyebrow: 'SAVE A LITTLE INSIGHT', title: 'Create a note', text: 'Capture the idea while it’s fresh.' },
+    task: { eyebrow: 'MAKE A LITTLE TIME', title: 'Add to your plan', text: 'Give your next learning step a place in your day.' },
+    exam: { eyebrow: 'PRACTICE, MADE PERSONAL', title: 'Create practice', text: 'Generate original questions for a subject you’re learning.' },
+    timetable: { eyebrow: 'MAKE SPACE FOR YOUR WEEK', title: 'Add to your timetable', text: 'Add a weekly class or make time for a well-earned rest.' },
+  }[kind]
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    setBusy(true)
+    const data = kind === 'subject' ? { name, code, color: subjectColors[Math.floor(Math.random() * subjectColors.length)] } :
+      kind === 'note' ? { title, content, subjectId: subjectId || undefined } :
+      kind === 'task' ? { title, subjectId: subjectId || undefined, type, dueDate: dueDate || undefined } :
+      kind === 'exam' ? { subjectId, topic, difficulty, count, duration } :
+      { title, type: entryType, weekday, startTime, endTime, reminderMinutes, subjectId: entryType === 'class' ? subjectId || undefined : undefined }
+    try { await onSave(data) } finally { setBusy(false) }
+  }
+  return <form className="create-form" onSubmit={(event) => { void submit(event) }}><button type="button" className="icon-btn modal-close" onClick={onCancel}><X size={18} /></button><div className="modal-icon">{kind === 'subject' ? <BookOpen size={19} /> : kind === 'note' ? <FileText size={19} /> : kind === 'task' || kind === 'timetable' ? <CalendarDays size={19} /> : <Target size={19} />}</div><span className="eyebrow">{config.eyebrow}</span><h2>{config.title}</h2><p>{config.text}</p>
+    {kind === 'subject' && <><label>Subject name<input required autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Data structures & algorithms" /></label><label>Course code <span className="optional">(optional)</span><input value={code} onChange={(e) => setCode(e.target.value)} placeholder="e.g. CSC 204" /></label></>}
+    {kind === 'note' && <><label>Note title<input required autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="A thought worth keeping" /></label><label>Related subject<select value={subjectId} onChange={(e) => setSubjectId(e.target.value)}><option value="">Personal note</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select></label><label>Your note<textarea className="modal-textarea" value={content} onChange={(e) => setContent(e.target.value)} placeholder="What would you like to remember?" /></label></>}
+    {kind === 'task' && <><label>What's your next step?<input required autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Review lecture notes, practice a topic…" /></label><div className="form-two-col"><label>Type<select value={type} onChange={(e) => setType(e.target.value)}>{['Study session', 'Assignment', 'Revision', 'Lecture', 'Exam'].map((item) => <option key={item}>{item}</option>)}</select></label><label>When?<input type="date" min={eastAfricaClock().toISOString().slice(0, 10)} value={dueDate} onChange={(e) => setDueDate(e.target.value)} /></label></div><label>Related subject<select value={subjectId} onChange={(e) => setSubjectId(e.target.value)}><option value="">Choose later</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select></label></>}
+    {kind === 'timetable' && <><label>What is this for?<input required autoFocus maxLength={120} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={entryType === 'class' ? 'e.g. Biology lecture' : 'e.g. Lunch break'} /></label><div className="form-two-col"><label>Event type<select value={entryType} onChange={(e) => setEntryType(e.target.value === 'rest' ? 'rest' : 'class')}><option value="class">Class</option><option value="rest">Rest period</option></select></label><label>Day of the week<select value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>{weekdays.map((day, index) => <option value={index} key={day}>{day}</option>)}</select></label></div><div className="form-two-col"><label>Starts<input required type="time" value={startTime} onChange={(e) => setStartTime(e.target.value)} /></label><label>Ends<input required type="time" min={startTime} value={endTime} onChange={(e) => setEndTime(e.target.value)} /></label></div>{entryType === 'class' && <label>Related subject <span className="optional">(optional)</span><select value={subjectId} onChange={(e) => setSubjectId(e.target.value)}><option value="">No subject linked</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select></label>}<label>Remind me<select value={reminderMinutes} onChange={(e) => setReminderMinutes(Number(e.target.value))}>{[0, 5, 10, 15, 30, 45, 60].map((minutes) => <option value={minutes} key={minutes}>{minutes === 0 ? 'At the start' : `${minutes} minutes before`}</option>)}</select></label></>}
+    {kind === 'exam' && <><label>Subject<select required value={subjectId} onChange={(e) => setSubjectId(e.target.value)}><option value="">Choose a subject</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select></label><label>What would you like to practice?<input required autoFocus value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="e.g. Binary trees, hypothesis testing" /></label><div className="form-two-col"><label>Difficulty<select value={difficulty} onChange={(e) => setDifficulty(e.target.value)}>{['Foundational', 'Intermediate', 'Advanced'].map((item) => <option key={item}>{item}</option>)}</select></label><label>Questions<select value={count} onChange={(e) => setCount(Number(e.target.value))}>{[3, 5, 8, 10].map((item) => <option value={item} key={item}>{item} questions</option>)}</select></label></div><label>Time to practice<select value={duration} onChange={(e) => setDuration(Number(e.target.value))}>{[10, 15, 20, 30, 45, 60].map((item) => <option value={item} key={item}>{item} minutes</option>)}</select></label><div className="ai-generate-notice"><Brain size={15} /><span>Original questions are generated by your configured AI provider. Answers stay hidden until you submit.</span></div></>}
+    <div className="modal-actions"><Button variant="secondary" onClick={onCancel}>Cancel</Button><Button type="submit" disabled={busy}>{busy ? <span className="button-spinner" /> : <>{kind === 'exam' ? <><ClipboardCheck size={15} /> Create practice</> : <>{kind === 'subject' ? 'Add subject' : kind === 'note' ? 'Save note' : kind === 'timetable' ? 'Save to timetable' : 'Add to plan'} <ArrowRight size={15} /></>}</>}</Button></div>
+  </form>
+}
+
+export default App

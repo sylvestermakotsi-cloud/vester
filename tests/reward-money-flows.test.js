@@ -1,0 +1,240 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { createServer as createHttpServer } from 'node:http'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { DatabaseSync } from 'node:sqlite'
+
+async function availablePort() {
+  const probe = createServer()
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', resolve)
+  })
+  const { port } = probe.address()
+  await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()))
+  return port
+}
+
+test('verified reward deposits, student award requests, and finance-approved payouts reconcile once', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vester-reward-money-'))
+  const appPort = await availablePort()
+  const providerPort = await availablePort()
+  const baseUrl = `http://127.0.0.1:${appPort}`
+  const providerUrl = `http://127.0.0.1:${providerPort}`
+  const callbackSecret = 'reward-test-callback-secret'
+  let stkRequestCount = 0
+  let stkPayload = null
+  let b2cPayload = null
+  const provider = createHttpServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    res.setHeader('Content-Type', 'application/json')
+    if (req.url.startsWith('/oauth/')) {
+      res.end(JSON.stringify({ access_token: 'test-daraja-token' }))
+    } else if (req.url.startsWith('/mpesa/stkpush/')) {
+      stkPayload = JSON.parse(body)
+      stkRequestCount += 1
+      res.end(JSON.stringify({ ResponseCode: '0', CheckoutRequestID: `STK-${stkRequestCount}` }))
+    } else if (req.url.startsWith('/mpesa/b2c/')) {
+      b2cPayload = JSON.parse(body)
+      res.end(JSON.stringify({ ResponseCode: '0', ConversationID: 'B2C-CONVERSATION', OriginatorConversationID: 'B2C-ORIGINATOR' }))
+    } else {
+      res.statusCode = 404
+      res.end(JSON.stringify({ error: 'Not found' }))
+    }
+  })
+  await new Promise((resolve) => provider.listen(providerPort, '127.0.0.1', resolve))
+  const server = spawn(process.execPath, [join(process.cwd(), 'server', 'index.js')], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      HOST: '127.0.0.1',
+      PORT: String(appPort),
+      JWT_SECRET: 'isolated-reward-money-test-secret',
+      TUTOR_ENV_FILE: join(directory, 'missing.env'),
+      DATABASE_PATH: join(directory, 'data', 'test.sqlite'),
+      DOCUMENT_STORAGE_PATH: join(directory, 'documents'),
+      OPENAI_API_KEY: '',
+      RESEND_API_KEY: '',
+      DARAJA_BASE_URL: providerUrl,
+      DARAJA_CONSUMER_KEY: 'test-consumer-key',
+      DARAJA_CONSUMER_SECRET: 'test-consumer-secret',
+      DARAJA_SHORTCODE: '123456',
+      DARAJA_PASSKEY: 'test-passkey',
+      DARAJA_CALLBACK_URL: `https://example.test/api/payments/daraja/callback?secret=${callbackSecret}`,
+      DARAJA_CALLBACK_SECRET: callbackSecret,
+      DARAJA_B2C_INITIATOR_NAME: 'test-initiator',
+      DARAJA_B2C_SECURITY_CREDENTIAL: 'test-security-credential',
+      DARAJA_B2C_RESULT_URL: 'https://example.test/api/payments/daraja/b2c/result',
+      DARAJA_B2C_TIMEOUT_URL: 'https://example.test/api/payments/daraja/b2c/timeout',
+      DARAJA_B2C_CALLBACK_SECRET: callbackSecret,
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let serverOutput = ''
+  server.stdout.on('data', (chunk) => { serverOutput += chunk })
+  server.stderr.on('data', (chunk) => { serverOutput += chunk })
+  let database
+  try {
+    let ready = false
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (server.exitCode !== null) throw new Error(`API exited before becoming ready: ${serverOutput}`)
+      try {
+        const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
+        if (response.ok) { ready = true; break }
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 250))
+      }
+    }
+    assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
+    database = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+
+    const apiRequest = (path, cookie, method = 'GET', body) => fetch(`${baseUrl}/api${path}`, {
+      method,
+      headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const registerUser = async (email) => {
+      const response = await apiRequest('/auth/register', '', 'POST', { email, password: 'secure-test-password', displayName: email })
+      assert.equal(response.status, 201)
+      const payload = await response.json()
+      return { id: payload.user.id, cookie: response.headers.get('set-cookie').split(';', 1)[0] }
+    }
+    const teacher = await registerUser('reward-teacher@example.test')
+    const finance = await registerUser('reward-finance@example.test')
+    const student = await registerUser('reward-student@example.test')
+    const institutionId = 'default-tutor-community'
+    database.prepare("UPDATE institution_memberships SET role = 'teacher' WHERE institution_id = ? AND user_id = ?").run(institutionId, teacher.id)
+    database.prepare("UPDATE institution_memberships SET role = 'finance_officer' WHERE institution_id = ? AND user_id = ?").run(institutionId, finance.id)
+    database.prepare('UPDATE users SET email_verified = 1, account_status = ? WHERE id = ?').run('active', student.id)
+
+    const classId = randomUUID()
+    const programId = randomUUID()
+    const periodId = randomUUID()
+    const now = Date.now()
+    database.prepare(`INSERT INTO institution_classes (id, institution_id, name, teacher_user_id, created_by)
+      VALUES (?, ?, 'Reward Test Class', ?, ?)`).run(classId, institutionId, teacher.id, teacher.id)
+    database.prepare(`INSERT INTO institution_class_students (class_id, student_user_id, assigned_by)
+      VALUES (?, ?, ?)`).run(classId, student.id, finance.id)
+    database.prepare(`INSERT INTO institution_reward_settings (institution_id, ksh_per_coin_minor, updated_by)
+      VALUES (?, 100, ?)`).run(institutionId, finance.id)
+    database.prepare(`INSERT INTO class_reward_programs (id, class_id, institution_id, created_by, targets_json)
+      VALUES (?, ?, ?, ?, '{}')`).run(programId, classId, institutionId, teacher.id)
+    database.prepare(`INSERT INTO reward_periods (id, program_id, class_id, institution_id, period_start, period_end)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(periodId, programId, classId, institutionId, new Date(now - 86400000).toISOString(), new Date(now + 86400000).toISOString())
+    database.prepare(`INSERT INTO class_reward_accounts (class_id, institution_id, available_coins, reserved_coins)
+      VALUES (?, ?, 0, 10)`).run(classId, institutionId)
+    const allocationId = randomUUID()
+    database.prepare(`INSERT INTO reward_allocations (id, period_id, class_id, student_user_id, award_type, coin_units, status)
+      VALUES (?, ?, ?, ?, 'recognition', 10, 'payable')`).run(allocationId, periodId, classId, student.id)
+
+    const depositResponse = await apiRequest(`/rewards/classes/${classId}/deposits`, finance.cookie, 'POST', {
+      amountKsh: 10, phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(depositResponse.status, 201, await depositResponse.text())
+    assert.equal(stkPayload.Amount, 10)
+    assert.equal(database.prepare('SELECT available_coins FROM class_reward_accounts WHERE class_id = ?').get(classId).available_coins, 0)
+    const deposit = database.prepare('SELECT * FROM class_reward_deposits ORDER BY created_at DESC LIMIT 1').get()
+    const depositCallback = {
+      Body: { stkCallback: { CheckoutRequestID: deposit.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 10 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'STK-RECEIPT-1' }] } } },
+    }
+    const sendStkCallback = () => fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(depositCallback),
+    })
+    assert.equal((await sendStkCallback()).status, 200)
+    assert.equal((await sendStkCallback()).status, 200)
+    assert.equal(database.prepare('SELECT available_coins FROM class_reward_accounts WHERE class_id = ?').get(classId).available_coins, 10)
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM reward_ledger_entries WHERE idempotency_key = ?").get(`reward-deposit:${deposit.id}`).count, 1)
+    const financeActivity = await apiRequest('/rewards/payouts/review', finance.cookie)
+    const financeActivityPayload = await financeActivity.json()
+    assert.equal(financeActivity.status, 200, `${JSON.stringify(financeActivityPayload)}\n${serverOutput}`)
+    assert.ok(financeActivityPayload.fundActivity.some((item) => item.id === deposit.id))
+
+    const mismatchResponse = await apiRequest(`/rewards/classes/${classId}/deposits`, finance.cookie, 'POST', {
+      amountKsh: 5, phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(mismatchResponse.status, 201)
+    const mismatchPayload = await mismatchResponse.json()
+    const mismatchDeposit = database.prepare('SELECT * FROM class_reward_deposits WHERE id = ?').get(mismatchPayload.deposit.id)
+    const mismatchCallback = {
+      Body: { stkCallback: { CheckoutRequestID: mismatchDeposit.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 5 }, { Name: 'PhoneNumber', Value: 254799999999 }] } } },
+    }
+    const mismatchConfirmation = await fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mismatchCallback),
+    })
+    assert.equal(mismatchConfirmation.status, 200)
+    assert.equal(database.prepare('SELECT status FROM class_reward_deposits WHERE id = ?').get(mismatchDeposit.id).status, 'failed')
+    assert.equal(database.prepare('SELECT available_coins FROM class_reward_accounts WHERE class_id = ?').get(classId).available_coins, 10)
+
+    database.prepare('UPDATE users SET email_verified = 0 WHERE id = ?').run(student.id)
+    const unverifiedContribution = await apiRequest(`/rewards/classes/${classId}/contributions`, student.cookie, 'POST', {
+      amountKsh: 2, phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(unverifiedContribution.status, 403)
+    database.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(student.id)
+    const contributionResponse = await apiRequest(`/rewards/classes/${classId}/contributions`, student.cookie, 'POST', {
+      amountKsh: 2, phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(contributionResponse.status, 201, await contributionResponse.text())
+    const contribution = database.prepare('SELECT * FROM reward_contributions ORDER BY created_at DESC LIMIT 1').get()
+    const contributionCallback = {
+      Body: { stkCallback: { CheckoutRequestID: contribution.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 2 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'CONTRIBUTION-RECEIPT-1' }] } } },
+    }
+    const contributionConfirmation = await fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(contributionCallback),
+    })
+    assert.equal(contributionConfirmation.status, 200)
+    assert.equal(database.prepare('SELECT status FROM reward_contributions WHERE id = ?').get(contribution.id).status, 'confirmed')
+    assert.equal(database.prepare('SELECT available_coins FROM class_reward_accounts WHERE class_id = ?').get(classId).available_coins, 12)
+    const studentRewards = await apiRequest('/rewards/student', student.cookie)
+    assert.equal(studentRewards.status, 200)
+    assert.ok((await studentRewards.json()).contributions.some((item) => item.id === contribution.id))
+
+    database.prepare(`UPDATE reward_periods SET status = 'approved' WHERE id = ?`).run(periodId)
+    const unauthorizedReview = await apiRequest('/rewards/payouts/review', student.cookie)
+    assert.equal(unauthorizedReview.status, 403)
+    const withdrawalResponse = await apiRequest(`/rewards/classes/${classId}/withdrawals`, student.cookie, 'POST', {
+      phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(withdrawalResponse.status, 201, await withdrawalResponse.text())
+    const withdrawal = database.prepare('SELECT * FROM reward_payout_requests ORDER BY created_at DESC LIMIT 1').get()
+    assert.equal(withdrawal.status, 'pending_review')
+    assert.equal(database.prepare('SELECT status FROM reward_allocations WHERE id = ?').get(allocationId).status, 'pending_payment')
+    const selfReview = await apiRequest(`/rewards/payouts/${withdrawal.id}/approve`, student.cookie, 'POST', {})
+    assert.equal(selfReview.status, 403)
+    const approveResponse = await apiRequest(`/rewards/payouts/${withdrawal.id}/approve`, finance.cookie, 'POST', {})
+    assert.equal(approveResponse.status, 202, await approveResponse.text())
+    assert.equal(b2cPayload.Amount, 10)
+    assert.match(b2cPayload.ResultURL, new RegExp(`secret=${callbackSecret}`))
+    const submitted = database.prepare('SELECT * FROM reward_payout_requests WHERE id = ?').get(withdrawal.id)
+    const b2cCallback = {
+      Result: { ConversationID: submitted.conversation_id, OriginatorConversationID: submitted.originator_conversation_id,
+        ResultCode: 0, ResultDesc: 'Success', ResultParameters: { ResultParameter: [{ Key: 'TransactionReceipt', Value: 'B2C-RECEIPT-1' }] } },
+    }
+    const sendB2cCallback = () => fetch(`${baseUrl}/api/payments/daraja/b2c/result?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(b2cCallback),
+    })
+    const payoutCallbacks = await Promise.all([sendB2cCallback(), sendB2cCallback()])
+    assert.deepEqual(payoutCallbacks.map((response) => response.status), [200, 200])
+    assert.equal(database.prepare('SELECT status FROM reward_payout_requests WHERE id = ?').get(withdrawal.id).status, 'paid')
+    assert.equal(database.prepare('SELECT status FROM reward_allocations WHERE id = ?').get(allocationId).status, 'paid')
+    assert.equal(database.prepare('SELECT reserved_coins FROM class_reward_accounts WHERE class_id = ?').get(classId).reserved_coins, 0)
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM reward_ledger_entries WHERE idempotency_key = ?").get(`reward-payout:${withdrawal.id}`).count, 1)
+  } finally {
+    database?.close()
+    server.kill()
+    if (server.exitCode === null) await new Promise((resolve) => server.once('exit', resolve))
+    await new Promise((resolve) => provider.close(resolve))
+    await rm(directory, { recursive: true, force: true })
+  }
+})

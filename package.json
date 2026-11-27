@@ -1,0 +1,88 @@
+{
+  "name": "university-tutor-ai",
+  "version": "1.0.0",
+  "description": "A personalized university tutor desktop companion and learning workspace.",
+  "author": "University Tutor AI",
+  "private": true,
+  "type": "module",
+  "main": "desktop/main.cjs",
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "scripts": {
+    "dev": "node server/dev.js",
+    "server": "node server/index.js",
+    "build": "tsc -b && vite build",
+    "start": "node server/index.js",
+    "test": "node --test",
+    "db:postgres:migrate": "node server/postgres-migrate.js",
+    "db:postgres:rehearse": "node server/postgres-migrate.js --rehearse",
+    "db:postgres:verify": "node server/postgres-migrate.js --verify",
+    "desktop": "npm run build && electron .",
+    "desktop:package": "npm run build && electron-builder --win nsis",
+    "desktop:portable": "npm run build && electron-builder --win portable"
+  },
+  "dependencies": {
+    "@react-three/drei": "^9.122.0",
+    "@react-three/fiber": "^8.18.0",
+    "@types/three": "^0.187.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "fast-xml-parser": "^5.2.5",
+    "lucide-react": "^0.468.0",
+    "mammoth": "^1.9.1",
+    "pdf-parse": "^1.1.1",
+    "pg": "^8.23.1",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "recharts": "^2.15.0",
+    "three": "^0.187.0",
+    "typescript": "~5.7.2",
+    "unzipper": "^0.12.3",
+    "vite": "^6.0.7"
+  },
+  "devDependencies": {
+    "@types/react": "^18.3.31",
+    "@types/react-dom": "^18.3.7",
+    "autoprefixer": "^10.4.20",
+    "electron": "^45.2.3",
+    "electron-builder": "^26.18.0",
+    "postcss": "^8.4.49",
+    "tailwindcss": "^3.4.17"
+  },
+  "overrides": {
+    "app-builder-lib": {
+      "minimatch": "^11.0.1",
+      "@electron/universal": {
+        "minimatch": "^11.0.1"
+      }
+    }
+  },
+  "build": {
+    "appId": "com.universitytutor.ai",
+    "productName": "University Tutor AI",
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "desktop/**",
+      "server/**",
+      "dist/**",
+      "package.json",
+      "!node_modules/**"
+    ],
+    "asarUnpack": [
+      "server/**",
+      "dist/**"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "public/tutor-app.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  }
+}

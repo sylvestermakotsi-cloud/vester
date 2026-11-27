@@ -1,0 +1,761 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+
+async function availablePort() {
+  const probe = createServer()
+  await new Promise((resolve, reject) => {
+    probe.once('error', reject)
+    probe.listen(0, '127.0.0.1', resolve)
+  })
+  const { port } = probe.address()
+  await new Promise((resolve, reject) => probe.close((error) => error ? reject(error) : resolve()))
+  return port
+}
+
+test('auth routes, video search, and SPA links work without optional providers', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vester-auth-api-'))
+  const port = await availablePort()
+  const baseUrl = `http://127.0.0.1:${port}`
+  const insecureProductionServer = spawn(process.execPath, [join(process.cwd(), 'server', 'index.js')], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'production',
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      JWT_SECRET: 'isolated-auth-api-test-secret',
+      APP_URL: 'http://example.test',
+      TUTOR_ENV_FILE: join(directory, 'missing.env'),
+      DATABASE_PATH: join(directory, 'production-check.sqlite'),
+      DOCUMENT_STORAGE_PATH: join(directory, 'production-check-documents'),
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let productionCheckOutput = ''
+  insecureProductionServer.stdout.on('data', (chunk) => { productionCheckOutput += chunk })
+  insecureProductionServer.stderr.on('data', (chunk) => { productionCheckOutput += chunk })
+  const productionExitCode = await new Promise((resolve) => insecureProductionServer.once('close', resolve))
+  assert.notEqual(productionExitCode, 0)
+  assert.match(productionCheckOutput, /APP_URL must be an HTTPS URL in production/)
+  const server = spawn(process.execPath, [join(process.cwd(), 'server', 'index.js')], {
+    cwd: process.cwd(),
+    env: {
+      ...process.env,
+      NODE_ENV: 'development',
+      HOST: '127.0.0.1',
+      PORT: String(port),
+      JWT_SECRET: 'isolated-auth-api-test-secret',
+      TUTOR_ENV_FILE: join(directory, 'missing.env'),
+      DATABASE_PATH: join(directory, 'data', 'test.sqlite'),
+      DOCUMENT_STORAGE_PATH: join(directory, 'documents'),
+      OPENAI_API_KEY: '',
+      RESEND_API_KEY: '',
+      TIMED_CAT_MAINTENANCE_INTERVAL_MS: '50',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  })
+  let serverOutput = ''
+  server.stdout.on('data', (chunk) => { serverOutput += chunk })
+  server.stderr.on('data', (chunk) => { serverOutput += chunk })
+
+  try {
+    let ready = false
+    for (let attempt = 0; attempt < 80; attempt += 1) {
+      if (server.exitCode !== null) throw new Error(`API exited before becoming ready: ${serverOutput}`)
+      try {
+        const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
+        if (response.ok) {
+          ready = true
+          const health = await response.json()
+          assert.equal(health.features.communityChat, true)
+          assert.equal(health.features.superAdminSchoolProvisioning, true)
+          break
+        }
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 500))
+      }
+    }
+    assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
+    const appResponse = await fetch(baseUrl)
+    assert.equal(appResponse.status, 200)
+    assert.match(appResponse.headers.get('content-security-policy') || '', /https:\/\/phet\.colorado\.edu/)
+
+    const unauthenticatedVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=biology`)
+    assert.equal(unauthenticatedVideoSearch.status, 401)
+    assert.equal((await fetch(`${baseUrl}/api/companion/context`)).status, 401)
+    assert.equal((await fetch(`${baseUrl}/api/companion/answer`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'What is my study plan?' }),
+    })).status, 401)
+
+    const registration = await fetch(`${baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'learner@example.test', password: 'secure-test-password', displayName: 'Test Learner' }),
+    })
+    assert.equal(registration.status, 201)
+    const account = await registration.json()
+    assert.equal(account.user.emailVerified, false)
+    assert.equal(account.emailVerificationSent, false)
+    assert.match(account.emailVerificationMessage, /not configured/i)
+
+    const sessionCookie = registration.headers.get('set-cookie').split(';', 1)[0]
+    const apiRequest = (path, cookie, method = 'GET', body) => fetch(`${baseUrl}/api${path}`, {
+      method,
+      headers: {
+        Cookie: cookie,
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+    const profileImageData = 'data:image/jpeg;base64,/9j/2Q=='
+    const profileUpdate = await apiRequest('/profile', sessionCookie, 'PATCH', { profileImageData })
+    assert.equal(profileUpdate.status, 200, await profileUpdate.text())
+    assert.equal((await apiRequest('/me', sessionCookie)).status, 200)
+    assert.equal((await (await apiRequest('/me', sessionCookie)).json()).user.profileImageData, profileImageData)
+    assert.equal((await apiRequest('/profile', sessionCookie, 'PATCH', { profileImageData: 'data:image/svg+xml;base64,PHN2Zz4=' })).status, 400)
+    const secondSession = await apiRequest('/auth/login', '', 'POST', { email: 'learner@example.test', password: 'secure-test-password' })
+    assert.equal(secondSession.status, 200)
+    const secondSessionCookie = secondSession.headers.get('set-cookie').split(';', 1)[0]
+    const passwordBeforeChangeDb = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const passwordBeforeChange = passwordBeforeChangeDb.prepare('SELECT password_hash FROM users WHERE email = ?').get('learner@example.test').password_hash
+    passwordBeforeChangeDb.close()
+    const passwordUpdate = await apiRequest('/auth/password/change', sessionCookie, 'POST', { currentPassword: 'secure-test-password', newPassword: 'new-secure-password' })
+    assert.equal(passwordUpdate.status, 200, await passwordUpdate.text())
+    assert.equal((await apiRequest('/access', sessionCookie)).status, 200)
+    assert.equal((await apiRequest('/access', secondSessionCookie)).status, 401)
+    const updatedPassword = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.notEqual(updatedPassword.prepare('SELECT password_hash FROM users WHERE email = ?').get('learner@example.test').password_hash, passwordBeforeChange)
+    updatedPassword.close()
+    const librarySearch = await apiRequest('/library/search?q=biology', sessionCookie)
+    assert.equal(librarySearch.status, 200)
+    assert.equal((await librarySearch.json()).query, 'biology')
+    const selfReportedActivity = await apiRequest('/progress/activities', sessionCookie, 'POST', {
+      activityType: 'study_practice',
+      title: 'Cell biology practice',
+      score: 3,
+      maxScore: 4,
+      itemCount: 4,
+      sourceId: 'practice-session-1',
+      completed: true,
+    })
+    assert.equal(selfReportedActivity.status, 201)
+    assert.equal((await selfReportedActivity.json()).activities[0].verification_status, 'recorded')
+    const invalidActivity = await apiRequest('/progress/activities', sessionCookie, 'POST', {
+      activityType: 'study_practice',
+      score: 5,
+      maxScore: 4,
+    })
+    assert.equal(invalidActivity.status, 400)
+    const registerUser = async (email, role) => {
+      const response = await apiRequest('/auth/register', '', 'POST', { email, password: 'secure-test-password', displayName: role, role })
+      assert.equal(response.status, 201)
+      const payload = await response.json()
+      return {
+        user: payload.user,
+        role: payload.role,
+        cookie: response.headers.get('set-cookie').split(';', 1)[0],
+      }
+    }
+
+    const teacher = await registerUser('teacher@example.test', 'teacher')
+    const parent = await registerUser('parent@example.test', 'parent')
+    const administrator = await registerUser('school-admin@example.test', 'student')
+    const unlinkedStudent = await registerUser('unlinked-student@example.test', 'student')
+    const classmate = await registerUser('classmate@example.test', 'student')
+    assert.equal(teacher.role, 'teacher')
+    assert.equal(parent.role, 'parent')
+    const privateNote = await apiRequest('/notes', classmate.cookie, 'POST', {
+      title: 'Private classmate note',
+      content: 'This note belongs only to the classmate.',
+    })
+    assert.equal(privateNote.status, 201)
+    const learnerContext = await apiRequest('/companion/context', sessionCookie)
+    assert.equal(learnerContext.status, 200)
+    assert.equal(JSON.stringify(await learnerContext.json()).includes('Private classmate note'), false)
+
+    assert.equal((await apiRequest('/intelligence/profile', sessionCookie)).status, 200)
+    const evidenceResponse = await apiRequest('/intelligence/evidence', sessionCookie, 'POST', {
+      evidenceType: 'assessment', title: 'Fractions assessment', summary: 'Demonstrated fraction comparison.', score: 8, maxScore: 10, confidence: 0.8,
+    })
+    assert.equal(evidenceResponse.status, 201)
+    const memoryResponse = await apiRequest('/intelligence/memory', sessionCookie, 'POST', {
+      memoryType: 'goal', content: 'Improve fractions accuracy.', confidence: 0.9,
+    })
+    assert.equal(memoryResponse.status, 201)
+    const taskResponse = await apiRequest('/intelligence/tasks', sessionCookie, 'POST', {
+      taskType: 'revision', title: 'Review fractions', details: { durationMinutes: 15 },
+    })
+    assert.equal(taskResponse.status, 201)
+    const syncResponse = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
+      deviceId: 'test-device', operation: 'upsert', entityType: 'task', entityId: 'local-task-1', payload: { title: 'Offline revision' },
+    })
+    assert.equal(syncResponse.status, 202)
+    assert.equal((await apiRequest('/intelligence/profile', sessionCookie)).status, 200)
+    assert.equal((await apiRequest('/privacy/export', sessionCookie)).status, 200)
+    const classmateContext = await apiRequest('/companion/context', classmate.cookie)
+    assert.equal(JSON.stringify(await classmateContext.json()).includes('Private classmate note'), true)
+    const ownStudyQuestion = await apiRequest('/companion/answer', sessionCookie, 'POST', {
+      question: 'What is my study plan?',
+    })
+    assert.equal(ownStudyQuestion.status, 503)
+    const privateDetailsRequest = await apiRequest('/companion/answer', sessionCookie, 'POST', {
+      question: 'What are my teacher details and email?',
+    })
+    assert.equal(privateDetailsRequest.status, 200)
+    assert.match((await privateDetailsRequest.json()).answer, /can’t provide private details/i)
+    for (const accountWithRole of [teacher, parent, administrator, unlinkedStudent]) {
+      const accessResponse = await apiRequest('/access', accountWithRole.cookie)
+      assert.equal(accessResponse.status, 200)
+      const access = await accessResponse.json()
+      assert.ok(access.memberships.some((membership) => membership.institution_id === 'default-tutor-community' && membership.role === accountWithRole.role))
+    }
+    const invalidRoleRegistration = await apiRequest('/auth/register', '', 'POST', {
+      email: 'invalid-role@example.test',
+      password: 'secure-test-password',
+      role: 'administrator',
+    })
+    assert.equal(invalidRoleRegistration.status, 400)
+    const platformAdmin = await registerUser('platform-admin@example.test', 'student')
+    const accessDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    accessDatabase.prepare("UPDATE institution_memberships SET role = 'super_admin' WHERE institution_id = 'default-tutor-community' AND user_id = ?").run(platformAdmin.user.id)
+    accessDatabase.close()
+    const testingAccess = await apiRequest('/access', sessionCookie)
+    const testingAccessData = await testingAccess.json()
+    assert.equal(testingAccessData.aiAccess.unrestricted, true)
+    assert.equal(testingAccessData.aiAccess.trialDays, 30)
+    assert.equal((await apiRequest('/assessments', sessionCookie)).status, 200)
+    const hostedMode = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'hosted' })
+    assert.equal(hostedMode.status, 200)
+    assert.equal((await hostedMode.json()).aiAccess.mode, 'hosted')
+    assert.equal((await apiRequest('/assessments', sessionCookie)).status, 402)
+    assert.equal((await apiRequest('/chat/rooms', sessionCookie)).status, 402)
+    assert.equal((await apiRequest('/student/class-cats', sessionCookie)).status, 402)
+    assert.equal((await apiRequest('/chat/rooms', teacher.cookie)).status, 402)
+    assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie)).status, 402)
+    const expiredTrialDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    expiredTrialDatabase.prepare("UPDATE subscription_entitlements SET state = 'TRIAL_ACTIVE', trial_started_at = ?, trial_ends_at = ? WHERE user_id = ?")
+      .run(new Date(Date.now() - 31 * 24 * 60 * 60 * 1000).toISOString(), new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString(), account.user.id)
+    expiredTrialDatabase.close()
+    assert.equal((await apiRequest('/assessments', sessionCookie)).status, 402)
+    assert.equal((await apiRequest('/notes', sessionCookie)).status, 200)
+    const testingMode = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'testing' })
+    assert.equal(testingMode.status, 200)
+    assert.equal((await apiRequest('/assessments', sessionCookie)).status, 200)
+    assert.equal((await apiRequest('/chat/rooms', teacher.cookie)).status, 200)
+    const managedTeacher = await apiRequest('/super-admin/users', platformAdmin.cookie, 'POST', {
+      email: 'managed-teacher@example.test',
+      password: 'secure-test-password',
+      displayName: 'Managed Teacher',
+      role: 'teacher',
+    })
+    assert.equal(managedTeacher.status, 201)
+    const managedTeacherLogin = await apiRequest('/auth/login', '', 'POST', {
+      email: 'managed-teacher@example.test',
+      password: 'secure-test-password',
+    })
+    assert.equal(managedTeacherLogin.status, 200)
+    const managedTeacherCookie = managedTeacherLogin.headers.get('set-cookie').split(';', 1)[0]
+    const managedTeacherAccess = await apiRequest('/access', managedTeacherCookie)
+    assert.ok((await managedTeacherAccess.json()).memberships.some((membership) => membership.institution_id === 'default-tutor-community' && membership.role === 'teacher'))
+    const invalidManagedRole = await apiRequest('/super-admin/users', platformAdmin.cookie, 'POST', {
+      email: 'invalid-managed-role@example.test',
+      password: 'secure-test-password',
+      role: 'not-a-role',
+    })
+    assert.equal(invalidManagedRole.status, 400)
+    const createdSchoolResponse = await apiRequest('/super-admin/institutions', platformAdmin.cookie, 'POST', {
+      name: 'Super Admin Primary',
+      educationSector: 'primary',
+      countryCode: 'KE',
+      timezone: 'Africa/Nairobi',
+      adminName: 'Primary School Admin',
+      adminEmail: 'primary-admin@example.test',
+      adminPassword: 'secure-school-password',
+    })
+    assert.equal(createdSchoolResponse.status, 201)
+    const createdSchool = await createdSchoolResponse.json()
+    assert.equal(createdSchool.institution.education_sector, 'primary')
+    assert.equal(createdSchool.administrator.email, 'primary-admin@example.test')
+    const schoolAdminAccess = await apiRequest('/access', (await (async () => {
+      const login = await apiRequest('/auth/login', '', 'POST', {
+        email: 'primary-admin@example.test',
+        password: 'secure-school-password',
+      })
+      assert.equal(login.status, 200)
+      return login.headers.get('set-cookie').split(';', 1)[0]
+    })()))
+    assert.equal(schoolAdminAccess.status, 200)
+    assert.ok((await schoolAdminAccess.json()).memberships.some((membership) =>
+      membership.institution_id === createdSchool.institution.id && membership.role === 'administrator'))
+    const superAdminOverviewResponse = await apiRequest('/super-admin/overview', platformAdmin.cookie)
+    assert.equal(superAdminOverviewResponse.status, 200)
+    const superAdminOverview = await superAdminOverviewResponse.json()
+    assert.ok(superAdminOverview.metrics.users >= 5)
+    assert.equal(superAdminOverview.operations.schemaVersion, '033')
+    assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
+    assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
+    assert.ok(Array.isArray(superAdminOverview.activity))
+    const searchedAccountsResponse = await apiRequest('/super-admin/users?q=managed-teacher%40example.test', platformAdmin.cookie)
+    assert.equal(searchedAccountsResponse.status, 200)
+    assert.equal((await searchedAccountsResponse.json()).users[0].email, 'managed-teacher@example.test')
+    assert.equal((await apiRequest('/super-admin/users?q=managed-teacher%40example.test', managedTeacherCookie)).status, 403)
+
+    const institutionResponse = await apiRequest('/institutions', administrator.cookie, 'POST', {
+      name: 'Test Primary School',
+      educationSector: 'primary',
+    })
+    assert.equal(institutionResponse.status, 201)
+    const institutionId = (await institutionResponse.json()).institution.id
+    const institutionSettings = await apiRequest(`/institutions/${institutionId}`, administrator.cookie, 'PATCH', { educationSector: 'primary' })
+    assert.equal(institutionSettings.status, 200)
+    assert.equal((await institutionSettings.json()).institution.education_sector, 'primary')
+    assert.equal((await apiRequest(`/institutions/${institutionId}`, parent.cookie, 'PATCH', { studentChatEnabled: false })).status, 403)
+    assert.equal((await apiRequest(`/institutions/${institutionId}`, parent.cookie, 'PATCH', { educationSector: 'university' })).status, 403)
+    for (const [member, role] of [[teacher, 'teacher'], [parent, 'parent'], [{ user: account.user }, 'student'], [unlinkedStudent, 'student'], [classmate, 'student']]) {
+      const memberResponse = await apiRequest(`/institutions/${institutionId}/members`, administrator.cookie, 'POST', { email: member.user.email, role })
+      assert.equal(memberResponse.status, 201)
+    }
+    const invalidMembershipRole = await apiRequest(`/institutions/${institutionId}/members`, administrator.cookie, 'POST', {
+      email: teacher.user.email,
+      role: 'not-a-role',
+    })
+    assert.equal(invalidMembershipRole.status, 400)
+    const blockedLearning = await apiRequest('/dashboard', sessionCookie)
+    assert.equal(blockedLearning.status, 403)
+    assert.match((await blockedLearning.json()).error, /teacher access is required/i)
+    assert.equal((await apiRequest('/me', sessionCookie)).status, 200)
+    const classResponse = await apiRequest(`/institutions/${institutionId}/classes`, administrator.cookie, 'POST', {
+      name: 'Primary Class 4',
+      academicLevel: 'Class 4',
+      teacherUserId: teacher.user.id,
+    })
+    assert.equal(classResponse.status, 201)
+    const classId = (await classResponse.json()).class.id
+    const institutionClasses = await apiRequest(`/institutions/${institutionId}/classes`, administrator.cookie)
+    assert.equal((await institutionClasses.json()).classes[0].teacher_user_id, teacher.user.id)
+    const reassignedClass = await apiRequest(`/institutions/${institutionId}/classes/${classId}`, administrator.cookie, 'PATCH', { teacherUserId: teacher.user.id })
+    assert.equal(reassignedClass.status, 200)
+    assert.equal((await reassignedClass.json()).class.teacher_user_id, teacher.user.id)
+    const institutionStudentProgress = await apiRequest(`/institutions/${institutionId}/students/${account.user.id}/progress`, administrator.cookie)
+    assert.equal(institutionStudentProgress.status, 200)
+    assert.equal((await institutionStudentProgress.json()).learner.id, account.user.id)
+    assert.equal((await apiRequest(`/institutions/${institutionId}/students/${unlinkedStudent.user.id}/progress`, parent.cookie)).status, 403)
+    const rosterResponse = await apiRequest(`/institutions/${institutionId}/classes/${classId}/students`, administrator.cookie, 'POST', {
+      studentUserId: account.user.id,
+    })
+    assert.equal(rosterResponse.status, 201)
+    const secondRosterResponse = await apiRequest(`/institutions/${institutionId}/classes/${classId}/students`, administrator.cookie, 'POST', {
+      studentUserId: classmate.user.id,
+    })
+    assert.equal(secondRosterResponse.status, 201)
+    const otherClassResponse = await apiRequest(`/institutions/${institutionId}/classes`, administrator.cookie, 'POST', {
+      name: 'Primary Class 5',
+      academicLevel: 'Class 5',
+      teacherUserId: teacher.user.id,
+    })
+    assert.equal(otherClassResponse.status, 201)
+    const otherClassId = (await otherClassResponse.json()).class.id
+    const createAssignment = (targetClassId, title, status = 'published') => apiRequest('/assignments', teacher.cookie, 'POST', {
+      classId: targetClassId,
+      title,
+      instructions: `Instructions for ${title}`,
+      status,
+    })
+    const visibleAssignmentResponse = await createAssignment(classId, 'Class 4 published work')
+    assert.equal(visibleAssignmentResponse.status, 201)
+    const visibleAssignment = (await visibleAssignmentResponse.json()).assignment
+    assert.equal((await createAssignment(classId, 'Class 4 draft work', 'draft')).status, 201)
+    const otherClassAssignmentResponse = await createAssignment(otherClassId, 'Class 5 published work')
+    assert.equal(otherClassAssignmentResponse.status, 201)
+    const otherClassAssignment = (await otherClassAssignmentResponse.json()).assignment
+    const learnerAssignmentsResponse = await apiRequest('/assignments', sessionCookie)
+    assert.equal(learnerAssignmentsResponse.status, 200)
+    const learnerAssignments = (await learnerAssignmentsResponse.json()).assignments
+    assert.deepEqual(learnerAssignments.map((assignment) => assignment.title), ['Class 4 published work'])
+    assert.equal(learnerAssignments[0].submission_status, null)
+    const classmateAssignments = await apiRequest('/assignments', classmate.cookie)
+    assert.deepEqual((await classmateAssignments.json()).assignments.map((assignment) => assignment.title), ['Class 4 published work'])
+    const parentAssignments = await apiRequest('/assignments', parent.cookie)
+    assert.deepEqual((await parentAssignments.json()).assignments, [])
+    const teacherAssignments = await apiRequest('/assignments', teacher.cookie)
+    assert.deepEqual((await teacherAssignments.json()).assignments.map((assignment) => assignment.title).sort(), [
+      'Class 4 draft work',
+      'Class 4 published work',
+      'Class 5 published work',
+    ])
+    const submittedAssignment = await apiRequest(`/assignments/${visibleAssignment.id}/submissions`, sessionCookie, 'POST', {
+      content: 'My response for Class 4.',
+    })
+    assert.equal(submittedAssignment.status, 201)
+    const blockedOtherClassSubmission = await apiRequest(`/assignments/${otherClassAssignment.id}/submissions`, classmate.cookie, 'POST', {
+      content: 'This learner is not in Class 5.',
+    })
+    assert.equal(blockedOtherClassSubmission.status, 403)
+    const assignmentsAfterSubmission = await apiRequest('/assignments', sessionCookie)
+    const savedSubmission = (await assignmentsAfterSubmission.json()).assignments[0]
+    assert.equal(savedSubmission.submission_status, 'submitted')
+    assert.ok(savedSubmission.submitted_at)
+    const monthlyBills = await apiRequest(`/super-admin/monthly-bills?institutionId=${institutionId}`, platformAdmin.cookie)
+    assert.equal(monthlyBills.status, 200)
+    assert.equal((await monthlyBills.json()).eligibleStudentCount, 3)
+    const unauthorizedBill = await apiRequest('/super-admin/monthly-bills', teacher.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'November tuition',
+      amountMinor: 250000,
+      dueAt: '2026-11-30',
+    })
+    assert.equal(unauthorizedBill.status, 403)
+    const invalidBillDate = await apiRequest('/super-admin/monthly-bills', platformAdmin.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'Invalid due date',
+      amountMinor: 250000,
+      dueAt: '2026-02-31',
+    })
+    assert.equal(invalidBillDate.status, 400)
+    const createdBillResponse = await apiRequest('/super-admin/monthly-bills', platformAdmin.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'November tuition',
+      description: 'November tuition charge',
+      amountMinor: 250000,
+      dueAt: '2026-11-30',
+    })
+    const createdBillPayload = await createdBillResponse.json()
+    assert.equal(createdBillResponse.status, 201, JSON.stringify(createdBillPayload))
+    const duplicateBill = await apiRequest('/super-admin/monthly-bills', platformAdmin.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'Duplicate November tuition',
+      amountMinor: 250000,
+      dueAt: '2026-11-30',
+    })
+    assert.equal(duplicateBill.status, 409)
+    const postedBillResponse = await apiRequest(`/super-admin/monthly-bills/${createdBillPayload.bill.id}/post`, platformAdmin.cookie, 'POST')
+    const postedBill = await postedBillResponse.json()
+    assert.equal(postedBillResponse.status, 200, JSON.stringify(postedBill))
+    assert.equal(postedBill.studentCount, 3)
+    assert.equal((await apiRequest(`/super-admin/monthly-bills/${createdBillPayload.bill.id}/post`, platformAdmin.cookie, 'POST')).status, 409)
+    const studentStatement = await apiRequest(`/billing/overview?institutionId=${institutionId}`, sessionCookie)
+    assert.equal(studentStatement.status, 200)
+    const statementPayload = await studentStatement.json()
+    assert.equal(statementPayload.accounts.length, 1)
+    assert.equal(statementPayload.accounts[0].assessed_minor, 250000)
+    assert.match(statementPayload.accounts[0].category_name, /2026-11.*November tuition/)
+    const postedBillList = await apiRequest(`/super-admin/monthly-bills?institutionId=${institutionId}`, platformAdmin.cookie)
+    const postedBillSummary = (await postedBillList.json()).bills[0]
+    assert.equal(postedBillSummary.status, 'posted')
+    assert.equal(postedBillSummary.student_count, 3)
+    assert.equal(postedBillSummary.outstanding_minor, 750000)
+    const linkStatus = await apiRequest('/school/link-status', sessionCookie)
+    assert.deepEqual((await linkStatus.json()).teacherLinked, true)
+    assert.equal((await apiRequest('/dashboard', sessionCookie)).status, 200)
+    const classPeople = await apiRequest('/chat/people', sessionCookie)
+    assert.deepEqual((await classPeople.json()).people.map((person) => person.id).sort(), [teacher.user.id, classmate.user.id].sort())
+    assert.equal((await apiRequest('/chat/people', parent.cookie)).status, 403)
+    const teacherClasses = await apiRequest('/teacher/classes', teacher.cookie)
+    assert.equal(teacherClasses.status, 200)
+    const assignedClasses = (await teacherClasses.json()).classes
+    assert.equal(assignedClasses[0].student_count, 2)
+    assert.equal(assignedClasses[0].students[0].display_name, 'Test Learner')
+    const directRoomResponse = await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [teacher.user.id] })
+    assert.equal(directRoomResponse.status, 201)
+    const directRoom = (await directRoomResponse.json()).room
+    const duplicateDirectRoom = await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [teacher.user.id] })
+    assert.equal((await duplicateDirectRoom.json()).room.id, directRoom.id)
+    assert.equal((await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [unlinkedStudent.user.id] })).status, 403)
+    const sentChatMessage = await apiRequest(`/chat/rooms/${directRoom.id}/messages`, sessionCookie, 'POST', { content: 'Could you explain this topic?' })
+    assert.equal(sentChatMessage.status, 201)
+    const teacherChatRooms = await apiRequest('/chat/rooms', teacher.cookie)
+    assert.equal((await teacherChatRooms.json()).rooms[0].id, directRoom.id)
+    assert.equal((await apiRequest('/chat/unread', teacher.cookie).then((response) => response.json())).unread, 1)
+    const teacherMessages = await apiRequest(`/chat/rooms/${directRoom.id}/messages?after=0`, teacher.cookie)
+    assert.equal((await teacherMessages.json()).messages[0].content, 'Could you explain this topic?')
+    assert.equal((await apiRequest('/chat/unread', teacher.cookie).then((response) => response.json())).unread, 0)
+    const uploadedChatFile = await fetch(`${baseUrl}/api/chat/rooms/${directRoom.id}/attachments`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/pdf', 'X-File-Name': 'study-notes.pdf' },
+      body: Buffer.from('%PDF-1.4 chat attachment'),
+    })
+    assert.equal(uploadedChatFile.status, 201, await uploadedChatFile.text())
+    const studentChatMessages = await apiRequest(`/chat/rooms/${directRoom.id}/messages?after=0`, sessionCookie)
+    const studentChatMessagesPayload = await studentChatMessages.json()
+    const attachmentMessage = studentChatMessagesPayload.messages.find((message) => message.attachment_name === 'study-notes.pdf')
+    assert.ok(attachmentMessage, JSON.stringify(studentChatMessagesPayload))
+    const sharedFile = await apiRequest(`/chat/attachments/${attachmentMessage.attachment_id}`, teacher.cookie)
+    assert.equal(sharedFile.status, 200)
+    assert.equal(await sharedFile.text(), '%PDF-1.4 chat attachment')
+    assert.equal((await apiRequest(`/chat/attachments/${attachmentMessage.attachment_id}`, parent.cookie)).status, 403)
+    const groupRoomResponse = await apiRequest('/chat/rooms', teacher.cookie, 'POST', {
+      memberIds: [account.user.id, classmate.user.id],
+      title: 'Math study group',
+    })
+    assert.equal(groupRoomResponse.status, 201)
+    const groupRoom = (await groupRoomResponse.json()).room
+    const groupRoomsForStudent = await apiRequest('/chat/rooms', sessionCookie)
+    assert.ok((await groupRoomsForStudent.json()).rooms.some((room) => room.id === groupRoom.id && room.title === 'Math study group'))
+    assert.equal((await apiRequest(`/chat/rooms/${groupRoom.id}/messages`, parent.cookie)).status, 403)
+    const startedCall = await apiRequest(`/chat/rooms/${directRoom.id}/call`, teacher.cookie, 'POST', {})
+    assert.equal(startedCall.status, 200)
+    const studentCall = await apiRequest(`/chat/rooms/${directRoom.id}/call`, sessionCookie, 'POST', {})
+    assert.ok((await studentCall.json()).participants.some((participant) => participant.id === teacher.user.id))
+    const callOffer = await apiRequest(`/chat/rooms/${directRoom.id}/signals`, teacher.cookie, 'POST', {
+      targetId: account.user.id,
+      type: 'offer',
+      payload: { type: 'offer', sdp: 'test-offer' },
+    })
+    assert.equal(callOffer.status, 201)
+    const receivedSignal = await apiRequest(`/chat/rooms/${directRoom.id}/signals?after=0`, sessionCookie)
+    assert.equal((await receivedSignal.json()).signals[0].sender_id, teacher.user.id)
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/call`, teacher.cookie, 'DELETE')).status, 200)
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/call`, sessionCookie, 'DELETE')).status, 200)
+    const restrictedChatSettings = await apiRequest(`/institutions/${institutionId}`, administrator.cookie, 'PATCH', { studentChatEnabled: false })
+    assert.equal(restrictedChatSettings.status, 200)
+    assert.equal((await restrictedChatSettings.json()).institution.student_chat_enabled, 0)
+    const studentAccessAfterRestriction = await apiRequest('/access', sessionCookie)
+    assert.equal((await studentAccessAfterRestriction.json()).memberships.find((membership) => membership.institution_id === institutionId).student_chat_enabled, 0)
+    assert.equal((await apiRequest('/chat/people', sessionCookie)).status, 403)
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/messages`, sessionCookie, 'POST', { content: 'This message must be blocked.' })).status, 403)
+    assert.equal((await apiRequest('/chat/rooms', sessionCookie)).status, 403)
+    const restoredChatSettings = await apiRequest(`/institutions/${institutionId}`, administrator.cookie, 'PATCH', { studentChatEnabled: true })
+    assert.equal(restoredChatSettings.status, 200)
+    assert.equal((await apiRequest('/chat/people', sessionCookie)).status, 200)
+    const sessionStart = new Date(Date.now() + 60 * 60_000).toISOString()
+    const scheduledClass = await apiRequest(`/classes/${classId}/online-classes`, teacher.cookie, 'POST', {
+      title: 'Fractions review',
+      description: 'Bring your workbook.',
+      startsAt: sessionStart,
+      durationMinutes: 45,
+      meetingUrl: 'https://meet.example.test/fractions',
+    })
+    assert.equal(scheduledClass.status, 201)
+    const scheduledClassPayload = await scheduledClass.json()
+    assert.equal((await apiRequest(`/classes/${classId}/online-classes`, parent.cookie, 'POST', {
+      title: 'Unauthorized class',
+      startsAt: sessionStart,
+      durationMinutes: 45,
+      meetingUrl: 'https://meet.example.test/other',
+    })).status, 403)
+    const attendanceStudent = await registerUser('attendance-student@example.test', 'student')
+    assert.equal((await apiRequest(`/institutions/${institutionId}/members`, administrator.cookie, 'POST', {
+      email: attendanceStudent.user.email,
+      role: 'student',
+    })).status, 201)
+    assert.equal((await apiRequest(`/institutions/${institutionId}/classes/${classId}/students`, administrator.cookie, 'POST', {
+      studentUserId: attendanceStudent.user.id,
+    })).status, 201)
+    const attendanceDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    attendanceDatabase.prepare('UPDATE institution_online_classes SET starts_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 60_000).toISOString(), scheduledClassPayload.session.id)
+    attendanceDatabase.close()
+    const studentSessions = await apiRequest('/online-classes', sessionCookie)
+    assert.equal((await studentSessions.json()).sessions[0].title, 'Fractions review')
+    const onlineSessionId = scheduledClassPayload.session.id
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/start`, parent.cookie, 'POST')).status, 403)
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/join`, sessionCookie, 'POST')).status, 409)
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/start`, teacher.cookie, 'POST')).status, 200)
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/join`, sessionCookie, 'POST')).status, 200)
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/join`, classmate.cookie, 'POST')).status, 200)
+    const seededAttendance = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    seededAttendance.prepare(`UPDATE institution_online_classes SET teacher_seconds = 1000, teacher_last_seen_at = ? WHERE id = ?`)
+      .run(new Date().toISOString(), onlineSessionId)
+    seededAttendance.prepare(`UPDATE institution_online_class_attendance SET attended_seconds = ?, last_seen_at = ?
+      WHERE session_id = ? AND student_user_id = ?`)
+      .run(700, new Date().toISOString(), onlineSessionId, account.user.id)
+    seededAttendance.prepare(`UPDATE institution_online_class_attendance SET attended_seconds = ?, last_seen_at = ?
+      WHERE session_id = ? AND student_user_id = ?`)
+      .run(200, new Date().toISOString(), onlineSessionId, classmate.user.id)
+    seededAttendance.close()
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance/end`, teacher.cookie, 'POST')).status, 200)
+    const attendanceReportResponse = await apiRequest(`/online-classes/${onlineSessionId}/attendance`, teacher.cookie)
+    assert.equal(attendanceReportResponse.status, 200)
+    const attendanceReport = await attendanceReportResponse.json()
+    assert.deepEqual(attendanceReport.summary, {
+      total_students: 3,
+      fully_attended: 1,
+      partially_attended: 1,
+      did_not_attend: 1,
+    })
+    const exactlySeventyPercent = attendanceReport.attendance.find((student) => student.student_user_id === account.user.id)
+    assert.equal(exactlySeventyPercent.status, 'fully_attended')
+    assert.equal(exactlySeventyPercent.percentage, 70)
+    const exactlyTwentyPercent = attendanceReport.attendance.find((student) => student.student_user_id === classmate.user.id)
+    assert.equal(exactlyTwentyPercent.status, 'partially_attended')
+    assert.equal(exactlyTwentyPercent.percentage, 20)
+    assert.equal(attendanceReport.attendance.find((student) => student.student_user_id === attendanceStudent.user.id).status, 'did_not_attend')
+    assert.equal((await apiRequest(`/online-classes/${onlineSessionId}/attendance`, sessionCookie)).status, 403)
+    const attendanceNotification = (await apiRequest('/notifications', teacher.cookie).then((response) => response.json())).notifications
+      .find((notification) => notification.resource_id === onlineSessionId)
+    assert.match(attendanceNotification.body, /1 fully attended, 1 partially attended, 1 did not attend/)
+
+    const catQuestions = [
+      { prompt: 'Question one?', options: ['A', 'B', 'C', 'D'], answer: 1, explanation: '' },
+      { prompt: 'Question two?', options: ['A', 'B', 'C', 'D'], answer: 0, explanation: '' },
+      { prompt: 'Question three?', options: ['A', 'B', 'C', 'D'], answer: 3, explanation: '' },
+    ]
+    const createdCat = await apiRequest(`/classes/${classId}/cats`, teacher.cookie, 'POST', {
+      title: 'Fractions CAT',
+      subject: 'Mathematics',
+      topic: 'Fractions',
+      instructions: 'Choose one answer per question.',
+      durationMinutes: 30,
+      opensAt: new Date(Date.now() - 60_000).toISOString(),
+      questions: catQuestions,
+    })
+    const createdCatPayload = await createdCat.json()
+    assert.equal(createdCat.status, 201, JSON.stringify(createdCatPayload))
+    const catId = createdCatPayload.assessment.id
+    const studentCats = await apiRequest('/student/class-cats', sessionCookie)
+    assert.equal((await studentCats.json()).assessments[0].state, 'available')
+    const unlinkedCats = await apiRequest('/student/class-cats', unlinkedStudent.cookie)
+    assert.equal(unlinkedCats.status, 403)
+    const startedCat = await apiRequest(`/class-cats/${catId}/start`, sessionCookie, 'POST')
+    assert.equal(startedCat.status, 201)
+    const attemptId = (await startedCat.json()).attempt.id
+    const activeCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
+    const activeCatPayload = await activeCat.json()
+    assert.equal(activeCatPayload.assessment.questions.length, 3)
+    assert.equal('answer' in activeCatPayload.assessment.questions[0], false)
+    const savedCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie, 'PATCH', { answers: { '0': 1, '1': 0, '2': 3 } })
+    assert.equal(savedCat.status, 200)
+    const database = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    database.prepare("UPDATE timed_class_attempts SET started_at = datetime('now', '-31 minutes') WHERE id = ?").run(attemptId)
+    database.close()
+    let markedInBackground = null
+    for (let attempt = 0; attempt < 50; attempt += 1) {
+      const markedDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+      markedInBackground = markedDatabase.prepare('SELECT submitted_at, score FROM timed_class_attempts WHERE id = ?').get(attemptId)
+      markedDatabase.close()
+      if (markedInBackground.submitted_at) break
+      await new Promise((resolve) => setTimeout(resolve, 100))
+    }
+    assert.ok(markedInBackground.submitted_at)
+    assert.equal(markedInBackground.score, 3)
+    const autoMarkedCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
+    const markedCatPayload = await autoMarkedCat.json()
+    const markedAttempt = markedCatPayload.attempt
+    assert.ok(markedAttempt.submittedAt)
+    assert.equal(markedAttempt.score, 3)
+    assert.equal(markedCatPayload.assessment.questions[0].answer, 1)
+    const duplicateSubmit = await apiRequest(`/class-cat-attempts/${attemptId}/submit`, sessionCookie, 'POST')
+    assert.equal(duplicateSubmit.status, 200)
+    assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie).then((response) => response.json())).assessments[0].completed_attempts, 1)
+    assert.equal((await apiRequest(`/class-cats/${catId}/start`, unlinkedStudent.cookie, 'POST')).status, 403)
+
+    const progressDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    progressDatabase.prepare('INSERT INTO subjects (id, user_id, name) VALUES (?, ?, ?)').run('progress-subject', account.user.id, 'Mathematics')
+    progressDatabase.prepare(`
+      INSERT INTO assessments (id, user_id, subject_id, title, topic, difficulty, duration_minutes, questions_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('progress-assessment', account.user.id, 'progress-subject', 'Fractions practice', 'Fractions', 'Foundational', 15, '[]')
+    progressDatabase.prepare(`
+      INSERT INTO attempts (id, assessment_id, user_id, score, total, submitted_at)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    `).run('progress-attempt', 'progress-assessment', account.user.id, 4, 5)
+    progressDatabase.prepare('INSERT INTO learning_topics (id, subject_id, name) VALUES (?, ?, ?)').run('progress-topic', 'progress-subject', 'Fractions')
+    progressDatabase.prepare(`
+      INSERT INTO learner_mastery (id, user_id, subject_id, topic_id, mastery_score, attempts)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('progress-mastery', account.user.id, 'progress-subject', 'progress-topic', 80, 1)
+    progressDatabase.prepare('INSERT INTO learning_topics (id, subject_id, name, objective) VALUES (?, ?, ?, ?)')
+      .run('foundation-topic', 'progress-subject', 'Number sense', 'Review number relationships')
+    progressDatabase.prepare('INSERT INTO learning_topics (id, subject_id, name, prerequisite_topic_id, objective) VALUES (?, ?, ?, ?, ?)')
+      .run('support-topic', 'progress-subject', 'Fraction operations', 'foundation-topic', 'Add and subtract fractions')
+    progressDatabase.prepare(`
+      INSERT INTO learner_mastery (id, user_id, subject_id, topic_id, mastery_score, attempts)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('foundation-mastery', account.user.id, 'progress-subject', 'foundation-topic', 55, 2)
+    progressDatabase.prepare(`
+      INSERT INTO learner_mastery (id, user_id, subject_id, topic_id, mastery_score, attempts)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run('support-mastery', account.user.id, 'progress-subject', 'support-topic', 22, 1)
+    progressDatabase.close()
+
+    assert.equal((await apiRequest('/learning/plan', '')).status, 401)
+    const learningPlanResponse = await apiRequest('/learning/plan', sessionCookie)
+    assert.equal(learningPlanResponse.status, 200)
+    const learningPlan = await learningPlanResponse.json()
+    assert.equal(learningPlan.recommendations[0].topic, 'Number sense')
+    const blockedRecommendation = learningPlan.recommendations.find((item) => item.topic === 'Fraction operations')
+    assert.equal(blockedRecommendation.prerequisiteBlocked, true)
+    assert.equal(blockedRecommendation.prerequisite.topic, 'Number sense')
+    assert.equal(blockedRecommendation.nextAction, 'Review Number sense first')
+
+    const teacherProgress = await apiRequest(`/teacher/students/${account.user.id}/progress`, teacher.cookie)
+    assert.equal(teacherProgress.status, 200)
+    const learnerReport = await teacherProgress.json()
+    assert.equal(learnerReport.learner.id, account.user.id)
+    assert.equal(learnerReport.metrics.completedAssessments, 2)
+    assert.equal(learnerReport.metrics.averageScore, 88)
+    assert.equal(learnerReport.recentResults[0].title, 'Fractions practice')
+    assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions CAT' && result.score === 3))
+    assert.ok(learnerReport.mastery.some((item) => item.topic === 'Fractions'))
+    assert.equal((await apiRequest(`/teacher/students/${unlinkedStudent.user.id}/progress`, teacher.cookie)).status, 403)
+
+    const invitationResponse = await apiRequest('/guardian/invitations', sessionCookie, 'POST', {
+      institutionId,
+      guardianEmail: parent.user.email,
+    })
+    assert.equal(invitationResponse.status, 201)
+    const invitationId = (await invitationResponse.json()).invitationId
+    const wrongGuardianResponse = await apiRequest(`/guardian/invitations/${invitationId}`, teacher.cookie, 'POST', { accepted: true })
+    assert.equal(wrongGuardianResponse.status, 404)
+    const acceptedInvitation = await apiRequest(`/guardian/invitations/${invitationId}`, parent.cookie, 'POST', { accepted: true })
+    assert.equal(acceptedInvitation.status, 200)
+    const parentLinks = await apiRequest('/guardian/invitations', parent.cookie)
+    assert.equal((await parentLinks.json()).links.length, 1)
+    const parentProgress = await apiRequest(`/guardian/students/${account.user.id}/progress`, parent.cookie)
+    assert.equal(parentProgress.status, 200)
+    const guardianReport = await parentProgress.json()
+    assert.equal(guardianReport.learner.id, account.user.id)
+    assert.equal(guardianReport.metrics.averageScore, 88)
+    assert.equal((await apiRequest(`/guardian/students/${unlinkedStudent.user.id}/progress`, parent.cookie)).status, 403)
+
+    const invalidVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=a`, {
+      headers: { Cookie: sessionCookie },
+    })
+    assert.equal(invalidVideoSearch.status, 400)
+    assert.match((await invalidVideoSearch.json()).error, /at least two characters/i)
+
+    const resend = await fetch(`${baseUrl}/api/auth/verify-email/resend`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    assert.equal(resend.status, 503)
+    assert.match((await resend.json()).error, /email delivery is not configured/i)
+
+    const resetRequest = await fetch(`${baseUrl}/api/auth/password-reset/request`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'learner@example.test' }),
+    })
+    assert.equal(resetRequest.status, 503)
+
+    const callback = await fetch(`${baseUrl}/api/payments/daraja/callback`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    })
+    assert.equal(callback.status, 503)
+
+    for (const path of ['/verify-email', '/reset-password', '/forgot-password']) {
+      const page = await fetch(`${baseUrl}${path}`)
+      assert.equal(page.status, 200)
+      assert.match(await page.text(), /id="root"/)
+    }
+  } finally {
+    server.kill()
+    if (server.exitCode === null) await new Promise((resolve) => server.once('exit', resolve))
+    await rm(directory, { recursive: true, force: true })
+  }
+})
