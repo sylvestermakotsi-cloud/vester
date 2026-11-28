@@ -17,7 +17,7 @@ Vercel's static Vite deployment does not run `server/index.js`. Without a backen
 
 ## Connect Vercel
 
-In Vercel project settings, add `BACKEND_URL=https://<railway-domain>` for the Production environment, then redeploy. Do not add a trailing path or `/api` to the URL. Ensure `api/[...path].js` is included in the deployed source; a local-only or untracked file is not included in Git-based Vercel deployments. The function forwards API requests and session cookies to Railway.
+In Vercel project settings, add `BACKEND_URL=https://<railway-domain>` for the Production environment, then redeploy. Do not add a trailing path or `/api` to the URL. Ensure the `api/` functions and `vercel.json` are included in the deployed source; a local-only or untracked file is not included in Git-based Vercel deployments. The catch-all function forwards single-segment API paths, and the explicit `/api/:group/:path*` rewrite routes nested paths through `api/proxy.js` to the same handler. Both routes preserve request bodies, response statuses, and session cookies.
 
 Verify nested routes as well as health: `GET /api/health` should return the backend health JSON, and a credential-free `POST /api/auth/register` with `{}` should return a JSON validation error from the app (not Vercel's plain-text `404 NOT_FOUND`). The frontend uses same-origin `/api/...` URLs, so a preview deployment sends requests to that preview's Vercel domain.
 

@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
 import { Readable } from 'node:stream'
-import apiProxy from '../api/[...path].js'
+import apiProxy from '../api/proxy.js'
 
 function invokeProxy({ method = 'GET', url = '/api/health', headers = {}, body = '' } = {}) {
   return new Promise((resolve, reject) => {
@@ -56,7 +56,7 @@ test('Vercel API proxy forwards API requests and session cookies to the backend'
 
   const result = await invokeProxy({
     method: 'POST',
-    url: '/api/auth/login?from=vercel',
+    url: '/api/proxy?__vesterProxyPath=auth%2Flogin&from=vercel',
     headers: { 'content-type': 'application/json', cookie: 'existing=value' },
     body: '{"email":"learner@example.test"}',
   })
@@ -70,9 +70,21 @@ test('Vercel API proxy forwards API requests and session cookies to the backend'
     body: '{"email":"learner@example.test"}',
   })
 
+  const getResult = await invokeProxy({
+    method: 'GET',
+    url: '/api/proxy?__vesterProxyPath=chat%2Fpeople&cursor=next',
+  })
+
+  assert.equal(getResult.statusCode, 201)
+  assert.deepEqual(JSON.parse(getResult.body), {
+    method: 'GET',
+    url: '/api/chat/people?cursor=next',
+    body: '',
+  })
+
   const registration = await invokeProxy({
     method: 'POST',
-    url: '/api/auth/register',
+    url: '/api/proxy?__vesterProxyPath=auth%2Fregister',
     headers: { 'content-type': 'application/json' },
     body: '{"email":"new-learner@example.test","password":"test-only-password","displayName":"Test Learner","role":"student"}',
   })

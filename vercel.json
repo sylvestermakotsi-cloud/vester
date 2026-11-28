@@ -3,6 +3,7 @@
   "buildCommand": "npm run build",
   "outputDirectory": "dist",
   "rewrites": [
+    { "source": "/api/:group/:path*", "destination": "/api/proxy?__vesterProxyPath=:group/:path*" },
     { "source": "/verify-email", "destination": "/" },
     { "source": "/reset-password", "destination": "/" },
     { "source": "/forgot-password", "destination": "/" }

@@ -42,6 +42,18 @@ export default async function apiProxy(req, res) {
   let target
   try {
     target = new URL(req.url || '/', backend.origin)
+    if (target.pathname === '/api/proxy') {
+      const proxyPath = target.searchParams.get('__vesterProxyPath')
+      if (!proxyPath || proxyPath.startsWith('/') || proxyPath.includes('\\') || /[?#]/.test(proxyPath)) {
+        sendError(res, 404, 'This endpoint does not exist.')
+        return
+      }
+
+      const query = new URLSearchParams(target.searchParams)
+      query.delete('__vesterProxyPath')
+      target = new URL(`/api/${proxyPath}`, backend.origin)
+      target.search = query.toString()
+    }
   } catch (error) {
     console.error('Could not construct the app API URL:', error)
     sendError(res, 400, 'The app API request URL is invalid.')
