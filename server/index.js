@@ -19,7 +19,11 @@ import { calculateRewardPeriod } from './rewards-service.js'
 import { educationExperience, resolveEducationPathway } from './vaea-experience.js'
 import { createAiProvider } from './ai-provider.js'
 import { learnerMemoryPromptContext } from './learner-memory.js'
-import { normalizeTeacherLessonPlan } from './teacher-intelligence.js'
+import {
+  normalizeAssignmentRubric,
+  normalizeTeacherLessonPlan,
+  normalizeTeacherMarkDraft,
+} from './teacher-intelligence.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const envFile = process.env.TUTOR_ENV_FILE || join(root, '.env')
@@ -478,6 +482,13 @@ const assignedTeacherClass = (teacherId, classId) => {
   if (!classRow) throw fail(403, 'Only the currently assigned teacher can access this class.')
   return classRow
 }
+const canReviewAssignment = (userId, assignment) => assignment.created_by === userId
+  || isSuperAdmin(userId)
+  || classTeacherIsCurrent(userId, assignment.class_id)
+  || Boolean(db.prepare(`
+    SELECT 1 FROM institution_memberships
+    WHERE institution_id = ? AND user_id = ? AND role = 'administrator'
+  `).get(assignment.institution_id, userId))
 const studentIsInClass = (studentId, classId) => db.prepare(`
   SELECT 1
   FROM institution_class_students cs
@@ -737,6 +748,7 @@ const premiumLearningPrefixes = [
 const premiumLearningRequest = (method, path) => premiumLearningPrefixes.some((prefix) => path.startsWith(prefix))
   || path === '/api/conversations' || (path === '/api/subjects' && method === 'POST')
   || (path === '/api/teacher/lesson-plans/generate' && method === 'POST')
+  || (method === 'POST' && /^\/api\/assignments\/[^/]+\/submissions\/[^/]+\/ai-mark$/.test(path))
 const freeTrialDays = 30
 const aiAccessMode = () => {
   const configured = db.prepare("SELECT setting_value FROM platform_settings WHERE setting_key = 'ai_access_mode'").get()?.setting_value
@@ -6154,14 +6166,147 @@ const route = async (req, res) => {
     return
   }
   const assignmentAttachmentMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions$/)
+  const assignmentRubricMatch = path.match(/^\/api\/assignments\/([^/]+)\/rubric$/)
+  if (assignmentRubricMatch && ['GET', 'PUT'].includes(method)) {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentRubricMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    if (!canReviewAssignment(user.id, assignment)) {
+      throw fail(403, 'Only the assigned educator or school administrator can manage this rubric.')
+    }
+    if (method === 'GET') {
+      const saved = db.prepare('SELECT * FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
+      send(res, 200, { rubric: saved ? { ...saved, criteria: JSON.parse(saved.criteria_json) } : null })
+      return
+    }
+    const body = await readBody(req)
+    let criteria
+    try {
+      criteria = normalizeAssignmentRubric(body.criteria, Number(assignment.max_score))
+    } catch (error) {
+      throw fail(400, error instanceof Error ? error.message : 'The assignment rubric is invalid.')
+    }
+    const existing = db.prepare('SELECT id FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
+    const rubricId = existing?.id || randomUUID()
+    db.prepare(`
+      INSERT INTO assignment_rubrics (id, assignment_id, created_by, criteria_json)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(assignment_id) DO UPDATE SET
+        created_by = excluded.created_by, criteria_json = excluded.criteria_json,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(rubricId, assignment.id, user.id, JSON.stringify(criteria))
+    recordAudit(user.id, 'assignment.rubric_updated', 'assignment', assignment.id, {
+      criteriaCount: criteria.length,
+      maxScore: Number(assignment.max_score),
+    })
+    send(res, 200, { rubric: { id: rubricId, assignment_id: assignment.id, criteria } })
+    return
+  }
+  const assignmentAiMarkMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions\/([^/]+)\/ai-mark$/)
+  if (assignmentAiMarkMatch && method === 'POST') {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentAiMarkMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    if (!classTeacherIsCurrent(user.id, assignment.class_id)) {
+      throw fail(403, 'Only the currently assigned teacher can request AI marking.')
+    }
+    const body = await readBody(req)
+    if (body.confirmedAiProcessing !== true) {
+      throw fail(400, 'Confirm your institution permits AI processing for this response before continuing.')
+    }
+    const submission = db.prepare(`
+      SELECT submission.*, learner.email AS learner_email
+      FROM assignment_submissions submission
+      JOIN users learner ON learner.id = submission.student_user_id
+      WHERE submission.assignment_id = ? AND submission.student_user_id = ? AND submission.submitted_at IS NOT NULL
+    `).get(assignment.id, assignmentAiMarkMatch[2])
+    if (!submission) throw fail(404, 'Submitted work was not found.')
+    const attachmentCount = db.prepare(`
+      SELECT COUNT(*) AS count FROM assignment_assets
+      WHERE assignment_id = ? AND student_user_id = ?
+    `).get(assignment.id, submission.student_user_id).count
+    if (attachmentCount) throw fail(409, 'This submission includes uploaded files. Review those files manually; AI marking currently supports text-only submissions.')
+    const submissionText = typeof submission.content === 'string' ? submission.content.trim() : ''
+    if (!submissionText) throw fail(409, 'This submission has no written response to mark.')
+    if (submissionText.length > 20000) throw fail(413, 'AI marking supports written responses up to 20,000 characters.')
+    if (/@[A-Z0-9._%+-]+\.[A-Z]{2,}/i.test(submissionText)
+      || (submission.learner_email && submissionText.toLocaleLowerCase().includes(submission.learner_email.toLocaleLowerCase()))) {
+      throw fail(409, 'Remove personal email addresses from the response before requesting AI marking.')
+    }
+    const savedRubric = db.prepare('SELECT * FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
+    if (!savedRubric) throw fail(409, 'Save a rubric for this assignment before requesting AI marking.')
+    let rubric
+    try {
+      rubric = JSON.parse(savedRubric.criteria_json)
+    } catch {
+      throw fail(500, 'The saved rubric could not be read.')
+    }
+    const generated = await aiRequest([
+      {
+        role: 'system',
+        content: 'You assist a teacher by drafting evidence-based marks. You do not publish or finalize marks. Use only the supplied rubric and student response. Award partial credit only when supported by the response. For every criterion, quote a short exact evidence excerpt from the response, or use an empty string if none exists. Return only JSON with criteria [{criterionId, points, evidence, rationale}], feedback, confidence (0 to 1), and uncertainties (array of strings).',
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          assignment: { title: assignment.title, instructions: assignment.instructions, maximumScore: Number(assignment.max_score) },
+          rubric,
+          studentResponse: submissionText,
+        }),
+      },
+    ], { userId: user.id, purpose: 'teacher_assignment_marking', json: true })
+    let draft
+    try {
+      draft = normalizeTeacherMarkDraft(JSON.parse(generated), rubric, submissionText)
+    } catch (error) {
+      throw fail(502, `The AI did not return a reviewable marking draft: ${error instanceof Error ? error.message : 'invalid result'}`)
+    }
+    const draftId = randomUUID()
+    const submissionHash = createHash('sha256').update(submissionText).digest('hex')
+    const rubricHash = createHash('sha256').update(savedRubric.criteria_json).digest('hex')
+    db.prepare(`
+      INSERT INTO assignment_ai_mark_drafts
+        (id, assignment_id, student_user_id, rubric_id, generated_by, submission_sha256, rubric_sha256, draft_json, suggested_score, confidence)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      draftId, assignment.id, submission.student_user_id, savedRubric.id, user.id,
+      submissionHash, rubricHash, JSON.stringify(draft), draft.suggestedScore, draft.confidence,
+    )
+    recordAudit(user.id, 'assignment.ai_mark_draft_generated', 'assignment_submission', assignment.id, {
+      studentId: submission.student_user_id,
+      draftId,
+      teacherConfirmedAiProcessing: true,
+      suggestedScore: draft.suggestedScore,
+      confidence: draft.confidence,
+    })
+    send(res, 201, { aiMarkDraft: { id: draftId, status: 'pending', ...draft } })
+    return
+  }
+  const assignmentMarkDraftMatch = path.match(/^\/api\/assignments\/([^/]+)\/marking-drafts\/([^/]+)$/)
+  if (assignmentMarkDraftMatch && method === 'PATCH') {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentMarkDraftMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    if (!classTeacherIsCurrent(user.id, assignment.class_id)) {
+      throw fail(403, 'Only the currently assigned teacher can review this AI marking draft.')
+    }
+    const result = db.prepare(`
+      UPDATE assignment_ai_mark_drafts
+      SET status = 'dismissed', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND assignment_id = ? AND status = 'pending'
+    `).run(user.id, assignmentMarkDraftMatch[2], assignment.id)
+    if (!result.changes) throw fail(409, 'This marking draft is no longer pending.')
+    recordAudit(user.id, 'assignment.ai_mark_draft_dismissed', 'assignment_submission', assignment.id, {
+      draftId: assignmentMarkDraftMatch[2],
+    })
+    send(res, 200, { dismissed: true })
+    return
+  }
   if (assignmentAttachmentMatch && method === 'GET') {
     const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentAttachmentMatch[1])
     if (!assignment) throw fail(404, 'Assignment not found.')
-    const educator = db.prepare(`
-      SELECT 1 FROM institution_memberships
-      WHERE institution_id = ? AND user_id = ? AND role IN ('administrator','super_admin')
-    `).get(assignment.institution_id, user.id) || assignment.created_by === user.id
-    if (!educator) throw fail(403, 'Only the assigned educator or school administrator can review submissions.')
+    if (!canReviewAssignment(user.id, assignment)) {
+      throw fail(403, 'Only the assigned educator or school administrator can review submissions.')
+    }
+    const savedRubric = db.prepare('SELECT criteria_json FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
+    const currentRubricHash = savedRubric ? createHash('sha256').update(savedRubric.criteria_json).digest('hex') : ''
     const submissions = db.prepare(`
       SELECT submission.*, learner.display_name, learner.email
       FROM assignment_submissions submission
@@ -6175,6 +6320,18 @@ const route = async (req, res) => {
         WHERE attachment.assignment_id = ? AND attachment.student_user_id = ?
         ORDER BY attachment.created_at
       `).all(assignment.id, submission.student_user_id),
+      aiMarkDraft: (() => {
+        const currentHash = createHash('sha256').update(submission.content || '').digest('hex')
+        const draft = db.prepare(`
+          SELECT * FROM assignment_ai_mark_drafts
+          WHERE assignment_id = ? AND student_user_id = ?
+            AND submission_sha256 = ? AND rubric_sha256 = ?
+          ORDER BY created_at DESC LIMIT 1
+        `).get(assignment.id, submission.student_user_id, currentHash, currentRubricHash)
+        return draft
+          ? { ...draft, draft: JSON.parse(draft.draft_json) }
+          : null
+      })(),
     }))
     send(res, 200, { submissions })
     return
@@ -6183,9 +6340,7 @@ const route = async (req, res) => {
   if (assignmentMarkMatch && method === 'PATCH') {
     const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentMarkMatch[1])
     if (!assignment) throw fail(404, 'Assignment not found.')
-    const educator = db.prepare(`SELECT 1 FROM institution_memberships
-      WHERE institution_id = ? AND user_id = ? AND role = 'administrator'`).get(assignment.institution_id, user.id)
-    if (!educator && assignment.created_by !== user.id && !isSuperAdmin(user.id)) {
+    if (!canReviewAssignment(user.id, assignment)) {
       throw fail(403, 'Only the assigned educator or school administrator can mark submissions.')
     }
     const body = await readBody(req)
@@ -6194,12 +6349,52 @@ const route = async (req, res) => {
       throw fail(400, `Score must be between 0 and ${assignment.max_score}.`)
     }
     const feedback = typeof body.feedback === 'string' ? cleanString(body.feedback, 5000) : ''
-    const result = db.prepare(`UPDATE assignment_submissions
-      SET score = ?, feedback = ?, marked_by = ?, marked_at = CURRENT_TIMESTAMP
-      WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NOT NULL`).run(
-      score, feedback, user.id, assignment.id, assignmentMarkMatch[2])
-    if (!result.changes) throw fail(404, 'Submitted work was not found.')
-    recordAudit(user.id, 'assignment.marked', 'assignment_submission', assignment.id, { studentId: assignmentMarkMatch[2], score })
+    const aiMarkDraftId = cleanOptionalString(body.aiMarkDraftId, 180)
+    let appliedDraftId = null
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const submission = db.prepare(`
+        SELECT content FROM assignment_submissions
+        WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NOT NULL
+      `).get(assignment.id, assignmentMarkMatch[2])
+      if (!submission) throw fail(404, 'Submitted work was not found.')
+      if (aiMarkDraftId) {
+        const aiDraft = db.prepare(`
+          SELECT * FROM assignment_ai_mark_drafts
+          WHERE id = ? AND assignment_id = ? AND student_user_id = ?
+        `).get(aiMarkDraftId, assignment.id, assignmentMarkMatch[2])
+        if (!aiDraft || aiDraft.status !== 'pending') throw fail(409, 'The AI marking draft is no longer available for approval.')
+        const currentHash = createHash('sha256').update(submission.content || '').digest('hex')
+        if (aiDraft.submission_sha256 !== currentHash) throw fail(409, 'The submitted response changed after this draft was generated. Generate a new draft before applying it.')
+        const savedRubric = db.prepare('SELECT criteria_json FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
+        const currentRubricHash = savedRubric ? createHash('sha256').update(savedRubric.criteria_json).digest('hex') : ''
+        if (aiDraft.rubric_sha256 !== currentRubricHash) throw fail(409, 'The assignment rubric changed after this draft was generated. Generate a new draft before applying it.')
+      }
+      const result = db.prepare(`UPDATE assignment_submissions
+        SET score = ?, feedback = ?, marked_by = ?, marked_at = CURRENT_TIMESTAMP
+        WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NOT NULL`).run(
+        score, feedback, user.id, assignment.id, assignmentMarkMatch[2])
+      if (!result.changes) throw fail(404, 'Submitted work was not found.')
+      if (aiMarkDraftId) {
+        const result = db.prepare(`
+          UPDATE assignment_ai_mark_drafts
+          SET status = 'applied', reviewed_by = ?, reviewed_at = CURRENT_TIMESTAMP,
+            final_score = ?, final_feedback = ?
+          WHERE id = ? AND status = 'pending'
+        `).run(user.id, score, feedback, aiMarkDraftId)
+        if (!result.changes) throw fail(409, 'The AI marking draft was already reviewed.')
+        appliedDraftId = aiMarkDraftId
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'assignment.marked', 'assignment_submission', assignment.id, {
+      studentId: assignmentMarkMatch[2],
+      score,
+      aiMarkDraftId: appliedDraftId,
+    })
     send(res, 200, { submission: db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?').get(assignment.id, assignmentMarkMatch[2]) })
     return
   }

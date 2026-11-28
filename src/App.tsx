@@ -1591,6 +1591,34 @@ function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNoti
 type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
 type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
 type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; time_limit_minutes?: number | null; max_score: number; status: string; submission_status?: string; submitted_at?: string; score?: number; feedback?: string; submission_content?: string; submission_started_at?: string; submission_expires_at?: string | null; attachments?: LearningAsset[]; submission_attachments?: LearningAsset[] }
+type AssignmentRubricCriterion = { id: string; name: string; description: string; maxPoints: number }
+type AssignmentRubric = { id: string; assignment_id: string; criteria: AssignmentRubricCriterion[] }
+type AssignmentRubricInput = { id?: string; name: string; description: string; maxPoints: string }
+type AssignmentAiMarkDraft = {
+  id: string
+  status: 'pending' | 'applied' | 'dismissed'
+  suggested_score: number
+  confidence: number
+  final_score?: number | null
+  draft: {
+    criteria: Array<{ criterionId: string; name: string; maxPoints: number; points: number; evidence: string; rationale: string }>
+    suggestedScore: number
+    confidence: number
+    feedback: string
+    uncertainties: string[]
+  }
+}
+type AssignmentReviewSubmission = {
+  student_user_id: string
+  display_name: string
+  email: string
+  content: string
+  submitted_at: string
+  score?: number
+  feedback?: string
+  attachments: LearningAsset[]
+  aiMarkDraft?: AssignmentAiMarkDraft | null
+}
 type CatAnswer = number | boolean | string | Array<number | null>
 type TimedCatQuestion = {
   type: CatQuestionDraft['type']
@@ -2960,12 +2988,17 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
   const [assignmentAssets, setAssignmentAssets] = useState<LearningAsset[]>([])
   const [submissionAssets, setSubmissionAssets] = useState<Record<string, LearningAsset[]>>({})
   const [draftStatus, setDraftStatus] = useState<Record<string, string>>({})
-  const [reviews, setReviews] = useState<Record<string, Array<{ student_user_id: string; display_name: string; email: string; content: string; submitted_at: string; score?: number; feedback?: string; attachments: LearningAsset[] }>>>({})
+  const [reviews, setReviews] = useState<Record<string, AssignmentReviewSubmission[]>>({})
   const [reviewOpen, setReviewOpen] = useState<Record<string, boolean>>({})
   const [reviewDrafts, setReviewDrafts] = useState<Record<string, { score: string; feedback: string }>>({})
+  const [rubrics, setRubrics] = useState<Record<string, AssignmentRubric | null>>({})
+  const [rubricDrafts, setRubricDrafts] = useState<Record<string, AssignmentRubricInput[]>>({})
+  const [aiProcessingConsent, setAiProcessingConsent] = useState<Record<string, boolean>>({})
+  const [approvalDraftIds, setApprovalDraftIds] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [busyAssignmentId, setBusyAssignmentId] = useState('')
+  const [busyMarkKey, setBusyMarkKey] = useState('')
   const [clock, setClock] = useState(Date.now())
   const [error, setError] = useState('')
   const draftTimers = useRef<Record<string, number>>({})
@@ -3070,10 +3103,38 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
       onNotify(reason instanceof Error ? reason.message : 'Could not submit this assignment.', 'error')
     } finally { setBusyAssignmentId('') }
   }
+  const defaultRubricDraft = (maximum: number): AssignmentRubricInput[] => {
+    const midpoint = Math.round((maximum / 2) * 100) / 100
+    return [
+      { name: 'Understanding', description: 'Accuracy and understanding of the key ideas.', maxPoints: String(midpoint) },
+      { name: 'Evidence and explanation', description: 'Relevant evidence, reasoning, and clarity of explanation.', maxPoints: String(Math.round((maximum - midpoint) * 100) / 100) },
+    ]
+  }
   const loadReviews = async (assignment: AssignmentItem) => {
     try {
-      const result = await API<{ submissions: Array<{ student_user_id: string; display_name: string; email: string; content: string; submitted_at: string; score?: number; feedback?: string; attachments: LearningAsset[] }> }>(`/assignments/${assignment.id}/submissions`)
+      const [result, rubricResult] = await Promise.all([
+        API<{ submissions: AssignmentReviewSubmission[] }>(`/assignments/${assignment.id}/submissions`),
+        API<{ rubric: AssignmentRubric | null }>(`/assignments/${assignment.id}/rubric`),
+      ])
       setReviews((current) => ({ ...current, [assignment.id]: result.submissions }))
+      setRubrics((current) => ({ ...current, [assignment.id]: rubricResult.rubric }))
+      setRubricDrafts((current) => ({
+        ...current,
+        [assignment.id]: rubricResult.rubric
+          ? rubricResult.rubric.criteria.map((criterion) => ({ ...criterion, maxPoints: String(criterion.maxPoints) }))
+          : current[assignment.id] || defaultRubricDraft(Number(assignment.max_score)),
+      }))
+      setAiProcessingConsent((current) => Object.fromEntries(
+        Object.entries(current).filter(([key]) => !key.startsWith(`${assignment.id}:`)),
+      ))
+      setApprovalDraftIds((current) => {
+        const next = { ...current }
+        result.submissions.forEach((submission) => {
+          const key = `${assignment.id}:${submission.student_user_id}`
+          if (next[key] && (submission.aiMarkDraft?.id !== next[key] || submission.aiMarkDraft.status !== 'pending')) next[key] = ''
+        })
+        return next
+      })
       setReviewOpen((current) => ({ ...current, [assignment.id]: true }))
       setReviewDrafts((current) => {
         const drafts = { ...current }
@@ -3085,14 +3146,78 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
       })
     } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not load student submissions.', 'error') }
   }
-  const markSubmission = async (assignment: AssignmentItem, studentId: string) => {
-    const draft = reviewDrafts[`${assignment.id}:${studentId}`]
-    if (!draft || draft.score === '') { onNotify('Enter a score before saving feedback.', 'error'); return }
+  const saveRubric = async (assignment: AssignmentItem) => {
+    const criteria = rubricDrafts[assignment.id] || []
     try {
-      await API(`/assignments/${assignment.id}/submissions/${studentId}`, request('PATCH', { score: Number(draft.score), feedback: draft.feedback }))
+      const result = await API<{ rubric: AssignmentRubric }>(`/assignments/${assignment.id}/rubric`, request('PUT', {
+        criteria: criteria.map((criterion) => ({
+          ...(criterion.id ? { id: criterion.id } : {}),
+          name: criterion.name,
+          description: criterion.description,
+          maxPoints: Number(criterion.maxPoints),
+        })),
+      }))
+      setRubrics((current) => ({ ...current, [assignment.id]: result.rubric }))
+      setRubricDrafts((current) => ({
+        ...current,
+        [assignment.id]: result.rubric.criteria.map((criterion) => ({ ...criterion, maxPoints: String(criterion.maxPoints) })),
+      }))
+      onNotify('Marking rubric saved. AI marking remains a teacher-reviewed draft.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not save this marking rubric.', 'error') }
+  }
+  const generateAiMark = async (assignment: AssignmentItem, submission: AssignmentReviewSubmission) => {
+    const key = `${assignment.id}:${submission.student_user_id}`
+    if (!aiProcessingConsent[key]) {
+      onNotify('Confirm your institution’s AI-processing policy and verify the response has no personal information.', 'error')
+      return
+    }
+    if (submission.attachments.length || !submission.content.trim()) {
+      onNotify('AI marking is available only for text-only written responses. Review uploaded files manually.', 'error')
+      return
+    }
+    setBusyMarkKey(key)
+    try {
+      await API(`/assignments/${assignment.id}/submissions/${submission.student_user_id}/ai-mark`, request('POST', { confirmedAiProcessing: true }))
+      await loadReviews(assignment)
+      onNotify('AI marking draft generated. No official mark was changed.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not generate an AI marking draft.', 'error') }
+    finally { setBusyMarkKey('') }
+  }
+  const useAiMarkDraft = (assignment: AssignmentItem, submission: AssignmentReviewSubmission) => {
+    const markDraft = submission.aiMarkDraft
+    if (!markDraft || markDraft.status !== 'pending') return
+    const key = `${assignment.id}:${submission.student_user_id}`
+    setReviewDrafts((current) => ({
+      ...current,
+      [key]: { score: String(markDraft.draft.suggestedScore), feedback: markDraft.draft.feedback },
+    }))
+    setApprovalDraftIds((current) => ({ ...current, [key]: markDraft.id }))
+  }
+  const dismissAiMarkDraft = async (assignment: AssignmentItem, submission: AssignmentReviewSubmission) => {
+    const markDraft = submission.aiMarkDraft
+    if (!markDraft || markDraft.status !== 'pending') return
+    try {
+      await API(`/assignments/${assignment.id}/marking-drafts/${markDraft.id}`, request('PATCH', {}))
+      await loadReviews(assignment)
+      onNotify('AI marking draft dismissed. The official mark is unchanged.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not dismiss this AI marking draft.', 'error') }
+  }
+  const markSubmission = async (assignment: AssignmentItem, studentId: string) => {
+    const key = `${assignment.id}:${studentId}`
+    const draft = reviewDrafts[key]
+    if (!draft || draft.score === '') { onNotify('Enter a score before saving feedback.', 'error'); return }
+    setBusyMarkKey(key)
+    try {
+      await API(`/assignments/${assignment.id}/submissions/${studentId}`, request('PATCH', {
+        score: Number(draft.score),
+        feedback: draft.feedback,
+        aiMarkDraftId: approvalDraftIds[key],
+      }))
+      setApprovalDraftIds((current) => ({ ...current, [key]: '' }))
       await loadReviews(assignment)
       onNotify('Submission feedback saved.', 'success')
     } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not save submission feedback.', 'error') }
+    finally { setBusyMarkKey('') }
   }
   return <>
     <PageHeading eyebrow="ACADEMIC WORK" title="Assignments" description={isEducator ? 'Create assignments for your assigned classes and review their submission progress.' : 'Review assignments published for your enrolled classes and submit your work here.'} />
@@ -3122,11 +3247,50 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
           <div className="assignment-entry-meta"><span>{assignment.due_at ? `Due ${new Date(assignment.due_at.includes('T') ? assignment.due_at : `${assignment.due_at.replace(' ', 'T')}Z`).toLocaleString()}` : 'No due date'}{assignment.time_limit_minutes ? ` · ${assignment.time_limit_minutes} minute limit` : ''}</span><span>Maximum score: {assignment.max_score}</span></div>
           {assignment.attachments?.length ? <div className="assignment-asset-list">{assignment.attachments.map((asset) => <a key={asset.id} href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name} <Download size={12} /></a>)}</div> : null}
           {isEducator && assignment.status !== 'draft' && <Button variant="secondary" onClick={() => reviewOpen[assignment.id] ? setReviewOpen((current) => ({ ...current, [assignment.id]: false })) : void loadReviews(assignment)}>{reviewOpen[assignment.id] ? 'Hide submissions' : 'Review submissions'} <ClipboardCheck size={14} /></Button>}
-          {isEducator && reviewOpen[assignment.id] && <div className="assignment-review-list">{(reviews[assignment.id] || []).map((submission) => {
-            const key = `${assignment.id}:${submission.student_user_id}`
-            const draft = reviewDrafts[key] || { score: '', feedback: '' }
-            return <article className="assignment-review-item" key={key}><strong>{submission.display_name || submission.email}</strong><small>{submission.email} · {formattedDate(submission.submitted_at)}</small><p>{submission.content || 'No written response.'}</p>{submission.attachments.map((asset) => <a key={asset.id} href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name}</a>)}<div className="assignment-review-form"><label>Score<input type="number" min="0" max={assignment.max_score} step="any" value={draft.score} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, score: event.target.value } }))} /></label><label>Feedback<textarea value={draft.feedback} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, feedback: event.target.value } }))} /></label><Button variant="secondary" onClick={() => void markSubmission(assignment, submission.student_user_id)}>Save mark <Check size={14} /></Button></div></article>
-          })}{!reviews[assignment.id]?.length && <div className="connection-hint">No submissions yet.</div>}</div>}
+          {isEducator && reviewOpen[assignment.id] && <div className="assignment-review-list">
+            <section className="assignment-rubric-editor">
+              <div className="assignment-ai-heading"><div><strong>Marking rubric</strong><small>Define criteria and points. The total must equal {assignment.max_score}.</small></div><span>{rubrics[assignment.id] ? 'Saved' : 'Not saved'}</span></div>
+              {(rubricDrafts[assignment.id] || []).map((criterion, index) => <div className="assignment-rubric-row" key={criterion.id || `new-${index}`}>
+                <label>Criterion<input value={criterion.name} maxLength={120} onChange={(event) => setRubricDrafts((current) => ({ ...current, [assignment.id]: (current[assignment.id] || []).map((item, itemIndex) => itemIndex === index ? { ...item, name: event.target.value } : item) }))} /></label>
+                <label>What to assess<textarea value={criterion.description} maxLength={500} onChange={(event) => setRubricDrafts((current) => ({ ...current, [assignment.id]: (current[assignment.id] || []).map((item, itemIndex) => itemIndex === index ? { ...item, description: event.target.value } : item) }))} /></label>
+                <label>Points<input type="number" min="0.01" step="any" value={criterion.maxPoints} onChange={(event) => setRubricDrafts((current) => ({ ...current, [assignment.id]: (current[assignment.id] || []).map((item, itemIndex) => itemIndex === index ? { ...item, maxPoints: event.target.value } : item) }))} /></label>
+                {(rubricDrafts[assignment.id] || []).length > 2 && <Button variant="secondary" aria-label={`Remove ${criterion.name || 'criterion'}`} onClick={() => setRubricDrafts((current) => ({ ...current, [assignment.id]: (current[assignment.id] || []).filter((_, itemIndex) => itemIndex !== index) }))}><Trash2 size={14} /></Button>}
+              </div>)}
+              <div className="assignment-rubric-actions">
+                <span>Points assigned: {(rubricDrafts[assignment.id] || []).reduce((total, criterion) => total + (Number(criterion.maxPoints) || 0), 0)} / {assignment.max_score}</span>
+                <Button variant="secondary" onClick={() => setRubricDrafts((current) => ({ ...current, [assignment.id]: [...(current[assignment.id] || []), { name: '', description: '', maxPoints: '' }] }))} disabled={(rubricDrafts[assignment.id] || []).length >= 12}><Plus size={14} /> Add criterion</Button>
+                <Button variant="secondary" onClick={() => void saveRubric(assignment)} disabled={(rubricDrafts[assignment.id] || []).length < 2}><Check size={14} /> Save rubric</Button>
+              </div>
+            </section>
+            {(reviews[assignment.id] || []).map((submission) => {
+              const key = `${assignment.id}:${submission.student_user_id}`
+              const draft = reviewDrafts[key] || { score: '', feedback: '' }
+              const markDraft = submission.aiMarkDraft
+              return <article className="assignment-review-item" key={key}>
+                <strong>{submission.display_name || submission.email}</strong><small>{submission.email} · {formattedDate(submission.submitted_at)}</small>
+                <p>{submission.content || 'No written response.'}</p>
+                {submission.attachments.map((asset) => <a key={asset.id} href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name}</a>)}
+                {markDraft && markDraft.status !== 'dismissed' && <section className="assignment-ai-mark-draft">
+                  <div className="assignment-ai-heading"><strong>{markDraft.status === 'applied' ? 'Teacher-approved AI draft' : 'AI marking draft · not an official mark'}</strong><span>Suggested {markDraft.draft.suggestedScore}/{assignment.max_score} · {Math.round(markDraft.draft.confidence * 100)}% confidence</span></div>
+                  {markDraft.draft.criteria.map((criterion) => <div className="assignment-ai-criterion" key={criterion.criterionId}><strong>{criterion.name}: {criterion.points}/{criterion.maxPoints}</strong><small>{criterion.rationale}</small>{criterion.evidence && <blockquote>“{criterion.evidence}”</blockquote>}</div>)}
+                  {markDraft.draft.uncertainties.length > 0 && <p className="assignment-ai-caveat"><ShieldAlert size={14} /> Review carefully: {markDraft.draft.uncertainties.join(' · ')}</p>}
+                  <p><strong>Suggested feedback:</strong> {markDraft.draft.feedback}</p>
+                  {markDraft.status === 'pending' && <div className="assignment-ai-actions"><Button variant="secondary" onClick={() => useAiMarkDraft(assignment, submission)}>Use suggestions</Button><Button variant="secondary" onClick={() => void dismissAiMarkDraft(assignment, submission)}>Dismiss draft</Button></div>}
+                  {markDraft.status === 'applied' && <small>Final teacher-approved score: {markDraft.final_score ?? markDraft.draft.suggestedScore}/{assignment.max_score}. Official marks were saved by the teacher.</small>}
+                </section>}
+                {!submission.attachments.length && submission.content.trim() ? <div className="assignment-ai-controls">
+                  <label><input type="checkbox" checked={Boolean(aiProcessingConsent[key])} onChange={(event) => setAiProcessingConsent((current) => ({ ...current, [key]: event.target.checked }))} /> I confirm my institution’s policy permits AI processing, and I checked this response for personal information.</label>
+                  <Button variant="secondary" onClick={() => void generateAiMark(assignment, submission)} disabled={!rubrics[assignment.id] || !aiProcessingConsent[key] || busyMarkKey === key}>{busyMarkKey === key ? 'Preparing draft…' : 'Generate AI marking draft'} <Zap size={14} /></Button>
+                </div> : <div className="assignment-ai-manual-note">Uploaded-file and empty responses require manual review; AI marking supports text-only work.</div>}
+                <div className="assignment-review-form">
+                  <label>Score<input type="number" min="0" max={assignment.max_score} step="any" value={draft.score} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, score: event.target.value } }))} /></label>
+                  <label>Feedback<textarea value={draft.feedback} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, feedback: event.target.value } }))} /></label>
+                  <Button variant="secondary" onClick={() => void markSubmission(assignment, submission.student_user_id)} disabled={busyMarkKey === key}>{busyMarkKey === key ? 'Saving…' : approvalDraftIds[key] ? 'Save mark and approve draft' : 'Save mark'} <Check size={14} /></Button>
+                </div>
+              </article>
+            })}
+            {!reviews[assignment.id]?.length && <div className="connection-hint">No submissions yet.</div>}
+          </div>}
           {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>Submitted{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form">
             {assignment.time_limit_minutes && !assignment.submission_started_at ? <Button onClick={() => void startAssignment(assignment)} disabled={busyAssignmentId === assignment.id}>{busyAssignmentId === assignment.id ? 'Starting…' : 'Start timed assignment'} <Clock3 size={14} /></Button> : <>
               {assignment.time_limit_minutes && assignment.submission_expires_at && <div className={`assignment-countdown ${new Date(assignment.submission_expires_at).getTime() <= clock ? 'expired' : ''}`}>{new Date(assignment.submission_expires_at).getTime() <= clock ? 'Time limit ended' : `Time remaining ${Math.floor((new Date(assignment.submission_expires_at).getTime() - clock) / 60000)}:${String(Math.floor(((new Date(assignment.submission_expires_at).getTime() - clock) % 60000) / 1000)).padStart(2, '0')}`} · {draftStatus[assignment.id] || 'Draft autosaves'}</div>}

@@ -6,6 +6,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { createHash } from 'node:crypto'
 
 async function availablePort() {
   const probe = createServer()
@@ -57,6 +58,7 @@ test('auth routes, video search, and SPA links work without optional providers',
       OPENAI_API_KEY: '',
       RESEND_API_KEY: '',
       TIMED_CAT_MAINTENANCE_INTERVAL_MS: '50',
+      ACTIVITY_ANALYSIS_WORKER_INTERVAL_MS: '300000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
@@ -107,14 +109,20 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.match(account.emailVerificationMessage, /not configured/i)
 
     const sessionCookie = registration.headers.get('set-cookie').split(';', 1)[0]
-    const apiRequest = (path, cookie, method = 'GET', body) => fetch(`${baseUrl}/api${path}`, {
-      method,
-      headers: {
-        Cookie: cookie,
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
-      },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    })
+    const apiRequest = async (path, cookie, method = 'GET', body) => {
+      try {
+        return await fetch(`${baseUrl}/api${path}`, {
+          method,
+          headers: {
+            Cookie: cookie,
+            ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        })
+      } catch (error) {
+        throw new Error(`${method} ${path} failed: ${error instanceof Error ? error.message : String(error)}\n${serverOutput}`)
+      }
+    }
     const uploadAsset = (cookie, name, contentType, content) => fetch(`${baseUrl}/api/learning-assets`, {
       method: 'POST',
       headers: { Cookie: cookie, 'Content-Type': contentType, 'X-File-Name': name },
@@ -424,7 +432,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '036')
+    assert.equal(superAdminOverview.operations.schemaVersion, '037')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -520,6 +528,89 @@ test('auth routes, video search, and SPA links work without optional providers',
       content: 'My response for Class 4.',
     })
     assert.equal(submittedAssignment.status, 201)
+    const invalidAssignmentRubric = await apiRequest(`/assignments/${visibleAssignment.id}/rubric`, teacher.cookie, 'PUT', {
+      criteria: [
+        { name: 'Understanding', description: 'Understanding of the key idea.', maxPoints: 60 },
+        { name: 'Evidence', description: 'Relevant evidence and explanation.', maxPoints: 30 },
+      ],
+    })
+    assert.equal(invalidAssignmentRubric.status, 400)
+    const assignmentRubricResponse = await apiRequest(`/assignments/${visibleAssignment.id}/rubric`, teacher.cookie, 'PUT', {
+      criteria: [
+        { name: 'Understanding', description: 'Understanding of the key idea.', maxPoints: 60 },
+        { name: 'Evidence', description: 'Relevant evidence and explanation.', maxPoints: 40 },
+      ],
+    })
+    assert.equal(assignmentRubricResponse.status, 200)
+    const assignmentRubric = (await assignmentRubricResponse.json()).rubric
+    assert.equal(assignmentRubric.criteria.length, 2)
+    assert.equal((await apiRequest(`/assignments/${visibleAssignment.id}/rubric`, classmate.cookie)).status, 403)
+    assert.equal((await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}/ai-mark`, classmate.cookie, 'POST', { confirmedAiProcessing: true })).status, 403)
+    assert.equal((await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}/ai-mark`, teacher.cookie, 'POST', {})).status, 400)
+    const aiWithoutProvider = await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}/ai-mark`, teacher.cookie, 'POST', { confirmedAiProcessing: true })
+    assert.equal(aiWithoutProvider.status, 503)
+    const stillUnmarked = await apiRequest(`/assignments/${visibleAssignment.id}/submissions`, teacher.cookie)
+    assert.equal((await stillUnmarked.json()).submissions[0].score, null)
+
+    const markingDraftDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const submissionHash = createHash('sha256').update('My response for Class 4.').digest('hex')
+    const aiMarkDraftId = '9c214020-e4b1-4d3e-83af-c32d5bb342b1'
+    const savedRubric = markingDraftDatabase.prepare('SELECT id, criteria_json FROM assignment_rubrics WHERE assignment_id = ?').get(visibleAssignment.id)
+    const rubricHash = createHash('sha256').update(savedRubric.criteria_json).digest('hex')
+    const rubricCriteria = JSON.parse(savedRubric.criteria_json)
+    const aiDraftContent = JSON.stringify({
+      criteria: rubricCriteria.map((criterion, index) => ({
+        criterionId: criterion.id,
+        name: criterion.name,
+        maxPoints: criterion.maxPoints,
+        points: index === 0 ? 50 : 30,
+        evidence: 'Class 4',
+        rationale: 'Teacher-reviewable supporting evidence.',
+      })),
+      suggestedScore: 80,
+      confidence: 0.8,
+      feedback: 'Add more explanation to strengthen the response.',
+      uncertainties: [],
+    })
+    markingDraftDatabase.prepare(`
+      INSERT INTO assignment_ai_mark_drafts
+        (id, assignment_id, student_user_id, rubric_id, generated_by, submission_sha256, rubric_sha256, draft_json, suggested_score, confidence)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 80, 0.8)
+    `).run(aiMarkDraftId, visibleAssignment.id, account.user.id, savedRubric.id, teacher.user.id, 'stale-hash', rubricHash, aiDraftContent)
+    markingDraftDatabase.close()
+    const staleDraftApproval = await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}`, teacher.cookie, 'PATCH', {
+      score: 85,
+      feedback: 'Teacher-reviewed feedback.',
+      aiMarkDraftId,
+    })
+    assert.equal(staleDraftApproval.status, 409)
+    const refreshDraftHashDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    refreshDraftHashDatabase.prepare('UPDATE assignment_ai_mark_drafts SET submission_sha256 = ?, rubric_sha256 = ? WHERE id = ?')
+      .run(submissionHash, 'stale-rubric-hash', aiMarkDraftId)
+    refreshDraftHashDatabase.close()
+    const staleRubricApproval = await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}`, teacher.cookie, 'PATCH', {
+      score: 85,
+      feedback: 'Teacher-reviewed feedback.',
+      aiMarkDraftId,
+    })
+    assert.equal(staleRubricApproval.status, 409)
+    const restoreCurrentRubricDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    restoreCurrentRubricDatabase.prepare('UPDATE assignment_ai_mark_drafts SET rubric_sha256 = ? WHERE id = ?').run(rubricHash, aiMarkDraftId)
+    restoreCurrentRubricDatabase.close()
+    const approvedAiMark = await apiRequest(`/assignments/${visibleAssignment.id}/submissions/${account.user.id}`, teacher.cookie, 'PATCH', {
+      score: 85,
+      feedback: 'Teacher-reviewed feedback.',
+      aiMarkDraftId,
+    })
+    assert.equal(approvedAiMark.status, 200)
+    assert.equal((await approvedAiMark.json()).submission.score, 85)
+    const approvedDraftDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const approvedDraft = approvedDraftDatabase.prepare('SELECT status, reviewed_by, final_score, final_feedback FROM assignment_ai_mark_drafts WHERE id = ?').get(aiMarkDraftId)
+    approvedDraftDatabase.close()
+    assert.equal(approvedDraft.status, 'applied')
+    assert.equal(approvedDraft.reviewed_by, teacher.user.id)
+    assert.equal(approvedDraft.final_score, 85)
+    assert.equal(approvedDraft.final_feedback, 'Teacher-reviewed feedback.')
     const blockedOtherClassSubmission = await apiRequest(`/assignments/${otherClassAssignment.id}/submissions`, classmate.cookie, 'POST', {
       content: 'This learner is not in Class 5.',
     })
@@ -560,6 +651,15 @@ test('auth routes, video search, and SPA links work without optional providers',
       assetIds: [studentAttachment.id],
     })
     assert.equal(submittedTimedAssignment.status, 201)
+    const timedRubricResponse = await apiRequest(`/assignments/${timedAssignment.id}/rubric`, teacher.cookie, 'PUT', {
+      criteria: [
+        { name: 'Method', description: 'Uses an appropriate practical method.', maxPoints: 50 },
+        { name: 'Evidence', description: 'Records relevant practical evidence.', maxPoints: 50 },
+      ],
+    })
+    assert.equal(timedRubricResponse.status, 200)
+    const fileOnlyAiMark = await apiRequest(`/assignments/${timedAssignment.id}/submissions/${account.user.id}/ai-mark`, teacher.cookie, 'POST', { confirmedAiProcessing: true })
+    assert.equal(fileOnlyAiMark.status, 409)
     assert.equal((await apiRequest(`/learning-assets/${studentAttachment.id}`, teacher.cookie)).status, 200)
     const timedSubmissionList = await apiRequest(`/assignments/${timedAssignment.id}/submissions`, teacher.cookie)
     assert.equal(timedSubmissionList.status, 200)

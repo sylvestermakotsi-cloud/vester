@@ -1,6 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { normalizeTeacherLessonPlan } from '../server/teacher-intelligence.js'
+import {
+  normalizeAssignmentRubric,
+  normalizeTeacherLessonPlan,
+  normalizeTeacherMarkDraft,
+} from '../server/teacher-intelligence.js'
 
 const draft = {
   title: 'Fractions with visual models',
@@ -27,4 +31,44 @@ test('rejects generated lesson steps that exceed the scheduled lesson duration',
     ...draft,
     sequence: draft.sequence.map((step) => ({ ...step, minutes: 30 })),
   }, 45), /exceed the lesson duration/)
+})
+
+test('normalizes assignment rubrics and requires their points to match the assignment maximum', () => {
+  const rubric = normalizeAssignmentRubric([
+    { id: 'concept', name: 'Concept accuracy', description: 'Correctly states the key concept.', maxPoints: 6 },
+    { id: 'evidence', name: 'Evidence', description: 'Supports the response with relevant evidence.', maxPoints: 4 },
+  ], 10)
+  assert.equal(rubric.length, 2)
+  assert.throws(() => normalizeAssignmentRubric([
+    { name: 'Concept accuracy', description: 'Correct concept.', maxPoints: 6 },
+    { name: 'Evidence', description: 'Relevant evidence.', maxPoints: 3 },
+  ], 10), /add up to the assignment maximum/)
+})
+
+test('normalizes AI marking drafts only when criterion scores and evidence are reviewable', () => {
+  const rubric = [
+    { id: 'concept', name: 'Concept accuracy', description: 'Correctly states the key concept.', maxPoints: 6 },
+    { id: 'evidence', name: 'Evidence', description: 'Supports the response with relevant evidence.', maxPoints: 4 },
+  ]
+  const submission = 'Plants use sunlight to make food through photosynthesis.'
+  const result = normalizeTeacherMarkDraft({
+    criteria: [
+      { criterionId: 'concept', points: 5, evidence: 'photosynthesis', rationale: 'Names the process accurately.' },
+      { criterionId: 'evidence', points: 3, evidence: 'use sunlight to make food', rationale: 'Provides relevant supporting detail.' },
+    ],
+    feedback: 'Explain how the process uses carbon dioxide.',
+    confidence: 0.84,
+    uncertainties: [],
+  }, rubric, submission)
+  assert.equal(result.suggestedScore, 8)
+  assert.equal(result.criteria.length, 2)
+  assert.throws(() => normalizeTeacherMarkDraft({
+    criteria: [
+      { criterionId: 'concept', points: 5, evidence: 'not in response', rationale: 'Unsupported evidence.' },
+      { criterionId: 'evidence', points: 3, evidence: '', rationale: 'Missing evidence.' },
+    ],
+    feedback: 'Review the response.',
+    confidence: 0.5,
+    uncertainties: [],
+  }, rubric, submission), /not present in the submitted text/)
 })
