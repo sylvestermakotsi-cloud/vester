@@ -1811,8 +1811,25 @@ const route = async (req, res) => {
     send(res, 200, { sent: true })
     return
   }
+
   const superAdminPath = path.startsWith('/api/super-admin/')
   if (superAdminPath) requireSuperAdmin(user.id)
+
+  if (method === 'GET' && path === '/api/super-admin/database-backup') {
+    const backupFile = await readFile('/var/lib/vester/tutor-browser-copy.sqlite')
+
+    res.writeHead(200, {
+      ...responseHeaders,
+      'Content-Type': 'application/vnd.sqlite3',
+      'Content-Disposition': 'attachment; filename="vester-database-backup.sqlite"',
+      'Content-Length': backupFile.length,
+      'Cache-Control': 'no-store'
+    })
+
+    res.end(backupFile)
+    return
+  }
+
   if (method === 'GET' && path === '/api/billing/overview') {
     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')
     const membership = membershipsFor(user.id).find((item) =>
@@ -1828,6 +1845,9 @@ const route = async (req, res) => {
     send(res, 200, { institution: membership, accounts, payments, totalOutstandingMinor: accounts.reduce((sum, account) => sum + Math.max(0, account.assessed_minor - account.paid_minor), 0) })
     return
   }
+
+
+
   if (method === 'POST' && path === '/api/billing/payments') {
     const body = await readBody(req)
     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')
