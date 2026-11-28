@@ -1013,7 +1013,7 @@ function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { rol
   const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
   return <><PageHeading eyebrow="ROLE-BASED DASHBOARD" title={`${role.label} dashboard`} description={`Your workspace is tailored for ${role.description.toLowerCase()}`} action={onRoleChange ? <Button variant="secondary" onClick={() => onRoleChange('super_admin')}>Return to super admin</Button> : undefined} />
     {activeRole === 'parent' && <GuardianInvitationsPanel />}
-    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
+    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherCommandCentre onNavigate={onNavigate} compact /><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
     {activeRole === 'content_manager' && <><DashboardWelcome eyebrow="CONTENT WORKSPACE" title="Your content workspace." description="Institution-wide curriculum, document, and question-bank review tools are not currently connected to this role. Your dashboard will show them once your institution enables those workflows." icon={<BookOpen size={23} />} />
       <section className="panel portal-note content-manager-notice"><span className="eyebrow">WORKSPACE STATUS</span><h3>No content review queues are assigned</h3><p>This role does not currently have a dedicated content-review API or queue. Contact your institution administrator to confirm the role assignment and enabled modules.</p></section>
     </>}
@@ -1146,7 +1146,7 @@ function LearnerProgressPanel({ progress }: { progress: LearnerProgress }) {
   </section>
 }
 
-function TeacherCommandCentre({ onNavigate }: { onNavigate: (page: string) => void }) {
+function TeacherCommandCentre({ onNavigate, compact = false }: { onNavigate: (page: string) => void; compact?: boolean }) {
   const [data, setData] = useState<TeacherCommandCentreData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
@@ -1161,16 +1161,16 @@ function TeacherCommandCentre({ onNavigate }: { onNavigate: (page: string) => vo
   }, [])
 
   return <>
-    <PageHeading eyebrow="TEACHER COMMAND CENTRE" title="Your next best actions." description="A live overview of your assigned classes, work awaiting marking, scheduled classes, and lesson drafts." action={<Button variant="secondary" onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>} />
+    {!compact && <PageHeading eyebrow="TEACHER COMMAND CENTRE" title="Your next best actions." description="A live overview of your assigned classes, work awaiting marking, scheduled classes, and lesson drafts." action={<Button variant="secondary" onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>} />}
     {loading && <section className="panel teacher-command-state" role="status">Loading your teaching priorities…</section>}
     {error && <section className="panel teacher-command-state teacher-command-error" role="alert"><ShieldAlert size={18} /><span>{error}</span></section>}
     {data && <>
-      <div className="dashboard-role-metrics teacher-command-metrics">
+      {!compact && <div className="dashboard-role-metrics teacher-command-metrics">
         <MetricCard icon={<Users size={17} />} label="Assigned classes" value={data.summary.assignedClasses} note="Current teacher assignments" tint="violet" />
         <MetricCard icon={<GraduationCap size={17} />} label="Learners" value={data.summary.learners} note="Across your assigned rosters" tint="blue" />
         <MetricCard icon={<ClipboardCheck size={17} />} label="Submissions to mark" value={data.summary.submissionsToMark} note="Submitted work without a mark" tint="orange" />
         <MetricCard icon={<CalendarDays size={17} />} label="Upcoming classes" value={data.summary.upcomingClasses} note="Scheduled or currently live" tint="green" />
-      </div>
+      </div>}
       <div className="teacher-command-grid">
         <section className="panel teacher-command-card">
           <div className="panel-heading"><div><span className="eyebrow">MARKING QUEUE</span><h3>Submitted work</h3><p>Only submitted work without a mark is listed.</p></div><ClipboardCheck size={19} /></div>
@@ -1193,10 +1193,10 @@ function TeacherCommandCentre({ onNavigate }: { onNavigate: (page: string) => vo
           <Button onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>
         </section>
       </div>
-      <section className="panel teacher-command-classes">
+      {!compact && <section className="panel teacher-command-classes">
         <div className="panel-heading"><div><span className="eyebrow">YOUR CLASSES</span><h3>Assigned teaching groups</h3><p>{data.summary.attendanceSessionsThisWeek} attendance session{data.summary.attendanceSessionsThisWeek === 1 ? '' : 's'} recorded in the last seven days.</p></div><Users size={19} /></div>
         {data.classes.length ? <div className="teacher-command-class-grid">{data.classes.map((classItem) => <article className="teacher-class-card" key={classItem.id}><strong>{classItem.name}</strong><small>{classItem.academic_level || 'Class level not set'} · {classItem.student_count} learners</small><Button variant="quiet" onClick={() => onNavigate('dashboard')}>View roster <ArrowRight size={13} /></Button></article>)}</div> : <EmptyState icon={<Users size={20} />} title="No assigned classes" text="Your institution’s class assignments will appear here." />}
-      </section>
+      </section>}
     </>}
   </>
 }
