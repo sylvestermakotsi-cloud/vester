@@ -9,7 +9,7 @@ export const normalizeSearchQuery = (value) => value
   .map((term) => `"${term.replace(/"/g, '')}"`)
   .join(' OR ')
 
-export const retrieveDocumentPassages = (db, userId, query, limit = 8) => {
+export const retrieveDocumentPassages = (db, userId, query, limit = 8, documentId = null) => {
   const normalized = normalizeSearchQuery(query)
   if (!normalized) return []
   return db.prepare(`
@@ -20,8 +20,9 @@ export const retrieveDocumentPassages = (db, userId, query, limit = 8) => {
     JOIN document_chunks c ON c.id = document_search.chunk_id
     JOIN documents d ON d.id = c.document_id
     WHERE document_search MATCH ? AND d.user_id = ? AND d.status = 'ready'
+      AND (? IS NULL OR d.id = ?)
     ORDER BY relevance LIMIT ?
-  `).all(normalized, userId, Math.min(12, Math.max(1, limit)))
+  `).all(normalized, userId, documentId, documentId, Math.min(12, Math.max(1, limit)))
 }
 
 export const groundedPrompt = (question, passages) => [

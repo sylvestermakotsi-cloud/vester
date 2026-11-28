@@ -115,6 +115,11 @@ test('auth routes, video search, and SPA links work without optional providers',
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
+    const uploadAsset = (cookie, name, contentType, content) => fetch(`${baseUrl}/api/learning-assets`, {
+      method: 'POST',
+      headers: { Cookie: cookie, 'Content-Type': contentType, 'X-File-Name': name },
+      body: content,
+    })
     const savedMemoryResponse = await apiRequest('/intelligence/memory', sessionCookie, 'POST', {
       memoryType: 'goal',
       content: 'Review algebra with worked examples.',
@@ -336,22 +341,90 @@ test('auth routes, video search, and SPA links work without optional providers',
     const createdSchool = await createdSchoolResponse.json()
     assert.equal(createdSchool.institution.education_sector, 'primary')
     assert.equal(createdSchool.administrator.email, 'primary-admin@example.test')
-    const schoolAdminAccess = await apiRequest('/access', (await (async () => {
-      const login = await apiRequest('/auth/login', '', 'POST', {
-        email: 'primary-admin@example.test',
-        password: 'secure-school-password',
-      })
-      assert.equal(login.status, 200)
-      return login.headers.get('set-cookie').split(';', 1)[0]
-    })()))
+    const updatedSchoolResponse = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}`, platformAdmin.cookie, 'PATCH', {
+      name: 'Super Admin Primary Updated',
+      educationSector: 'primary',
+      countryCode: 'KE',
+      timezone: 'Africa/Nairobi',
+    })
+    assert.equal(updatedSchoolResponse.status, 200)
+    assert.equal((await updatedSchoolResponse.json()).institution.name, 'Super Admin Primary Updated')
+    const addedSchoolMember = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members`, platformAdmin.cookie, 'POST', {
+      email: account.user.email,
+      role: 'student',
+    })
+    assert.equal(addedSchoolMember.status, 201)
+    const duplicateSchoolMember = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members`, platformAdmin.cookie, 'POST', {
+      email: account.user.email,
+      role: 'student',
+    })
+    assert.equal(duplicateSchoolMember.status, 409)
+    const updatedSchoolMember = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members/${account.user.id}`, platformAdmin.cookie, 'PATCH', { role: 'parent' })
+    assert.equal(updatedSchoolMember.status, 200)
+    assert.equal((await updatedSchoolMember.json()).member.role, 'parent')
+    await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members/${account.user.id}`, platformAdmin.cookie, 'PATCH', { role: 'student' })
+    const schoolAdminLogin = await apiRequest('/auth/login', '', 'POST', {
+      email: 'primary-admin@example.test',
+      password: 'secure-school-password',
+    })
+    assert.equal(schoolAdminLogin.status, 200)
+    const schoolAdminCookie = schoolAdminLogin.headers.get('set-cookie').split(';', 1)[0]
+    const schoolAdminAccess = await apiRequest('/access', schoolAdminCookie)
     assert.equal(schoolAdminAccess.status, 200)
     assert.ok((await schoolAdminAccess.json()).memberships.some((membership) =>
       membership.institution_id === createdSchool.institution.id && membership.role === 'administrator'))
+    const addedSchoolTeacher = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members`, platformAdmin.cookie, 'POST', {
+      email: teacher.user.email,
+      role: 'teacher',
+    })
+    assert.equal(addedSchoolTeacher.status, 201)
+    const grantClassResponse = await apiRequest(`/institutions/${createdSchool.institution.id}/classes`, schoolAdminCookie, 'POST', {
+      name: 'AI Grant Access Class',
+      teacherUserId: teacher.user.id,
+    })
+    assert.equal(grantClassResponse.status, 201)
+    const grantClassId = (await grantClassResponse.json()).class.id
+    const grantClassRoster = await apiRequest(`/institutions/${createdSchool.institution.id}/classes/${grantClassId}/students`, schoolAdminCookie, 'POST', {
+      studentUserId: account.user.id,
+    })
+    assert.equal(grantClassRoster.status, 201)
+    assert.equal((await apiRequest('/admin/ai-access', schoolAdminCookie)).status, 400)
+    const hostedForGrant = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'hosted' })
+    assert.equal(hostedForGrant.status, 200)
+    const grantSubjectDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    grantSubjectDatabase.prepare('INSERT INTO subjects (id, user_id, name) VALUES (?, ?, ?)').run('ai-grant-subject', account.user.id, 'Grant test')
+    grantSubjectDatabase.close()
+    const aiGenerationRequest = () => apiRequest('/assessments/generate', sessionCookie, 'POST', {
+      subjectId: 'ai-grant-subject',
+      topic: 'Unit testing',
+    })
+    assert.equal((await aiGenerationRequest()).status, 402)
+    const aiGrant = await apiRequest('/admin/ai-access', schoolAdminCookie, 'POST', {
+      institutionId: createdSchool.institution.id,
+      userId: account.user.id,
+      days: 14,
+      reason: 'Approved learning support',
+    })
+    assert.equal(aiGrant.status, 200)
+    const grantedAccess = await apiRequest(`/admin/ai-access?institutionId=${createdSchool.institution.id}`, schoolAdminCookie)
+    assert.equal(grantedAccess.status, 200)
+    assert.equal((await grantedAccess.json()).students.find((student) => student.user_id === account.user.id).grant_active, 1)
+    assert.equal((await aiGenerationRequest()).status, 503)
+    const revokedGrant = await apiRequest(`/admin/ai-access/${account.user.id}?institutionId=${createdSchool.institution.id}`, schoolAdminCookie, 'DELETE')
+    assert.equal(revokedGrant.status, 200)
+    assert.equal((await aiGenerationRequest()).status, 402)
+    const restoreTestingMode = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'testing' })
+    assert.equal(restoreTestingMode.status, 200)
+    assert.equal((await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}/members/${account.user.id}`, platformAdmin.cookie, 'DELETE')).status, 200)
+    assert.equal((await apiRequest('/super-admin/institutions/default-tutor-community', platformAdmin.cookie, 'DELETE')).status, 409)
+    const deletedSchool = await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}`, platformAdmin.cookie, 'DELETE')
+    assert.equal(deletedSchool.status, 200, await deletedSchool.text())
+    assert.equal((await apiRequest(`/super-admin/institutions/${createdSchool.institution.id}`, platformAdmin.cookie)).status, 404)
     const superAdminOverviewResponse = await apiRequest('/super-admin/overview', platformAdmin.cookie)
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '034')
+    assert.equal(superAdminOverview.operations.schemaVersion, '035')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -455,6 +528,88 @@ test('auth routes, video search, and SPA links work without optional providers',
     const savedSubmission = (await assignmentsAfterSubmission.json()).assignments[0]
     assert.equal(savedSubmission.submission_status, 'submitted')
     assert.ok(savedSubmission.submitted_at)
+    const teacherAttachmentResponse = await uploadAsset(teacher.cookie, 'assignment-guide.pdf', 'application/pdf', '%PDF-1.4\nTeacher guide')
+    assert.equal(teacherAttachmentResponse.status, 201)
+    const teacherAttachment = (await teacherAttachmentResponse.json()).asset
+    const timedAssignmentResponse = await apiRequest('/assignments', teacher.cookie, 'POST', {
+      classId,
+      title: 'Timed practical submission',
+      instructions: 'Upload your completed practical record.',
+      dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      timeLimitMinutes: 20,
+      assetIds: [teacherAttachment.id],
+    })
+    assert.equal(timedAssignmentResponse.status, 201)
+    const timedAssignment = (await timedAssignmentResponse.json()).assignment
+    const visibleTimedAssignment = (await apiRequest('/assignments', sessionCookie).then((response) => response.json())).assignments
+      .find((item) => item.id === timedAssignment.id)
+    assert.equal(visibleTimedAssignment.time_limit_minutes, 20)
+    assert.equal(visibleTimedAssignment.attachments[0].id, teacherAttachment.id)
+    assert.equal((await apiRequest(`/learning-assets/${teacherAttachment.id}`, sessionCookie)).status, 200)
+    const studentAttachmentResponse = await uploadAsset(sessionCookie, 'practical-record.pdf', 'application/pdf', '%PDF-1.4\nStudent record')
+    assert.equal(studentAttachmentResponse.status, 201)
+    const studentAttachment = (await studentAttachmentResponse.json()).asset
+    assert.equal((await apiRequest(`/assignments/${timedAssignment.id}/start`, sessionCookie, 'POST')).status, 200)
+    const savedTimedDraft = await apiRequest(`/assignments/${timedAssignment.id}/submissions/draft`, sessionCookie, 'PATCH', {
+      content: 'Draft observation.',
+      assetIds: [studentAttachment.id],
+    })
+    assert.equal(savedTimedDraft.status, 200)
+    const submittedTimedAssignment = await apiRequest(`/assignments/${timedAssignment.id}/submissions`, sessionCookie, 'POST', {
+      content: '',
+      assetIds: [studentAttachment.id],
+    })
+    assert.equal(submittedTimedAssignment.status, 201)
+    assert.equal((await apiRequest(`/learning-assets/${studentAttachment.id}`, teacher.cookie)).status, 200)
+    const timedSubmissionList = await apiRequest(`/assignments/${timedAssignment.id}/submissions`, teacher.cookie)
+    assert.equal(timedSubmissionList.status, 200)
+    assert.equal((await timedSubmissionList.json()).submissions[0].attachments[0].id, studentAttachment.id)
+    const markedSubmission = await apiRequest(`/assignments/${timedAssignment.id}/submissions/${account.user.id}`, teacher.cookie, 'PATCH', {
+      score: 83,
+      feedback: 'Clear practical evidence.',
+    })
+    assert.equal(markedSubmission.status, 200)
+    assert.equal((await markedSubmission.json()).submission.score, 83)
+    assert.equal((await apiRequest(`/assignments/${timedAssignment.id}/submissions/${account.user.id}`, classmate.cookie, 'PATCH', { score: 80 })).status, 403)
+    const expiringAssignmentResponse = await apiRequest('/assignments', teacher.cookie, 'POST', {
+      classId,
+      title: 'Expiring timed work',
+      instructions: 'Complete before time runs out.',
+      dueAt: new Date(Date.now() + 60 * 60 * 1000).toISOString(),
+      timeLimitMinutes: 1,
+    })
+    assert.equal(expiringAssignmentResponse.status, 201)
+    const expiringAssignment = (await expiringAssignmentResponse.json()).assignment
+    assert.equal((await apiRequest(`/assignments/${expiringAssignment.id}/start`, sessionCookie, 'POST')).status, 200)
+    const expiredDraftDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    expiredDraftDatabase.prepare("UPDATE assignment_submissions SET started_at = datetime('now', '-2 minutes') WHERE assignment_id = ? AND student_user_id = ?")
+      .run(expiringAssignment.id, account.user.id)
+    expiredDraftDatabase.close()
+    assert.equal((await apiRequest(`/assignments/${expiringAssignment.id}/submissions/draft`, sessionCookie, 'PATCH', { content: 'Too late' })).status, 409)
+    assert.equal((await apiRequest(`/assignments/${expiringAssignment.id}/submissions`, sessionCookie, 'POST', { content: 'Too late' })).status, 409)
+    const portfolioImageResponse = await uploadAsset(sessionCookie, 'prototype-photo.jpg', 'image/jpeg', Buffer.from([255, 216, 255, 0]))
+    assert.equal(portfolioImageResponse.status, 201)
+    const portfolioImage = (await portfolioImageResponse.json()).asset
+    const portfolioResponse = await apiRequest('/portfolios', sessionCookie, 'POST', {
+      title: 'Solar prototype',
+      description: 'A collaborative classroom project.',
+      assetIds: [portfolioImage.id],
+      submit: true,
+    })
+    assert.equal(portfolioResponse.status, 201)
+    const portfolio = (await portfolioResponse.json()).portfolio
+    assert.equal(portfolio.reflection, '')
+    const portfolioInvite = await apiRequest(`/portfolios/${portfolio.id}/invitations`, sessionCookie, 'POST', { email: classmate.user.email })
+    assert.equal(portfolioInvite.status, 201)
+    const classmateInvitations = await apiRequest('/portfolio-invitations', classmate.cookie)
+    assert.equal((await classmateInvitations.json()).invitations[0].portfolio_id, portfolio.id)
+    assert.equal((await apiRequest(`/portfolio-invitations/${portfolio.id}`, classmate.cookie, 'PATCH', { status: 'accepted' })).status, 200)
+    const sharedPortfolios = await apiRequest('/portfolios', classmate.cookie)
+    const sharedPortfolio = (await sharedPortfolios.json()).portfolios.find((item) => item.id === portfolio.id)
+    assert.equal(sharedPortfolio.is_owner, 0)
+    assert.equal(sharedPortfolio.assets[0].id, portfolioImage.id)
+    assert.equal((await apiRequest(`/learning-assets/${portfolioImage.id}`, classmate.cookie)).status, 200)
+    assert.equal((await apiRequest(`/learning-assets/${portfolioImage.id}`, unlinkedStudent.cookie)).status, 403)
     const monthlyBills = await apiRequest(`/super-admin/monthly-bills?institutionId=${institutionId}`, platformAdmin.cookie)
     assert.equal(monthlyBills.status, 200)
     assert.equal((await monthlyBills.json()).eligibleStudentCount, 3)
@@ -702,6 +857,36 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(duplicateSubmit.status, 200)
     assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie).then((response) => response.json())).assessments[0].completed_attempts, 1)
     assert.equal((await apiRequest(`/class-cats/${catId}/start`, unlinkedStudent.cookie, 'POST')).status, 403)
+    const circuitImageResponse = await uploadAsset(teacher.cookie, 'circuit.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]))
+    assert.equal(circuitImageResponse.status, 201)
+    const circuitImage = (await circuitImageResponse.json()).asset
+    const mixedCatResponse = await apiRequest(`/classes/${classId}/cats`, teacher.cookie, 'POST', {
+      title: 'Mixed question CAT',
+      subject: 'Physics',
+      topic: 'Circuits',
+      instructions: 'Complete each question.',
+      durationMinutes: 30,
+      opensAt: new Date(Date.now() - 60_000).toISOString(),
+      questions: [
+        { type: 'matching', prompt: 'Match the circuit symbols.', imageAssetId: circuitImage.id, options: ['Resistor', 'Cell', 'Switch'], pairs: [{ prompt: 'Symbol A', answer: 0 }, { prompt: 'Symbol B', answer: 2 }] },
+        { type: 'true-false', prompt: 'Current is measured in amperes.', answer: true },
+        { type: 'short-answer', prompt: 'What is the unit of resistance?', answer: 'Ohm' },
+      ],
+    })
+    assert.equal(mixedCatResponse.status, 201)
+    const mixedCat = (await mixedCatResponse.json()).assessment
+    const mixedAttemptResponse = await apiRequest(`/class-cats/${mixedCat.id}/start`, sessionCookie, 'POST')
+    assert.equal(mixedAttemptResponse.status, 201)
+    const mixedAttemptId = (await mixedAttemptResponse.json()).attempt.id
+    const mixedAttempt = await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie)
+    const mixedAttemptPayload = await mixedAttempt.json()
+    assert.deepEqual(mixedAttemptPayload.assessment.questions.map((question) => question.type), ['matching', 'true-false', 'short-answer'])
+    assert.equal('answer' in mixedAttemptPayload.assessment.questions[0].pairs[0], false)
+    assert.equal((await apiRequest(`/learning-assets/${circuitImage.id}`, sessionCookie)).status, 200)
+    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: { '0': 'wrong', '1': true, '2': 'ohm' } })).status, 400)
+    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: { '0': [0, 2], '1': true, '2': 'OHM' } })).status, 200)
+    const mixedCatResult = await apiRequest(`/class-cat-attempts/${mixedAttemptId}/submit`, sessionCookie, 'POST')
+    assert.equal((await mixedCatResult.json()).score, 3)
 
     const progressDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     progressDatabase.prepare('INSERT INTO subjects (id, user_id, name) VALUES (?, ?, ?)').run('progress-subject', account.user.id, 'Mathematics')
@@ -746,9 +931,9 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(teacherProgress.status, 200)
     const learnerReport = await teacherProgress.json()
     assert.equal(learnerReport.learner.id, account.user.id)
-    assert.equal(learnerReport.metrics.completedAssessments, 2)
-    assert.equal(learnerReport.metrics.averageScore, 88)
-    assert.equal(learnerReport.recentResults[0].title, 'Fractions practice')
+    assert.equal(learnerReport.metrics.completedAssessments, 3)
+    assert.equal(learnerReport.metrics.averageScore, 91)
+    assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions practice'))
     assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions CAT' && result.score === 3))
     assert.ok(learnerReport.mastery.some((item) => item.topic === 'Fractions'))
     assert.equal((await apiRequest(`/teacher/students/${unlinkedStudent.user.id}/progress`, teacher.cookie)).status, 403)
@@ -769,7 +954,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(parentProgress.status, 200)
     const guardianReport = await parentProgress.json()
     assert.equal(guardianReport.learner.id, account.user.id)
-    assert.equal(guardianReport.metrics.averageScore, 88)
+    assert.equal(guardianReport.metrics.averageScore, 91)
     assert.equal((await apiRequest(`/guardian/students/${unlinkedStudent.user.id}/progress`, parent.cookie)).status, 403)
 
     const invalidVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=a`, {

@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNod
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
   Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  ClipboardCheck, Clock3, Coffee, CreditCard, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
+  ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
   MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, Search, Send, Settings2, ShieldCheck,
   ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
 } from 'lucide-react'
@@ -104,7 +104,7 @@ type Dashboard = {
 }
 type SuperAdminData = {
   metrics: { institutions: number; users: number; activeUsers: number; suspendedUsers: number; unverifiedUsers: number; students: number; educators: number; administrators: number; activities: number; activeSubscriptions: number; trialUsers: number; graceUsers: number; expiredSubscriptions: number; monthlyRecurringRevenueMinor: number; revenueMinor: number; aiInputTokens: number; aiOutputTokens: number }
-  institutions: Array<{ id: string; name: string; country_code: string; timezone: string; created_at: string; member_count: number; student_count: number; educator_count: number; administrator_count: number; class_count: number; student_chat_enabled: number }>
+  institutions: Array<{ id: string; name: string; country_code: string; timezone: string; education_sector?: string; created_at: string; member_count: number; student_count: number; educator_count: number; administrator_count: number; class_count: number; student_chat_enabled: number }>
   users: Array<{ id: string; email: string; display_name: string; account_status: string; created_at: string; roles: string[]; institutions: string[] }>
   academic: Array<{ id: string; name: string; students: number; assessments: number; average_score: number }>
   activity: Array<{ day: string; events: number }>
@@ -156,6 +156,18 @@ const request = (method: string, body?: unknown): RequestInit => ({
   method,
   ...(body === undefined ? {} : { body: JSON.stringify(body) }),
 })
+type LearningAsset = { id: string; original_name: string; media_type: string; byte_size: number; url?: string }
+const uploadLearningAsset = async (file: File): Promise<LearningAsset> => {
+  const response = await fetch('/api/learning-assets', {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': file.type, 'X-File-Name': file.name },
+    body: file,
+  })
+  const payload = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(payload.error || 'Could not upload this file.')
+  return payload.asset as LearningAsset
+}
 const prepareImageDataUrl = async (file: File, maxBytes: number) => {
   if (!file.type.startsWith('image/')) throw new Error('Choose an image file.')
   if (file.size > 12 * 1024 * 1024) throw new Error('Choose an image smaller than 12 MB.')
@@ -1329,10 +1341,33 @@ function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNoti
 }
 
 type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
-type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string }
-type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; max_score: number; status: string; submission_status?: string; submitted_at?: string; score?: number; feedback?: string }
-type CatQuestionDraft = { prompt: string; options: string[]; answer: number }
-const newCatQuestion = (): CatQuestionDraft => ({ prompt: '', options: ['', '', '', ''], answer: 0 })
+type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
+type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; time_limit_minutes?: number | null; max_score: number; status: string; submission_status?: string; submitted_at?: string; score?: number; feedback?: string; submission_content?: string; submission_started_at?: string; submission_expires_at?: string | null; attachments?: LearningAsset[]; submission_attachments?: LearningAsset[] }
+type CatAnswer = number | boolean | string | Array<number | null>
+type TimedCatQuestion = {
+  type: CatQuestionDraft['type']
+  prompt: string
+  options?: string[]
+  pairs?: Array<{ prompt: string; answer?: number }>
+  answer?: CatAnswer
+  imageAssetId?: string
+}
+type CatQuestionDraft = {
+  type: 'multiple-choice' | 'true-false' | 'short-answer' | 'matching'
+  prompt: string
+  options: string[]
+  answer: number | boolean | string
+  pairs: Array<{ prompt: string; answer: number }>
+  imageAssetId?: string
+  imageAssetName?: string
+}
+const newCatQuestion = (type: CatQuestionDraft['type'] = 'multiple-choice'): CatQuestionDraft => ({
+  type,
+  prompt: '',
+  options: type === 'matching' ? ['Choice 1', 'Choice 2', 'Choice 3'] : ['', '', '', ''],
+  answer: type === 'true-false' ? true : type === 'short-answer' ? '' : 0,
+  pairs: type === 'matching' ? [{ prompt: '', answer: 0 }, { prompt: '', answer: 1 }] : [],
+})
 
 function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [classes, setClasses] = useState<InstitutionClass[]>([])
@@ -1346,6 +1381,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [durationMinutes, setDurationMinutes] = useState(30)
   const [opensAt, setOpensAt] = useState(() => dateTimeInputValue(new Date()))
   const [questions, setQuestions] = useState<CatQuestionDraft[]>([newCatQuestion(), newCatQuestion(), newCatQuestion()])
+  const [uploadingImageFor, setUploadingImageFor] = useState<number | null>(null)
   const [activeAttemptId, setActiveAttemptId] = useState('')
   const [loading, setLoading] = useState(true)
   const load = async () => {
@@ -1373,7 +1409,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     try {
       await API(`/classes/${classId}/cats`, request('POST', {
         title, subject, topic, instructions, durationMinutes, opensAt: new Date(opensAt).toISOString(),
-        questions: questions.map((question) => ({ ...question, explanation: '' })),
+        questions: questions.map(({ imageAssetName, ...question }) => ({ ...question, explanation: '' })),
       }))
       setTitle('')
       setTopic('')
@@ -1383,6 +1419,25 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not create this CAT.')
     }
+  }
+  const updateQuestion = (index: number, patch: Partial<CatQuestionDraft>) => {
+    setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, ...patch } : item))
+  }
+  const chooseQuestionType = (index: number, type: CatQuestionDraft['type']) => {
+    setQuestions((current) => current.map((item, itemIndex) => itemIndex === index
+      ? { ...newCatQuestion(type), prompt: item.prompt, imageAssetId: item.imageAssetId, imageAssetName: item.imageAssetName }
+      : item))
+  }
+  const uploadQuestionImage = async (index: number, file?: File) => {
+    if (!file) return
+    setUploadingImageFor(index)
+    setError('')
+    try {
+      const asset = await uploadLearningAsset(file)
+      updateQuestion(index, { imageAssetId: asset.id, imageAssetName: asset.original_name })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not upload this question image.')
+    } finally { setUploadingImageFor(null) }
   }
   const startCat = async (id: string) => {
     try {
@@ -1397,7 +1452,29 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     {error && <div className="form-alert" role="alert">{error}</div>}
     {isTeacher && <section className="panel cat-author-panel"><div className="panel-heading"><div><span className="eyebrow">ASSESSMENT AUTHORING</span><h3>Create a timed CAT</h3></div><ClipboardCheck size={18} /></div>
       {classes.length ? <form className="cat-author-form" onSubmit={createCat}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>CAT title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Weekly science CAT" /></label><label>Subject<input maxLength={100} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Science" /></label><label>Topic<input required maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Topic being assessed" /></label><label>Opens at<input required type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={5} max={180} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="cat-instructions">Instructions<textarea maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Instructions shown before the CAT" /></label>
-        {questions.map((question, index) => <fieldset className="cat-question-editor" key={index}><legend>Question {index + 1}</legend><label>Question text<textarea required maxLength={1000} value={question.prompt} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, prompt: event.target.value } : item))} /></label><div className="cat-options-editor">{question.options.map((option, optionIndex) => <label key={optionIndex}>Option {optionIndex + 1}<input required maxLength={300} value={option} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, options: item.options.map((value, valueIndex) => valueIndex === optionIndex ? event.target.value : value) } : item))} /></label>)}</div><label>Correct answer<select value={question.answer} onChange={(event) => setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, answer: Number(event.target.value) } : item))}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>Option {optionIndex + 1}{option ? ` · ${option.slice(0, 42)}` : ''}</option>)}</select></label></fieldset>)}
+        {questions.map((question, index) => <fieldset className="cat-question-editor" key={index}>
+          <legend>Question {index + 1}</legend>
+          <label>Question type<select value={question.type} onChange={(event) => chooseQuestionType(index, event.target.value as CatQuestionDraft['type'])}>
+            <option value="multiple-choice">Multiple choice</option><option value="true-false">True or false</option><option value="short-answer">Short answer</option><option value="matching">Matching dropdowns</option>
+          </select></label>
+          <label>Question text<textarea required maxLength={1000} value={question.prompt} onChange={(event) => updateQuestion(index, { prompt: event.target.value })} /></label>
+          <div className="cat-question-media">
+            <label className="cat-image-upload"><ImagePlus size={14} />{uploadingImageFor === index ? 'Uploading image…' : question.imageAssetName || 'Browse for a circuit or image'}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingImageFor !== null} onChange={(event) => { void uploadQuestionImage(index, event.target.files?.[0]); event.target.value = '' }} /></label>
+            {question.imageAssetId && <><img src={`/api/learning-assets/${question.imageAssetId}`} alt={`Question ${index + 1} attachment`} /><Button type="button" variant="quiet" onClick={() => updateQuestion(index, { imageAssetId: undefined, imageAssetName: undefined })}>Remove image <X size={13} /></Button></>}
+          </div>
+          {question.type === 'multiple-choice' && <>
+            <div className="cat-options-editor">{question.options.map((option, optionIndex) => <label key={optionIndex}>Option {optionIndex + 1}<input required maxLength={300} value={option} onChange={(event) => updateQuestion(index, { options: question.options.map((value, valueIndex) => valueIndex === optionIndex ? event.target.value : value) })} /></label>)}</div>
+            <label>Correct answer<select value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: Number(event.target.value) })}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>Option {optionIndex + 1}{option ? ` · ${option.slice(0, 42)}` : ''}</option>)}</select></label>
+          </>}
+          {question.type === 'true-false' && <label>Correct answer<select value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: event.target.value === 'true' })}><option value="true">True</option><option value="false">False</option></select></label>}
+          {question.type === 'short-answer' && <label>Correct answer for automatic marking<input required maxLength={1000} value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: event.target.value })} /></label>}
+          {question.type === 'matching' && <div className="cat-matching-editor">
+            <span>Write each prompt, then choose its matching case. Matches must be unique.</span>
+            {question.pairs.map((pair, pairIndex) => <div key={pairIndex}><label>Match prompt {pairIndex + 1}<input required maxLength={300} value={pair.prompt} onChange={(event) => updateQuestion(index, { pairs: question.pairs.map((value, valueIndex) => valueIndex === pairIndex ? { ...value, prompt: event.target.value } : value) })} /></label><label>Matching case<select value={pair.answer} onChange={(event) => updateQuestion(index, { pairs: question.pairs.map((value, valueIndex) => valueIndex === pairIndex ? { ...value, answer: Number(event.target.value) } : value) })}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>{option || `Case ${optionIndex + 1}`}</option>)}</select></label></div>)}
+            <div className="cat-options-editor">{question.options.map((option, optionIndex) => <label key={optionIndex}>Case {optionIndex + 1}<input required maxLength={300} value={option} onChange={(event) => updateQuestion(index, { options: question.options.map((value, valueIndex) => valueIndex === optionIndex ? event.target.value : value) })} /></label>)}</div>
+            {question.pairs.length < 10 && question.pairs.length < question.options.length && <Button type="button" variant="secondary" onClick={() => updateQuestion(index, { pairs: [...question.pairs, { prompt: '', answer: question.pairs.length }] })}>Add matching prompt <Plus size={13} /></Button>}
+          </div>}
+        </fieldset>)}
         <div className="cat-author-actions"><Button type="button" variant="secondary" disabled={questions.length >= 30} onClick={() => setQuestions((current) => [...current, newCatQuestion()])}>Add a question <Plus size={14} /></Button>{questions.length > 3 && <Button type="button" variant="quiet" onClick={() => setQuestions((current) => current.slice(0, -1))}>Remove last question</Button>}<Button type="submit">Create timed CAT <ClipboardCheck size={14} /></Button></div>
       </form> : <div className="connection-hint">An institution administrator will assign classes before you can author a CAT.</div>}
     </section>}
@@ -1408,9 +1485,9 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
 }
 
 function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () => void }) {
-  const [assessment, setAssessment] = useState<{ title: string; subject: string; topic: string; instructions: string; durationMinutes: number; questions: Array<{ prompt: string; options: string[]; answer?: number }> } | null>(null)
-  const [attempt, setAttempt] = useState<{ id: string; answers: Record<string, number>; startedAt: string; submittedAt?: string; score?: number; total: number; expiresAt: string } | null>(null)
-  const [answers, setAnswers] = useState<Record<string, number>>({})
+  const [assessment, setAssessment] = useState<{ title: string; subject: string; topic: string; instructions: string; durationMinutes: number; questions: TimedCatQuestion[] } | null>(null)
+  const [attempt, setAttempt] = useState<{ id: string; answers: Record<string, CatAnswer>; startedAt: string; submittedAt?: string; score?: number; total: number; expiresAt: string } | null>(null)
+  const [answers, setAnswers] = useState<Record<string, CatAnswer>>({})
   const [currentQuestion, setCurrentQuestion] = useState(0)
   const [reviewing, setReviewing] = useState(false)
   const [secondsLeft, setSecondsLeft] = useState(0)
@@ -1430,7 +1507,11 @@ function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () 
   }, [attemptId])
   const finish = useCallback(async (timeExpired = false) => {
     if (!attempt || attempt.submittedAt || submitting.current) return
-    if (!timeExpired && assessment?.questions.some((_, index) => answers[String(index)] === undefined)) {
+    if (!timeExpired && assessment?.questions.some((question, index) => {
+      const answer = answers[String(index)]
+      return answer === undefined || (question.type === 'short-answer' && !(typeof answer === 'string' && answer.trim()))
+        || (question.type === 'matching' && (!Array.isArray(answer) || answer.some((value) => value === null)))
+    })) {
       setError('Answer each question before finishing the CAT.')
       return
     }
@@ -1478,18 +1559,48 @@ function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () 
   if (!assessment || !attempt) return <div className="empty-state">Loading your CAT...</div>
   const timeDisplay = `${Math.floor(secondsLeft / 60).toString().padStart(2, '0')}:${(secondsLeft % 60).toString().padStart(2, '0')}`
   const question = assessment.questions[currentQuestion]
-  const isComplete = assessment.questions.every((_, index) => answers[String(index)] !== undefined)
+  const isComplete = assessment.questions.every((item, index) => {
+    const answer = answers[String(index)]
+    return answer !== undefined && !(item.type === 'short-answer' && !(typeof answer === 'string' && answer.trim()))
+      && !(item.type === 'matching' && (!Array.isArray(answer) || answer.some((value) => value === null)))
+  })
   return <><PageHeading eyebrow="TIMED CLASS ASSESSMENT" title={assessment.title} description={`${assessment.subject || assessment.topic} · ${assessment.questions.length} questions`} action={<span className={`cat-countdown ${secondsLeft < 60 && !attempt.submittedAt ? 'cat-countdown-urgent' : ''}`}>{attempt.submittedAt ? 'Marked' : timeDisplay}</span>} />
     {!attempt.submittedAt && assessment.instructions && <section className="panel cat-instructions-card"><strong>Instructions</strong><p>{assessment.instructions}</p></section>}
     {error && <div className="form-alert" role="alert">{error}</div>}
     {attempt.submittedAt && <section className="panel cat-result-card"><CheckCircle2 size={20} /><div><span className="eyebrow">CAT MARKED</span><h3>{attempt.score}/{attempt.total}</h3><p>Your answers were saved and marked automatically.</p></div>{reviewing ? <Button variant="secondary" onClick={() => setReviewing(false)}>View results</Button> : <Button variant="secondary" onClick={() => { setCurrentQuestion(0); setReviewing(true) }}>Review answers</Button>}<Button variant="quiet" onClick={onDone}>Back to CATs</Button></section>}
     {(!attempt.submittedAt || reviewing) && <><div className="cat-progress-meta"><span>{reviewing ? 'Review' : 'Question'} {currentQuestion + 1} of {assessment.questions.length}</span><span>{Object.keys(answers).length}/{assessment.questions.length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(currentQuestion + 1) / assessment.questions.length * 100}%` }} /></div>
-      <section className="panel cat-take-question"><span className="eyebrow">QUESTION {String(currentQuestion + 1).padStart(2, '0')} OF {assessment.questions.length}</span><h3>{question.prompt}</h3><div className="cat-answer-options">{question.options.map((option, optionIndex) => {
-        const selected = answers[String(currentQuestion)] === optionIndex
-        const correct = attempt.submittedAt && question.answer === optionIndex
-        const label = [selected ? 'cat-answer-selected' : '', correct ? 'cat-answer-correct' : '', reviewing && selected && !correct ? 'cat-answer-incorrect' : ''].filter(Boolean).join(' ')
-        return <label className={label} key={optionIndex}><input type="radio" name={`cat-${attempt.id}-question-${currentQuestion}`} checked={selected} disabled={Boolean(attempt.submittedAt)} onChange={() => setAnswers((current) => ({ ...current, [String(currentQuestion)]: optionIndex }))} /><span>{option}</span>{reviewing && <small>{correct ? selected ? 'Your answer · Correct' : 'Correct answer' : selected ? 'Your answer' : ''}</small>}</label>
-      })}</div></section>
+      <section className="panel cat-take-question">
+        <span className="eyebrow">QUESTION {String(currentQuestion + 1).padStart(2, '0')} OF {assessment.questions.length} · {question.type.replaceAll('-', ' ')}</span>
+        <h3>{question.prompt}</h3>
+        {question.imageAssetId && <img className="cat-question-image" src={`/api/learning-assets/${question.imageAssetId}`} alt="Diagram or image for this question" />}
+        {question.type === 'multiple-choice' && <div className="cat-answer-options">{(question.options || []).map((option, optionIndex) => {
+          const selected = answers[String(currentQuestion)] === optionIndex
+          const correct = attempt.submittedAt && question.answer === optionIndex
+          const label = [selected ? 'cat-answer-selected' : '', correct ? 'cat-answer-correct' : '', reviewing && selected && !correct ? 'cat-answer-incorrect' : ''].filter(Boolean).join(' ')
+          return <label className={label} key={optionIndex}><input type="radio" name={`cat-${attempt.id}-question-${currentQuestion}`} checked={selected} disabled={Boolean(attempt.submittedAt)} onChange={() => setAnswers((current) => ({ ...current, [String(currentQuestion)]: optionIndex }))} /><span>{option}</span>{reviewing && <small>{correct ? selected ? 'Your answer · Correct' : 'Correct answer' : selected ? 'Your answer' : ''}</small>}</label>
+        })}</div>}
+        {question.type === 'true-false' && <div className="cat-answer-options">{[true, false].map((value) => {
+          const selected = answers[String(currentQuestion)] === value
+          const correct = attempt.submittedAt && question.answer === value
+          const label = [selected ? 'cat-answer-selected' : '', correct ? 'cat-answer-correct' : '', reviewing && selected && !correct ? 'cat-answer-incorrect' : ''].filter(Boolean).join(' ')
+          return <label className={label} key={String(value)}><input type="radio" name={`cat-${attempt.id}-question-${currentQuestion}`} checked={selected} disabled={Boolean(attempt.submittedAt)} onChange={() => setAnswers((current) => ({ ...current, [String(currentQuestion)]: value }))} /><span>{value ? 'True' : 'False'}</span>{reviewing && correct && <small>{selected ? 'Your answer · Correct' : 'Correct answer'}</small>}</label>
+        })}</div>}
+        {question.type === 'short-answer' && <label className="cat-short-answer"><span>Your answer</span><input value={typeof answers[String(currentQuestion)] === 'string' ? answers[String(currentQuestion)] as string : ''} disabled={Boolean(attempt.submittedAt)} onChange={(event) => setAnswers((current) => ({ ...current, [String(currentQuestion)]: event.target.value }))} placeholder="Type a concise answer" />{reviewing && <small>Expected answer: {String(question.answer || '')}</small>}</label>}
+        {question.type === 'matching' && <div className="cat-matching-answers">{(question.pairs || []).map((pair, pairIndex) => {
+          const currentAnswer = answers[String(currentQuestion)]
+          const selected = Array.isArray(currentAnswer) ? currentAnswer[pairIndex] : null
+          const correct = attempt.submittedAt && selected === pair.answer
+          return <label className={correct ? 'cat-answer-correct' : reviewing && selected !== null ? 'cat-answer-incorrect' : ''} key={pairIndex}>
+            <span>{pair.prompt}</span>
+            <select value={selected === null || selected === undefined ? '' : selected} disabled={Boolean(attempt.submittedAt)} onChange={(event) => {
+              const next = Array.from({ length: question.pairs?.length || 0 }, (_, index) => Array.isArray(currentAnswer) ? currentAnswer[index] ?? null : null)
+              next[pairIndex] = event.target.value === '' ? null : Number(event.target.value)
+              setAnswers((current) => ({ ...current, [String(currentQuestion)]: next }))
+            }}><option value="">Choose a matching case</option>{(question.options || []).map((option, optionIndex) => <option value={optionIndex} key={optionIndex}>{option}</option>)}</select>
+            {reviewing && <small>{correct ? 'Correct' : `Correct match: ${(question.options || [])[pair.answer ?? -1] || 'not available'}`}</small>}
+          </label>
+        })}</div>}
+      </section>
       <div className="cat-submit-bar"><span>{saving ? 'Saving answers...' : attempt.submittedAt ? `Reviewing question ${currentQuestion + 1} of ${assessment.questions.length}` : `${Object.keys(answers).length}/${assessment.questions.length} answered`}</span><div className="cat-navigation"><Button variant="secondary" disabled={currentQuestion === 0 || saving} onClick={() => setCurrentQuestion((index) => index - 1)}>{reviewing ? 'Previous' : 'Previous question'} <ChevronLeft size={14} /></Button>{currentQuestion < assessment.questions.length - 1 ? <Button disabled={saving || (!reviewing && answers[String(currentQuestion)] === undefined)} onClick={() => setCurrentQuestion((index) => index + 1)}>{reviewing ? 'Next' : 'Next question'} <ChevronRight size={14} /></Button> : reviewing ? <Button onClick={() => setReviewing(false)}>Back to results</Button> : <Button disabled={saving || !isComplete} onClick={() => void finish()}>{saving ? 'Saving...' : 'Finish CAT'} <Check size={14} /></Button>}</div></div>
     </>}
   </>
@@ -1598,6 +1709,47 @@ function GuardianInvitationsPanel() {
 }
 
 type AdminMember = { user_id: string; email: string; display_name: string; role: Role; created_at: string }
+
+function InstitutionAiAccessPanel({ institutionId }: { institutionId: string }) {
+  const [students, setStudents] = useState<Array<{ user_id: string; email: string; display_name: string; grant_active: number; expires_at?: string; revoked_at?: string | null }>>([])
+  const [days, setDays] = useState(30)
+  const [reason, setReason] = useState('')
+  const [busyUserId, setBusyUserId] = useState('')
+  const [error, setError] = useState('')
+  const load = async () => {
+    if (!institutionId) { setStudents([]); return }
+    try {
+      const result = await API<{ students: typeof students }>(`/admin/ai-access?institutionId=${encodeURIComponent(institutionId)}`)
+      setStudents(result.students)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load AI access grants.') }
+  }
+  useEffect(() => { void load() }, [institutionId])
+  const grant = async (studentId: string) => {
+    setBusyUserId(studentId)
+    try {
+      await API('/admin/ai-access', request('POST', { institutionId, userId: studentId, days, reason }))
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not extend AI access.') }
+    finally { setBusyUserId('') }
+  }
+  const revoke = async (studentId: string) => {
+    setBusyUserId(studentId)
+    try {
+      await API(`/admin/ai-access/${studentId}?institutionId=${encodeURIComponent(institutionId)}`, { method: 'DELETE' })
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not revoke AI access.') }
+    finally { setBusyUserId('') }
+  }
+  return <section className="panel institution-ai-access-panel">
+    <div className="panel-heading"><div><span className="eyebrow">INDIVIDUAL AI ACCESS</span><h3>Permit or extend tutor access</h3></div><Brain size={18} /></div>
+    <p>Grant named students temporary access when their normal subscription or trial is inactive. Existing plan quotas still apply; every grant is recorded and expires automatically.</p>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    <div className="institution-ai-access-controls"><label>Extend by (days)<input type="number" min={1} max={365} value={days} onChange={(event) => setDays(Number(event.target.value))} /></label><label>Reason (optional)<input maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. approved scholarship" /></label></div>
+    {students.map((student) => <article className="institution-ai-access-row" key={student.user_id}><span><strong>{student.display_name || student.email}</strong><small>{student.email} · {student.grant_active ? `Access until ${formattedDate(student.expires_at || '')}` : 'No active access grant'}</small></span><Button variant="secondary" disabled={busyUserId === student.user_id} onClick={() => void grant(student.user_id)}>{busyUserId === student.user_id ? 'Saving…' : student.grant_active ? 'Extend access' : 'Grant access'} <ArrowRight size={13} /></Button>{Boolean(student.grant_active) && <Button variant="quiet" disabled={busyUserId === student.user_id} onClick={() => void revoke(student.user_id)}>Revoke</Button>}</article>)}
+    {!students.length && !error && <div className="connection-hint">Students in this institution will appear here.</div>}
+  </section>
+}
 
 function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNavigate: (page: string) => void }) {
   const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
@@ -1759,6 +1911,7 @@ function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNa
   return <><PageHeading eyebrow="INSTITUTION OPERATIONS" title={`${role.label} dashboard`} description={role.description} />
     <div className="admin-workspace-bar panel"><div><span className="eyebrow">ACTIVE INSTITUTION</span><strong>{activeInstitution?.institution_name || 'No institution selected'}</strong></div><select value={institutionId} onChange={(event) => { setInstitutionId(event.target.value); void loadInstitution(event.target.value) }} aria-label="Active institution">{memberships.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></div>
     {error && <div className="form-alert" role="alert">{error}</div>}
+    {activeRole === 'administrator' && <InstitutionAiAccessPanel institutionId={institutionId} />}
     <div className="portal-metrics admin-metrics"><MetricCard className="admin-metric-learners" icon={<GraduationCap size={17} />} label="Learners" value={counts.learners} note="Enrolled accounts" tint="violet" /><MetricCard className="admin-metric-educators" icon={<BookOpen size={17} />} label="Educators" value={counts.educators} note="Teaching team" tint="mint" /><MetricCard className="admin-metric-classes" icon={<Activity size={17} />} label="Classes" value={classes.length} note="Teacher-led learning" tint="amber" /><MetricCard className="admin-metric-members" icon={<Users size={17} />} label="Total members" value={members.length} note="Institution directory" tint="rose" /></div>
     <div className="admin-overview-grid">
       <section className="panel admin-class-chart">
@@ -1815,6 +1968,13 @@ function SuperAdminPage({ section }: { section: string }) {
   const [schoolAdminName, setSchoolAdminName] = useState('')
   const [schoolAdminEmail, setSchoolAdminEmail] = useState('')
   const [schoolAdminPassword, setSchoolAdminPassword] = useState('')
+  const [editingSchoolId, setEditingSchoolId] = useState('')
+  const [editingSchoolName, setEditingSchoolName] = useState('')
+  const [editingSchoolSector, setEditingSchoolSector] = useState('university')
+  const [editingSchoolCountry, setEditingSchoolCountry] = useState('')
+  const [editingSchoolTimezone, setEditingSchoolTimezone] = useState('')
+  const [schoolMemberEmail, setSchoolMemberEmail] = useState('')
+  const [schoolMemberRole, setSchoolMemberRole] = useState<Role>('student')
   const [settings, setSettings] = useState<Record<string, string>>({})
   const [testingModeAllowed, setTestingModeAllowed] = useState(true)
   const [institutionMembers, setInstitutionMembers] = useState<Array<{ id: string; email: string; display_name: string; account_status: string; role: string }>>([])
@@ -1889,14 +2049,16 @@ function SuperAdminPage({ section }: { section: string }) {
     catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load global administration data.') }
     finally { setLoading(false) }
   }
+  const loadInstitutionMembers = async (id: string) => {
+    if (!id) { setInstitutionMembers([]); return }
+    try {
+      const result = await API<{ members: Array<{ id: string; email: string; display_name: string; account_status: string; role: string }> }>(`/super-admin/institutions/${id}`)
+      setInstitutionMembers(result.members)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not open institution administration.') }
+  }
   useEffect(() => { void load() }, [])
   useEffect(() => { if (!institutionId && data?.institutions[0]) setInstitutionId(data.institutions[0].id) }, [data, institutionId])
-  useEffect(() => {
-    if (!institutionId) { setInstitutionMembers([]); return }
-    API<{ members: Array<{ id: string; email: string; display_name: string; account_status: string; role: string }> }>(`/super-admin/institutions/${institutionId}`)
-      .then((result) => setInstitutionMembers(result.members))
-      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not open institution administration.'))
-  }, [institutionId])
+  useEffect(() => { void loadInstitutionMembers(institutionId) }, [institutionId])
   const loadMonthlyBills = async () => {
     if (!institutionId) { setMonthlyBills([]); setEligibleStudentCount(0); return }
     try {
@@ -1961,6 +2123,74 @@ function SuperAdminPage({ section }: { section: string }) {
     } finally {
       setSaving(false)
     }
+  }
+  const editSchool = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!editingSchoolId) return
+    setSaving(true)
+    try {
+      await API(`/super-admin/institutions/${editingSchoolId}`, request('PATCH', {
+        name: editingSchoolName, educationSector: editingSchoolSector,
+        countryCode: editingSchoolCountry, timezone: editingSchoolTimezone,
+      }))
+      setEditingSchoolId('')
+      await load()
+      setSuccess('School details updated.')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update school details.') }
+    finally { setSaving(false) }
+  }
+  const beginSchoolEdit = (school: SuperAdminData['institutions'][number]) => {
+    setEditingSchoolId(school.id)
+    setEditingSchoolName(school.name)
+    setEditingSchoolSector(school.education_sector || 'university')
+    setEditingSchoolCountry(school.country_code)
+    setEditingSchoolTimezone(school.timezone)
+  }
+  const deleteSchool = async (school: SuperAdminData['institutions'][number]) => {
+    if (!window.confirm(`Delete ${school.name} and its institution data? This cannot be undone.`)) return
+    setSaving(true)
+    try {
+      await API(`/super-admin/institutions/${school.id}`, { method: 'DELETE' })
+      if (institutionId === school.id) setInstitutionId('')
+      if (editingSchoolId === school.id) setEditingSchoolId('')
+      await load()
+      setSuccess(`${school.name} was deleted.`)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not delete this school.') }
+    finally { setSaving(false) }
+  }
+  const addSchoolMember = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId) return
+    setSaving(true)
+    try {
+      await API(`/super-admin/institutions/${institutionId}/members`, request('POST', { email: schoolMemberEmail, role: schoolMemberRole }))
+      setSchoolMemberEmail('')
+      await loadInstitutionMembers(institutionId)
+      await load()
+      setSuccess('Member added to the selected school.')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not add this member.') }
+    finally { setSaving(false) }
+  }
+  const updateSchoolMember = async (memberId: string, role: Role) => {
+    if (!institutionId) return
+    try {
+      await API(`/super-admin/institutions/${institutionId}/members/${memberId}`, request('PATCH', { role }))
+      await loadInstitutionMembers(institutionId)
+      await load()
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this member.') }
+  }
+  const removeSchoolMember = async (member: typeof institutionMembers[number]) => {
+    if (!institutionId || !window.confirm(`Remove ${member.display_name || member.email} from this school? Their account and memberships elsewhere will remain.`)) return
+    try {
+      await API(`/super-admin/institutions/${institutionId}/members/${member.id}`, { method: 'DELETE' })
+      await loadInstitutionMembers(institutionId)
+      await load()
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not remove this school member.') }
   }
   const saveRewardSettings = async (event: FormEvent) => {
     event.preventDefault()
@@ -2073,18 +2303,24 @@ function SuperAdminPage({ section }: { section: string }) {
       <section className="panel super-admin-panel">
         <div className="panel-heading"><div><span className="eyebrow">CONNECTED SCHOOLS</span><h3>Schools on this platform</h3></div><Users size={19} /></div>
         <div className="super-admin-table">
-          {data.institutions.map((item) => <div className="admin-row" key={item.id}>
-            <span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.administrator_count} administrators</small></span>
-            <em>{item.class_count} classes</em>
-            <Button variant="secondary" onClick={() => { setInstitutionId(item.id); setSuccess('') }}>Open</Button>
-          </div>)}
+          {data.institutions.map((item) => <article className="super-admin-account" key={item.id}>
+            <div className="admin-row"><span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.administrator_count} administrators</small></span><em>{item.class_count} classes</em><Button variant="secondary" onClick={() => { setInstitutionId(item.id); setSuccess('') }}>Open</Button><Button variant="quiet" onClick={() => beginSchoolEdit(item)}>Edit</Button><Button variant="quiet" disabled={saving} onClick={() => void deleteSchool(item)}>Delete</Button></div>
+            {editingSchoolId === item.id && <form className="admin-create-form" onSubmit={(event) => void editSchool(event)}>
+              <input required value={editingSchoolName} onChange={(event) => setEditingSchoolName(event.target.value)} aria-label="School name" />
+              <select value={editingSchoolSector} onChange={(event) => setEditingSchoolSector(event.target.value)} aria-label="Education sector">{schoolSectorOptions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select>
+              <input required maxLength={2} value={editingSchoolCountry} onChange={(event) => setEditingSchoolCountry(event.target.value.toUpperCase())} aria-label="Country code" />
+              <input value={editingSchoolTimezone} onChange={(event) => setEditingSchoolTimezone(event.target.value)} aria-label="Timezone" />
+              <Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save school'} <Check size={14} /></Button>
+              <Button type="button" variant="quiet" onClick={() => setEditingSchoolId('')}>Cancel</Button>
+            </form>}
+          </article>)}
         </div>
         {!data.institutions.length && <div className="empty-state">No schools have been created yet.</div>}
       </section>
     </div>}
     {section === 'institutions' && <div className="super-admin-grid">
-      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>{selected?.name || 'All institutions'}</h3></div><Building2 size={19} /></div><div className="super-admin-table">{data.institutions.map((item) => <div className="admin-row" key={item.id}><span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.class_count} classes</small></span><em>{item.student_chat_enabled ? 'Chat enabled' : 'Chat restricted'}</em><Button variant="secondary" onClick={() => setInstitutionId(item.id)}>Open</Button></div>)}</div></section>
-      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION WORKSPACE</span><h3>{selected?.name || 'Select an institution'}</h3></div><Users size={19} /></div>{selected && <><div className="admin-detail-grid"><div><strong>{selected.member_count}</strong><small>Members</small></div><div><strong>{selected.student_count}</strong><small>Students</small></div><div><strong>{selected.educator_count}</strong><small>Educators</small></div><div><strong>{selected.class_count}</strong><small>Classes</small></div></div><div className="super-admin-table">{institutionMembers.map((member) => <div className="admin-row" key={member.id}><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><em>{member.role} · {member.account_status}</em></div>)}</div>{!institutionMembers.length && <div className="empty-state">This institution has no members.</div>}</>}</section>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>{selected?.name || 'All institutions'}</h3></div><Building2 size={19} /></div><div className="super-admin-table">{data.institutions.map((item) => <article className="super-admin-account" key={item.id}><div className="admin-row"><span><strong>{item.name}</strong><small>{item.country_code} · {item.member_count} members · {item.class_count} classes</small></span><em>{item.student_chat_enabled ? 'Chat enabled' : 'Chat restricted'}</em><Button variant="secondary" onClick={() => setInstitutionId(item.id)}>Open</Button><Button variant="quiet" onClick={() => beginSchoolEdit(item)}>Edit</Button><Button variant="quiet" disabled={saving} onClick={() => void deleteSchool(item)}>Delete</Button></div>{editingSchoolId === item.id && <form className="admin-create-form" onSubmit={(event) => void editSchool(event)}><input required value={editingSchoolName} onChange={(event) => setEditingSchoolName(event.target.value)} aria-label="School name" /><select value={editingSchoolSector} onChange={(event) => setEditingSchoolSector(event.target.value)} aria-label="Education sector">{schoolSectorOptions.map(([value, label]) => <option value={value} key={value}>{label}</option>)}</select><input required maxLength={2} value={editingSchoolCountry} onChange={(event) => setEditingSchoolCountry(event.target.value.toUpperCase())} aria-label="Country code" /><input value={editingSchoolTimezone} onChange={(event) => setEditingSchoolTimezone(event.target.value)} aria-label="Timezone" /><Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save school'} <Check size={14} /></Button><Button type="button" variant="quiet" onClick={() => setEditingSchoolId('')}>Cancel</Button></form>}</article>)}</div></section>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION WORKSPACE</span><h3>{selected?.name || 'Select an institution'}</h3></div><Users size={19} /></div>{selected && <><div className="admin-detail-grid"><div><strong>{selected.member_count}</strong><small>Members</small></div><div><strong>{selected.student_count}</strong><small>Students</small></div><div><strong>{selected.educator_count}</strong><small>Educators</small></div><div><strong>{selected.class_count}</strong><small>Classes</small></div></div><form className="institution-add-member" onSubmit={(event) => void addSchoolMember(event)}><input required type="email" placeholder="Existing account email" value={schoolMemberEmail} onChange={(event) => setSchoolMemberEmail(event.target.value)} aria-label="Member account email" /><select value={schoolMemberRole} onChange={(event) => setSchoolMemberRole(event.target.value as Role)} aria-label="School member role">{roleOptions.filter((role) => role !== 'super_admin').map((role) => <option value={role} key={role}>{portalRoles.find((item) => item.value === role)?.label || role}</option>)}</select><Button type="submit" disabled={saving}>{saving ? 'Adding…' : 'Add member'} <UserPlus size={14} /></Button></form><div className="super-admin-table">{institutionMembers.map((member) => <div className="admin-row" key={member.id}><span><strong>{member.display_name || member.email}</strong><small>{member.email} · {member.account_status}</small></span><select value={member.role} onChange={(event) => void updateSchoolMember(member.id, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{roleOptions.filter((role) => role !== 'super_admin').map((role) => <option value={role} key={role}>{portalRoles.find((item) => item.value === role)?.label || role}</option>)}</select><Button variant="quiet" onClick={() => void removeSchoolMember(member)}>Remove</Button></div>)}</div>{!institutionMembers.length && <div className="empty-state">This institution has no members.</div>}</>}</section>
     </div>}
     {section === 'monthly-bills' && <>
       {success && <div className="form-alert" role="status">{success}</div>}
@@ -2469,13 +2705,22 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
   const [instructions, setInstructions] = useState('')
   const [assignmentType, setAssignmentType] = useState('written')
   const [dueAt, setDueAt] = useState('')
+  const [timeLimitMinutes, setTimeLimitMinutes] = useState('')
   const [maxScore, setMaxScore] = useState(100)
   const [status, setStatus] = useState('published')
   const [submissions, setSubmissions] = useState<Record<string, string>>({})
+  const [assignmentAssets, setAssignmentAssets] = useState<LearningAsset[]>([])
+  const [submissionAssets, setSubmissionAssets] = useState<Record<string, LearningAsset[]>>({})
+  const [draftStatus, setDraftStatus] = useState<Record<string, string>>({})
+  const [reviews, setReviews] = useState<Record<string, Array<{ student_user_id: string; display_name: string; email: string; content: string; submitted_at: string; score?: number; feedback?: string; attachments: LearningAsset[] }>>>({})
+  const [reviewOpen, setReviewOpen] = useState<Record<string, boolean>>({})
+  const [reviewDrafts, setReviewDrafts] = useState<Record<string, { score: string; feedback: string }>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [busyAssignmentId, setBusyAssignmentId] = useState('')
+  const [clock, setClock] = useState(Date.now())
   const [error, setError] = useState('')
+  const draftTimers = useRef<Record<string, number>>({})
   const isEducator = ['teacher', 'lecturer', 'tutor'].includes(role)
   const load = async () => {
     try {
@@ -2484,6 +2729,8 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
         isEducator ? API<{ classes: InstitutionClass[] }>('/teacher/classes') : Promise.resolve({ classes: [] }),
       ])
       setAssignments(assignmentResult.assignments)
+      setSubmissions((current) => Object.fromEntries(assignmentResult.assignments.map((item) => [item.id, current[item.id] ?? item.submission_content ?? ''])))
+      setSubmissionAssets((current) => Object.fromEntries(assignmentResult.assignments.map((item) => [item.id, current[item.id] ?? item.submission_attachments ?? []])))
       setClasses(classResult.classes)
       setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
       setError('')
@@ -2492,6 +2739,10 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
     } finally { setLoading(false) }
   }
   useEffect(() => { void load() }, [role])
+  useEffect(() => {
+    const timer = window.setInterval(() => setClock(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [])
   const createAssignment = async (event: FormEvent) => {
     event.preventDefault()
     if (!classId || !title.trim() || !instructions.trim() || saving) return
@@ -2500,27 +2751,100 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
       await API('/assignments', request('POST', {
         classId, title, instructions, assignmentType, maxScore, status,
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+        timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
+        assetIds: assignmentAssets.map((asset) => asset.id),
       }))
       setTitle('')
       setInstructions('')
       setDueAt('')
+      setTimeLimitMinutes('')
+      setAssignmentAssets([])
       await load()
       onNotify(status === 'draft' ? 'Assignment saved as a draft.' : 'Assignment published to your class.', 'success')
     } catch (reason) {
       onNotify(reason instanceof Error ? reason.message : 'Could not create this assignment.', 'error')
     } finally { setSaving(false) }
   }
-  const submitAssignment = async (assignment: AssignmentItem) => {
-    const content = submissions[assignment.id]?.trim()
-    if (!content || busyAssignmentId) return
+  const uploadFiles = async (event: React.ChangeEvent<HTMLInputElement>, assignmentId?: string) => {
+    const files = Array.from(event.target.files || [])
+    event.target.value = ''
+    if (!files.length) return
+    const existing = assignmentId ? submissionAssets[assignmentId] || [] : assignmentAssets
+    if (existing.length + files.length > 10) { onNotify('You can attach up to 10 files.', 'error'); return }
+    setBusyAssignmentId(assignmentId || 'create')
+    try {
+      const results = await Promise.allSettled(files.map(uploadLearningAsset))
+      const uploaded = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+      if (assignmentId) {
+        const nextAssets = [...existing, ...uploaded]
+        setSubmissionAssets((current) => ({ ...current, [assignmentId]: nextAssets }))
+        const assignment = assignments.find((item) => item.id === assignmentId)
+        if (assignment) queueDraftSave(assignment, submissions[assignmentId] || '', nextAssets)
+      } else setAssignmentAssets((current) => [...current, ...uploaded])
+      const failedCount = results.filter((result) => result.status === 'rejected').length
+      if (failedCount) throw new Error(`${failedCount} file${failedCount === 1 ? '' : 's'} could not be uploaded. Successful uploads were kept.`)
+      onNotify(`${uploaded.length} file${uploaded.length === 1 ? '' : 's'} uploaded.`, 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not upload the selected files.', 'error') }
+    finally { setBusyAssignmentId('') }
+  }
+  const queueDraftSave = (assignment: AssignmentItem, content: string, assets: LearningAsset[]) => {
+    if (!assignment.time_limit_minutes || !assignment.submission_started_at || assignment.submission_status === 'submitted') return
+    window.clearTimeout(draftTimers.current[assignment.id])
+    setDraftStatus((current) => ({ ...current, [assignment.id]: 'Saving draft…' }))
+    draftTimers.current[assignment.id] = window.setTimeout(async () => {
+      try {
+        await API(`/assignments/${assignment.id}/submissions/draft`, request('PATCH', { content, assetIds: assets.map((asset) => asset.id) }))
+        setDraftStatus((current) => ({ ...current, [assignment.id]: 'Draft saved' }))
+      } catch (reason) {
+        setDraftStatus((current) => ({ ...current, [assignment.id]: reason instanceof Error ? reason.message : 'Draft could not be saved' }))
+      }
+    }, 700)
+  }
+  const startAssignment = async (assignment: AssignmentItem) => {
     setBusyAssignmentId(assignment.id)
     try {
-      await API(`/assignments/${assignment.id}/submissions`, request('POST', { content }))
+      await API(`/assignments/${assignment.id}/start`, request('POST'))
+      await load()
+      onNotify('Timed assignment started. Your work is saved as a draft while the timer runs.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not start this assignment.', 'error') }
+    finally { setBusyAssignmentId('') }
+  }
+  const submitAssignment = async (assignment: AssignmentItem) => {
+    const content = submissions[assignment.id]?.trim()
+    const assets = submissionAssets[assignment.id] || []
+    if ((!content && !assets.length) || busyAssignmentId) return
+    setBusyAssignmentId(assignment.id)
+    try {
+      await API(`/assignments/${assignment.id}/submissions`, request('POST', { content, assetIds: assets.map((asset) => asset.id) }))
       await load()
       onNotify('Your assignment was submitted.', 'success')
     } catch (reason) {
       onNotify(reason instanceof Error ? reason.message : 'Could not submit this assignment.', 'error')
     } finally { setBusyAssignmentId('') }
+  }
+  const loadReviews = async (assignment: AssignmentItem) => {
+    try {
+      const result = await API<{ submissions: Array<{ student_user_id: string; display_name: string; email: string; content: string; submitted_at: string; score?: number; feedback?: string; attachments: LearningAsset[] }> }>(`/assignments/${assignment.id}/submissions`)
+      setReviews((current) => ({ ...current, [assignment.id]: result.submissions }))
+      setReviewOpen((current) => ({ ...current, [assignment.id]: true }))
+      setReviewDrafts((current) => {
+        const drafts = { ...current }
+        result.submissions.forEach((submission) => {
+          const key = `${assignment.id}:${submission.student_user_id}`
+          if (!drafts[key]) drafts[key] = { score: submission.score === undefined ? '' : String(submission.score), feedback: submission.feedback || '' }
+        })
+        return drafts
+      })
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not load student submissions.', 'error') }
+  }
+  const markSubmission = async (assignment: AssignmentItem, studentId: string) => {
+    const draft = reviewDrafts[`${assignment.id}:${studentId}`]
+    if (!draft || draft.score === '') { onNotify('Enter a score before saving feedback.', 'error'); return }
+    try {
+      await API(`/assignments/${assignment.id}/submissions/${studentId}`, request('PATCH', { score: Number(draft.score), feedback: draft.feedback }))
+      await loadReviews(assignment)
+      onNotify('Submission feedback saved.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not save submission feedback.', 'error') }
   }
   return <>
     <PageHeading eyebrow="ACADEMIC WORK" title="Assignments" description={isEducator ? 'Create assignments for your assigned classes and review their submission progress.' : 'Review assignments published for your enrolled classes and submit your work here.'} />
@@ -2533,9 +2857,12 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
         <label>Instructions<textarea required maxLength={10000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
         <label>Type<select value={assignmentType} onChange={(event) => setAssignmentType(event.target.value)}><option value="written">Written</option><option value="practical">Practical</option><option value="project">Project</option><option value="presentation">Presentation</option><option value="portfolio">Portfolio</option></select></label>
         <label>Due date<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
+        <label>Time limit (minutes)<input type="number" min="1" max="720" value={timeLimitMinutes} onChange={(event) => setTimeLimitMinutes(event.target.value)} placeholder="Optional · up to 12 hours" /></label>
         <label>Maximum score<input type="number" min="1" max="100000" value={maxScore} onChange={(event) => setMaxScore(Number(event.target.value))} /></label>
         <label>Publish state<select value={status} onChange={(event) => setStatus(event.target.value)}><option value="published">Publish now</option><option value="draft">Save draft</option></select></label>
-        <Button type="submit" disabled={saving || !classId || !title.trim() || !instructions.trim()}>{saving ? 'Saving…' : status === 'draft' ? 'Save draft' : 'Publish assignment'} <ArrowRight size={14} /></Button>
+        <label className="assignment-file-picker">Attach files<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event)} /></label>
+        {assignmentAssets.length > 0 && <div className="assignment-asset-list">{assignmentAssets.map((asset) => <span key={asset.id}>{asset.original_name}<button type="button" onClick={() => setAssignmentAssets((current) => current.filter((item) => item.id !== asset.id))} aria-label={`Remove ${asset.original_name}`}>×</button></span>)}</div>}
+        <Button type="submit" disabled={saving || busyAssignmentId === 'create' || !classId || !title.trim() || !instructions.trim()}>{busyAssignmentId === 'create' ? 'Uploading attachment…' : saving ? 'Saving…' : status === 'draft' ? 'Save draft' : 'Publish assignment'} <ArrowRight size={14} /></Button>
       </form> : <div className="connection-hint">No assigned classes are available for creating an assignment.</div>}
     </section>}
     <section className="panel assignment-list-panel">
@@ -2544,8 +2871,23 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
         {assignments.map((assignment) => <article className="assignment-entry" key={assignment.id}>
           <div className="assignment-entry-header"><div><span className="eyebrow">{assignment.class_name} · {assignment.assignment_type.replaceAll('_', ' ')}</span><h4>{assignment.title}</h4></div><span className={`assignment-status assignment-${assignment.status}`}>{assignment.status}</span></div>
           <p>{assignment.instructions}</p>
-          <div className="assignment-entry-meta"><span>{assignment.due_at ? `Due ${new Date(assignment.due_at.includes('T') ? assignment.due_at : `${assignment.due_at.replace(' ', 'T')}Z`).toLocaleString()}` : 'No due date'}</span><span>Maximum score: {assignment.max_score}</span></div>
-          {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>Submitted{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form"><label className="sr-only" htmlFor={`assignment-${assignment.id}`}>Your response for ${assignment.title}</label><textarea id={`assignment-${assignment.id}`} maxLength={100000} required value={submissions[assignment.id] || ''} onChange={(event) => setSubmissions((current) => ({ ...current, [assignment.id]: event.target.value }))} placeholder="Write your response…" /><Button onClick={() => void submitAssignment(assignment)} disabled={busyAssignmentId === assignment.id || !submissions[assignment.id]?.trim()}>{busyAssignmentId === assignment.id ? 'Submitting…' : 'Submit work'} <Send size={14} /></Button></div> : null}
+          <div className="assignment-entry-meta"><span>{assignment.due_at ? `Due ${new Date(assignment.due_at.includes('T') ? assignment.due_at : `${assignment.due_at.replace(' ', 'T')}Z`).toLocaleString()}` : 'No due date'}{assignment.time_limit_minutes ? ` · ${assignment.time_limit_minutes} minute limit` : ''}</span><span>Maximum score: {assignment.max_score}</span></div>
+          {assignment.attachments?.length ? <div className="assignment-asset-list">{assignment.attachments.map((asset) => <a key={asset.id} href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name} <Download size={12} /></a>)}</div> : null}
+          {isEducator && assignment.status !== 'draft' && <Button variant="secondary" onClick={() => reviewOpen[assignment.id] ? setReviewOpen((current) => ({ ...current, [assignment.id]: false })) : void loadReviews(assignment)}>{reviewOpen[assignment.id] ? 'Hide submissions' : 'Review submissions'} <ClipboardCheck size={14} /></Button>}
+          {isEducator && reviewOpen[assignment.id] && <div className="assignment-review-list">{(reviews[assignment.id] || []).map((submission) => {
+            const key = `${assignment.id}:${submission.student_user_id}`
+            const draft = reviewDrafts[key] || { score: '', feedback: '' }
+            return <article className="assignment-review-item" key={key}><strong>{submission.display_name || submission.email}</strong><small>{submission.email} · {formattedDate(submission.submitted_at)}</small><p>{submission.content || 'No written response.'}</p>{submission.attachments.map((asset) => <a key={asset.id} href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name}</a>)}<div className="assignment-review-form"><label>Score<input type="number" min="0" max={assignment.max_score} step="any" value={draft.score} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, score: event.target.value } }))} /></label><label>Feedback<textarea value={draft.feedback} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, feedback: event.target.value } }))} /></label><Button variant="secondary" onClick={() => void markSubmission(assignment, submission.student_user_id)}>Save mark <Check size={14} /></Button></div></article>
+          })}{!reviews[assignment.id]?.length && <div className="connection-hint">No submissions yet.</div>}</div>}
+          {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>Submitted{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form">
+            {assignment.time_limit_minutes && !assignment.submission_started_at ? <Button onClick={() => void startAssignment(assignment)} disabled={busyAssignmentId === assignment.id}>{busyAssignmentId === assignment.id ? 'Starting…' : 'Start timed assignment'} <Clock3 size={14} /></Button> : <>
+              {assignment.time_limit_minutes && assignment.submission_expires_at && <div className={`assignment-countdown ${new Date(assignment.submission_expires_at).getTime() <= clock ? 'expired' : ''}`}>{new Date(assignment.submission_expires_at).getTime() <= clock ? 'Time limit ended' : `Time remaining ${Math.floor((new Date(assignment.submission_expires_at).getTime() - clock) / 60000)}:${String(Math.floor(((new Date(assignment.submission_expires_at).getTime() - clock) % 60000) / 1000)).padStart(2, '0')}`} · {draftStatus[assignment.id] || 'Draft autosaves'}</div>}
+              <label className="sr-only" htmlFor={`assignment-${assignment.id}`}>Your response for ${assignment.title}</label><textarea id={`assignment-${assignment.id}`} maxLength={100000} value={submissions[assignment.id] || ''} onChange={(event) => { const content = event.target.value; setSubmissions((current) => ({ ...current, [assignment.id]: content })); queueDraftSave(assignment, content, submissionAssets[assignment.id] || []) }} placeholder="Write your response…" />
+              <label className="assignment-file-picker">Attach files<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event, assignment.id)} /></label>
+              {(submissionAssets[assignment.id] || []).map((asset) => <span className="assignment-attached-file" key={asset.id}>{asset.original_name}<button type="button" onClick={() => { const next = (submissionAssets[assignment.id] || []).filter((item) => item.id !== asset.id); setSubmissionAssets((current) => ({ ...current, [assignment.id]: next })); queueDraftSave(assignment, submissions[assignment.id] || '', next) }}>Remove</button></span>)}
+              <Button onClick={() => void submitAssignment(assignment)} disabled={busyAssignmentId === assignment.id || (!submissions[assignment.id]?.trim() && !(submissionAssets[assignment.id] || []).length) || Boolean(assignment.submission_expires_at && new Date(assignment.submission_expires_at).getTime() <= clock)}>{busyAssignmentId === assignment.id ? 'Submitting…' : 'Submit work'} <Send size={14} /></Button>
+            </>}
+          </div> : null}
         </article>)}
       </div> : <EmptyState icon={<FileText size={18} />} title="No assignments to show" text={isEducator ? 'Published assignments and drafts for your assigned classes will appear here.' : 'Your instructors’ published assignments appear here when available.'} />}
     </section>
@@ -2554,53 +2896,101 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
 
 function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: ToastKind) => void }) {
   const [entries, setEntries] = useState<LearnerPortfolioEntry[]>([])
+  const [invitations, setInvitations] = useState<Array<{ portfolio_id: string; title: string; owner_name: string; owner_email: string }>>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [reflection, setReflection] = useState('')
+  const [assets, setAssets] = useState<LearningAsset[]>([])
+  const [inviteEmails, setInviteEmails] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
+  const [uploading, setUploading] = useState(false)
   const [error, setError] = useState('')
   const load = async () => {
     try {
-      const result = await API<{ portfolios: LearnerPortfolioEntry[] }>('/portfolios')
+      const [result, incoming] = await Promise.all([
+        API<{ portfolios: LearnerPortfolioEntry[] }>('/portfolios'),
+        API<{ invitations: typeof invitations }>('/portfolio-invitations'),
+      ])
       setEntries(result.portfolios)
+      setInvitations(incoming.invitations)
       setError('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not load your project portfolio.')
     } finally { setLoading(false) }
   }
   useEffect(() => { void load() }, [])
-  const submit = async (event: FormEvent) => {
-    event.preventDefault()
+  const uploadFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files || [])
+    event.target.value = ''
+    if (!files.length) return
+    if (assets.length + files.length > 20) { onError('A project can include up to 20 files.', 'error'); return }
+    setUploading(true)
+    try {
+      const results = await Promise.allSettled(files.map(uploadLearningAsset))
+      const uploaded = results.flatMap((result) => result.status === 'fulfilled' ? [result.value] : [])
+      setAssets((current) => [...current, ...uploaded])
+      const failedCount = results.filter((result) => result.status === 'rejected').length
+      if (failedCount) throw new Error(`${failedCount} file${failedCount === 1 ? '' : 's'} could not be uploaded. Successful uploads were kept.`)
+    }
+    catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not upload project evidence.', 'error') }
+    finally { setUploading(false) }
+  }
+  const submit = async (publish: boolean) => {
     if (!title.trim() || saving) return
     setSaving(true)
     try {
-      await API('/portfolios', request('POST', { title, description, reflection, submit: true }))
+      await API('/portfolios', request('POST', { title, description, reflection, assetIds: assets.map((asset) => asset.id), submit: publish }))
       setTitle('')
       setDescription('')
       setReflection('')
+      setAssets([])
       await load()
-      onError('Project evidence submitted to your portfolio.', 'success')
+      onError(publish ? 'Project evidence submitted to your portfolio.' : 'Project evidence saved as a draft.', 'success')
     } catch (reason) {
       onError(reason instanceof Error ? reason.message : 'Could not submit this project.')
     } finally { setSaving(false) }
+  }
+  const invite = async (entry: LearnerPortfolioEntry) => {
+    const email = inviteEmails[entry.id]?.trim()
+    if (!email) return
+    try {
+      await API(`/portfolios/${entry.id}/invitations`, request('POST', { email }))
+      setInviteEmails((current) => ({ ...current, [entry.id]: '' }))
+      await load()
+      onError('Project invitation sent.', 'success')
+    } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not invite this collaborator.', 'error') }
+  }
+  const respondToInvitation = async (portfolioId: string, status: 'accepted' | 'declined') => {
+    try {
+      await API(`/portfolio-invitations/${portfolioId}`, request('PATCH', { status }))
+      await load()
+      onError(status === 'accepted' ? 'Project invitation accepted.' : 'Project invitation declined.', 'success')
+    } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not update this invitation.', 'error') }
   }
   return <>
     <PageHeading eyebrow="PROJECTS & RESEARCH" title="Project portfolio" description="Capture project work and reflect on what you learned. Entries are saved to your learner portfolio; they do not automatically change grades or official academic records." />
     <section className="panel project-entry-panel">
       <div className="panel-heading"><div><span className="eyebrow">ADD EVIDENCE</span><h3>Share a project or research activity</h3></div><Brain size={18} /></div>
-      <form className="project-entry-form" onSubmit={submit}>
+      <form className="project-entry-form" onSubmit={(event) => { event.preventDefault(); void submit(true) }}>
         <label>Project title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Renewable energy field study" /></label>
         <label>What did you work on?<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Describe the question, project, methods, or contribution." /></label>
         <label>Reflection<textarea maxLength={10000} value={reflection} onChange={(event) => setReflection(event.target.value)} placeholder="What did you learn? What would you improve next time?" /></label>
-        <Button type="submit" disabled={saving || !title.trim()}>{saving ? 'Submitting…' : 'Submit to my portfolio'} <ArrowRight size={14} /></Button>
+        <div className="project-upload-controls"><label>Upload files, photos, or videos<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event)} /></label><label>Take a photo<input type="file" accept="image/*" capture="environment" onChange={(event) => void uploadFiles(event)} /></label></div>
+        {assets.length > 0 && <div className="portfolio-asset-grid">{assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span><button type="button" onClick={() => setAssets((current) => current.filter((item) => item.id !== asset.id))}>Remove</button></div>)}</div>}
+        <div className="project-entry-actions"><Button type="button" variant="secondary" disabled={saving || uploading || !title.trim()} onClick={() => void submit(false)}>{saving ? 'Saving…' : 'Save draft'} <FileText size={14} /></Button><Button type="submit" disabled={saving || uploading || !title.trim()}>{saving ? 'Submitting…' : 'Submit to my portfolio'} <ArrowRight size={14} /></Button></div>
       </form>
     </section>
+    {invitations.length > 0 && <section className="panel project-invitations"><div className="panel-heading"><div><span className="eyebrow">COLLABORATION</span><h3>Project invitations</h3></div><Users size={18} /></div>{invitations.map((invitation) => <div className="project-invitation-row" key={invitation.portfolio_id}><span><strong>{invitation.title}</strong><small>Invited by {invitation.owner_name || invitation.owner_email}</small></span><Button variant="secondary" onClick={() => void respondToInvitation(invitation.portfolio_id, 'accepted')}>Accept</Button><Button variant="quiet" onClick={() => void respondToInvitation(invitation.portfolio_id, 'declined')}>Decline</Button></div>)}</section>}
     <section className="panel project-portfolio-panel">
       <div className="panel-heading"><div><span className="eyebrow">YOUR SUBMISSIONS</span><h3>Portfolio evidence</h3></div><FileText size={18} /></div>
       {error && <div className="form-alert" role="alert">{error}</div>}
       {loading ? <div className="connection-hint">Loading your portfolio…</div> : entries.length ? <div className="project-entry-list">{entries.map((entry) => <article className="project-entry-item" key={entry.id}>
-        <div><h4>{entry.title}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}</div>
+        <div><h4>{entry.title}{entry.owner_name && !entry.is_owner ? ` · shared by ${entry.owner_name}` : ''}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}
+          {entry.assets?.length ? <div className="portfolio-asset-grid">{entry.assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span></div>)}</div> : null}
+          {entry.collaborators?.length ? <div className="portfolio-collaborators"><strong>Collaborators</strong>{entry.collaborators.map((person) => <span key={person.user_id}>{person.display_name || person.email} · {person.status}</span>)}</div> : null}
+          {entry.is_owner && <form className="project-invite-form" onSubmit={(event) => { event.preventDefault(); void invite(entry) }}><label>Invite a student<input type="email" required value={inviteEmails[entry.id] || ''} onChange={(event) => setInviteEmails((current) => ({ ...current, [entry.id]: event.target.value }))} placeholder="Friend’s account email" /></label><Button type="submit" variant="secondary">Invite <UserPlus size={14} /></Button></form>}
+        </div>
         <span className={`project-entry-status status-${entry.status}`}>{entry.status.replaceAll('_', ' ')}</span>
       </article>)}</div> : <EmptyState icon={<Brain size={18} />} title="Your project work will appear here" text="Add a project above to keep a record of what you explored and learned." />}
     </section>
@@ -4623,12 +5013,12 @@ function DocumentLibrary({ documents, onRefresh, onError }: { documents: Academi
   const searchDocuments = async (event: FormEvent) => {
     event.preventDefault()
     if (!query.trim()) return
-    try { const result = await API<{ results: typeof results }>(`/documents/search?q=${encodeURIComponent(query)}`); setResults(result.results) } catch (error) { onError((error as Error).message) }
+    try { const params = new URLSearchParams({ q: query }); if (selectedDocumentId) params.set('documentId', selectedDocumentId); const result = await API<{ results: typeof results }>(`/documents/search?${params}`); setResults(result.results) } catch (error) { onError((error as Error).message) }
   }
   const askDocuments = async (event: FormEvent) => {
     event.preventDefault()
     if (!question.trim()) return
-    try { setAnswer(await API<typeof answer>('/documents/ask', request('POST', { question }))) } catch (error) { onError((error as Error).message) }
+    try { setAnswer(await API<typeof answer>('/documents/ask', request('POST', { question, documentId: selectedDocumentId || undefined }))) } catch (error) { onError((error as Error).message) }
   }
   const openViewer = async (document: AcademicDocument) => {
     setSelectedDocumentId(document.id)
@@ -4726,11 +5116,12 @@ function DocumentLibrary({ documents, onRefresh, onError }: { documents: Academi
   }
   return <section className="document-library">
     <div className="document-library-head"><div><span className="eyebrow">ACADEMIC DOCUMENTS</span><h3>Search and learn from your uploaded notes</h3><p>{documents.length} document{documents.length === 1 ? '' : 's'} in your private library.</p></div><label className="button-secondary upload-button"><Upload size={15} />{uploading ? 'Uploading…' : 'Upload notes'}<input type="file" accept=".pdf,.docx,.pptx,.txt,.md" onChange={(event) => void upload(event)} disabled={uploading} /></label></div>
-    <div className="document-chips">{documents.slice(0, 6).map((document) => <button className={`document-chip status-${document.status}`} key={document.id} onClick={() => void openViewer(document)}><FileText size={13} />{document.title} · {document.status}</button>)}</div>
-    <form className="document-tool-row" onSubmit={(event) => void searchDocuments(event)}><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search uploaded notes" /><button type="submit">Search</button></form>
-    <form className="document-tool-row" onSubmit={(event) => void askDocuments(event)}><BookOpen size={15} /><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="Ask a question grounded in your notes" /><button type="submit">Ask notes</button></form>
+    <div className="document-browse-list"><label>Browse uploaded notes<select value={selectedDocumentId} onChange={(event) => { setSelectedDocumentId(event.target.value); setAnswer(null); if (event.target.value) { const document = documents.find((item) => item.id === event.target.value); if (document) void openViewer(document) } }}><option value="">All processed notes</option>{documents.map((document) => <option key={document.id} value={document.id} disabled={document.status !== 'ready'}>{document.title} · {document.status}</option>)}</select></label><div className="document-chips">{documents.slice(0, 6).map((document) => <button className={`document-chip status-${document.status} ${selectedDocumentId === document.id ? 'selected' : ''}`} key={document.id} onClick={() => void openViewer(document)}><FileText size={13} />{document.title} · {document.status}</button>)}</div></div>
+    <form className="document-tool-row" onSubmit={(event) => void searchDocuments(event)}><Search size={15} /><input value={query} onChange={(event) => setQuery(event.target.value)} placeholder={selectedDocumentId ? 'Search this note' : 'Search all uploaded notes'} /><button type="submit">Search notes</button></form>
+    <form className="document-tool-row document-ask-row" onSubmit={(event) => void askDocuments(event)}><BookOpen size={15} /><input value={question} onChange={(event) => setQuestion(event.target.value)} placeholder={selectedDocumentId ? 'Ask about the selected note' : 'Ask a question across your uploaded notes'} /><button type="submit">Ask notes</button></form>
     <section className="study-tools">
-      <div className="study-tools-heading"><div><span className="eyebrow">AI STUDY MATERIALS</span><h3>Turn this document into study tools</h3></div><Button onClick={() => void generateStudyMaterial()} disabled={generating || !selectedDocumentId}>{generating ? 'Generating…' : 'Generate'} <Brain size={14} /></Button></div>
+      <div className="study-tools-heading"><div><span className="eyebrow">AI STUDY MATERIALS</span><h3>Turn this document into study tools</h3><p>Choose an uploaded note, then select what you want to make.</p></div><Button onClick={() => void generateStudyMaterial()} disabled={generating || !selectedDocumentId}>{generating ? 'Generating…' : 'Generate'} <Brain size={14} /></Button></div>
+      <label className="study-document-picker">Source document<select value={selectedDocumentId} onChange={(event) => setSelectedDocumentId(event.target.value)}><option value="">Choose a processed document</option>{documents.map((document) => <option key={document.id} value={document.id} disabled={document.status !== 'ready'}>{document.title} · {document.status}</option>)}</select></label>
       <div className="study-tool-tabs">{([['flashcards', 'Flashcards'], ['summary', 'Revision guide'], ['practice', 'Practice test'], ['concept-map', 'Concept map']] as const).map(([id, label]) => <button type="button" key={id} className={studyTool === id ? 'active' : ''} onClick={() => setStudyTool(id)}>{label}</button>)}</div>
       {!selectedDocumentId && <p className="study-tools-empty">Select a document above to generate grounded study materials.</p>}
       {studyMaterial && <div className="study-material"><span className="eyebrow">{studyMaterial.document.title} · {studyMaterial.tool}</span>

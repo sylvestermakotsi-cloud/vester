@@ -191,6 +191,12 @@ const cleanOptionalString = (value, max = 5000) => {
   if (typeof value !== 'string') throw fail(400, 'Optional text values must be text.')
   return value.trim() ? cleanString(value, max) : ''
 }
+const storedDateMs = (value) => {
+  const dateValue = String(value || '').trim()
+  if (!dateValue) return Number.NaN
+  const hasTimezone = /(?:Z|[+-]\d{2}:\d{2})$/i.test(dateValue)
+  return Date.parse(hasTimezone ? dateValue : `${dateValue.replace(' ', 'T')}Z`)
+}
 const normalizeKenyanPhone = (value) => {
   const raw = cleanString(value, 30).replace(/[\s()-]/g, '')
   const normalized = raw.startsWith('+254') ? `254${raw.slice(4)}` : raw.startsWith('07') ? `254${raw.slice(1)}` : raw
@@ -304,6 +310,19 @@ const readBody = async (req) => {
   for await (const chunk of req) {
     body += chunk
     if (body.length > 1024 * 1024) throw fail(413, 'Request is too large.')
+  }
+  if (!body) return {}
+  try {
+    return JSON.parse(body)
+  } catch {
+    throw fail(400, 'Request body must be valid JSON.')
+  }
+}
+const readLargeJsonBody = async (req, limit) => {
+  let body = ''
+  for await (const chunk of req) {
+    body += chunk
+    if (Buffer.byteLength(body) > limit) throw fail(413, 'Request is too large.')
   }
   if (!body) return {}
   try {
@@ -570,12 +589,32 @@ const finishExpiredOnlineClasses = () => {
   `).all()
   for (const session of expired) finishOnlineClass(session.id, true)
 }
-const timedCatQuestions = (assessment) => JSON.parse(assessment.questions_json)
+const timedCatQuestions = (assessment) => JSON.parse(assessment.questions_json).map((question) => ({
+  ...question,
+  type: question.type || 'multiple-choice',
+}))
+const timedCatAnswerValid = (question, answer) => {
+  if (question.type === 'true-false') return typeof answer === 'boolean'
+  if (question.type === 'short-answer') return typeof answer === 'string' && answer.length <= 1000
+  if (question.type === 'matching') {
+    return Array.isArray(answer) && answer.length === question.pairs.length
+      && answer.every((value) => value === null || (Number.isInteger(value) && value >= 0 && value < question.options.length))
+  }
+  return Number.isInteger(answer) && answer >= 0 && answer < question.options.length
+}
+const normalizedShortAnswer = (value) => value.toLocaleLowerCase().trim().replace(/[^\p{L}\p{N}]+/gu, ' ').replace(/\s+/g, ' ')
+const timedCatAnswerCorrect = (question, answer) => {
+  if (!timedCatAnswerValid(question, answer)) return false
+  if (question.type === 'true-false') return answer === question.answer
+  if (question.type === 'short-answer') return normalizedShortAnswer(answer) === normalizedShortAnswer(question.answer)
+  if (question.type === 'matching') return question.pairs.every((pair, index) => answer[index] === pair.answer)
+  return answer === question.answer
+}
 const gradeTimedCatAttempt = (assessment, attempt) => {
   if (attempt.submitted_at) return attempt
   const questions = timedCatQuestions(assessment)
   const answers = JSON.parse(attempt.answers_json)
-  const score = questions.reduce((total, question, index) => total + (Number(answers[index]) === question.answer ? 1 : 0), 0)
+  const score = questions.reduce((total, question, index) => total + (timedCatAnswerCorrect(question, answers[index]) ? 1 : 0), 0)
   db.prepare('UPDATE timed_class_attempts SET score = ?, submitted_at = CURRENT_TIMESTAMP WHERE id = ? AND submitted_at IS NULL')
     .run(score, attempt.id)
   const graded = db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(attempt.id)
@@ -744,6 +783,19 @@ const updateSubscriptionState = (userId) => {
 const requirePremiumAccess = (userId) => {
   const entitlement = updateSubscriptionState(userId)
   if (aiAccessMode() === 'testing') return entitlement
+  const accessGrant = db.prepare(`
+    SELECT grant_record.id
+    FROM user_ai_access_grants grant_record
+    JOIN institution_memberships membership
+      ON membership.institution_id = grant_record.institution_id
+      AND membership.user_id = grant_record.user_id
+      AND membership.role = 'student'
+    WHERE grant_record.user_id = ? AND grant_record.revoked_at IS NULL
+      AND julianday(grant_record.starts_at) <= julianday('now')
+      AND julianday(grant_record.expires_at) > julianday('now')
+    LIMIT 1
+  `).get(userId)
+  if (accessGrant) return entitlement
   if (!entitlement || !subscriptionAccessStates.has(entitlement.state)) {
     throw fail(402, 'AI learning access is restricted. Your free 30-day trial has ended; open Billing & Payments to activate a paid plan.')
   }
@@ -818,6 +870,17 @@ const documentTypes = new Map([
   ['.txt', 'text/plain'],
   ['.md', 'text/markdown'],
 ])
+const learningAssetTypes = new Map([
+  ...documentTypes,
+  ['.csv', 'text/csv'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.png', 'image/png'],
+  ['.webp', 'image/webp'],
+  ['.mp4', 'video/mp4'],
+  ['.mov', 'video/quicktime'],
+  ['.webm', 'video/webm'],
+])
 const documentSignatureMatches = (bytes, extension) => {
   if (extension === '.pdf') return bytes.subarray(0, 5).toString('ascii') === '%PDF-'
   if (extension === '.txt' || extension === '.md') return !bytes.subarray(0, 4096).includes(0)
@@ -825,6 +888,31 @@ const documentSignatureMatches = (bytes, extension) => {
     return bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
   }
   return false
+}
+const learningAssetSignatureMatches = (bytes, extension) => {
+  if (documentTypes.has(extension)) return documentSignatureMatches(bytes, extension)
+  if (extension === '.csv') return !bytes.subarray(0, 4096).includes(0)
+  if (extension === '.jpg' || extension === '.jpeg') return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  if (extension === '.png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  if (extension === '.webp') return bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
+  if (extension === '.mp4' || extension === '.mov') return bytes.length > 12 && bytes.toString('ascii', 4, 8) === 'ftyp'
+  if (extension === '.webm') return bytes.length > 4 && bytes.subarray(0, 4).equals(Buffer.from([0x1a, 0x45, 0xdf, 0xa3]))
+  return false
+}
+const normalizedAssetIds = (value, limit = 30) => {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > limit || value.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) {
+    throw fail(400, 'Choose valid uploaded files.')
+  }
+  return [...new Set(value)]
+}
+const validateOwnedAssetIds = (value, userId, limit = 30) => {
+  const assetIds = normalizedAssetIds(value, limit)
+  if (!assetIds.length) return assetIds
+  const placeholders = assetIds.map(() => '?').join(',')
+  const owned = db.prepare(`SELECT id FROM learning_assets WHERE user_id = ? AND id IN (${placeholders})`).all(userId, ...assetIds)
+  if (owned.length !== assetIds.length) throw fail(404, 'One or more uploaded files were not found.')
+  return assetIds
 }
 const documentName = (value) => basename(String(value || 'academic-document')).slice(0, 180)
 const recordAudit = (userId, action, resourceType = '', resourceId = null, metadata = {}) => {
@@ -1817,6 +1905,78 @@ const route = async (req, res) => {
   const superAdminPath = path.startsWith('/api/super-admin/')
   if (superAdminPath) requireSuperAdmin(user.id)
 
+  if (path === '/api/admin/ai-access' && method === 'GET') {
+    const institutionId = cleanString(url.searchParams.get('institutionId') || '', 180)
+    if (!institutionId) throw fail(400, 'Choose an institution.')
+    requireRole(user.id, ['administrator'], institutionId)
+    const students = db.prepare(`
+      SELECT learner.id AS user_id, learner.email, learner.display_name,
+        grant_record.id AS grant_id, grant_record.reason, grant_record.starts_at,
+        grant_record.expires_at, grant_record.revoked_at,
+        CASE WHEN grant_record.id IS NOT NULL AND grant_record.revoked_at IS NULL
+          AND julianday(grant_record.starts_at) <= julianday('now')
+          AND julianday(grant_record.expires_at) > julianday('now') THEN 1 ELSE 0 END AS grant_active
+      FROM institution_memberships membership
+      JOIN users learner ON learner.id = membership.user_id
+      LEFT JOIN user_ai_access_grants grant_record
+        ON grant_record.institution_id = membership.institution_id
+        AND grant_record.user_id = membership.user_id
+      WHERE membership.institution_id = ? AND membership.role = 'student'
+      ORDER BY learner.display_name, learner.email
+    `).all(institutionId)
+    send(res, 200, { institutionId, students })
+    return
+  }
+  if (path === '/api/admin/ai-access' && method === 'POST') {
+    const body = await readBody(req)
+    const institutionId = cleanString(body.institutionId, 180)
+    const studentId = cleanString(body.userId, 180)
+    const days = Number(body.days)
+    const reason = cleanOptionalString(body.reason, 300)
+    requireRole(user.id, ['administrator'], institutionId)
+    if (!studentId || !db.prepare(`
+      SELECT 1 FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role = 'student'
+    `).get(institutionId, studentId)) throw fail(404, 'Student not found in this school.')
+    if (!Number.isInteger(days) || days < 1 || days > 365) throw fail(400, 'Choose an extension between 1 and 365 days.')
+    const existing = db.prepare(`
+      SELECT * FROM user_ai_access_grants WHERE institution_id = ? AND user_id = ?
+    `).get(institutionId, studentId)
+    const now = new Date()
+    const previousExpiry = existing && !existing.revoked_at ? Date.parse(existing.expires_at) : 0
+    const startsAt = existing && !existing.revoked_at && Date.parse(existing.starts_at) <= now.getTime()
+      ? existing.starts_at
+      : now.toISOString()
+    const expiresAt = new Date(Math.max(now.getTime(), previousExpiry) + days * 24 * 60 * 60 * 1000).toISOString()
+    const grantId = existing?.id || randomUUID()
+    db.prepare(`
+      INSERT INTO user_ai_access_grants
+        (id, institution_id, user_id, granted_by, reason, starts_at, expires_at, revoked_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+      ON CONFLICT(institution_id, user_id) DO UPDATE SET
+        granted_by = excluded.granted_by, reason = excluded.reason,
+        starts_at = excluded.starts_at, expires_at = excluded.expires_at,
+        revoked_at = NULL, updated_at = CURRENT_TIMESTAMP
+    `).run(grantId, institutionId, studentId, user.id, reason, startsAt, expiresAt)
+    recordAudit(user.id, 'admin.ai_access_granted', 'user_ai_access_grant', grantId, { institutionId, studentId, days })
+    send(res, 200, { grant: db.prepare('SELECT * FROM user_ai_access_grants WHERE id = ?').get(grantId) })
+    return
+  }
+  const revokeAiAccessMatch = path.match(/^\/api\/admin\/ai-access\/([^/]+)$/)
+  if (revokeAiAccessMatch && method === 'DELETE') {
+    const institutionId = cleanString(url.searchParams.get('institutionId') || '', 180)
+    if (!institutionId) throw fail(400, 'Choose an institution.')
+    requireRole(user.id, ['administrator'], institutionId)
+    const result = db.prepare(`
+      UPDATE user_ai_access_grants SET revoked_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+      WHERE institution_id = ? AND user_id = ? AND revoked_at IS NULL
+    `).run(institutionId, revokeAiAccessMatch[1])
+    if (!result.changes) throw fail(404, 'Active AI access grant not found.')
+    recordAudit(user.id, 'admin.ai_access_revoked', 'user_ai_access_grant', revokeAiAccessMatch[1], { institutionId })
+    send(res, 200, { ok: true })
+    return
+  }
+
   if (method === 'GET' && path === '/api/super-admin/database-backup') {
     const backupFile = await readFile('/var/lib/vester/tutor-browser-copy.sqlite')
 
@@ -2048,6 +2208,100 @@ const route = async (req, res) => {
     return
   }
   const superInstitutionMatch = path.match(/^\/api\/super-admin\/institutions\/([^/]+)$/)
+  if (superAdminPath && method === 'PATCH' && superInstitutionMatch) {
+    const institution = db.prepare('SELECT * FROM institutions WHERE id = ?').get(superInstitutionMatch[1])
+    if (!institution) throw fail(404, 'Institution not found.')
+    const body = await readBody(req)
+    const name = body.name === undefined ? institution.name : cleanString(body.name, 180)
+    const countryCode = body.countryCode === undefined ? institution.country_code : cleanString(body.countryCode, 2).toUpperCase()
+    const timezone = body.timezone === undefined ? institution.timezone : cleanString(body.timezone, 80)
+    const educationSector = body.educationSector === undefined ? institution.education_sector || 'university' : body.educationSector
+    if (!/^[A-Z]{2}$/.test(countryCode)) throw fail(400, 'Country code must contain two letters.')
+    if (!supportedEducationSectors.includes(educationSector)) throw fail(400, 'Choose a supported education sector.')
+    db.prepare(`UPDATE institutions SET name = ?, country_code = ?, timezone = ?, education_sector = ?
+      WHERE id = ?`).run(name, countryCode, timezone, educationSector, institution.id)
+    recordAudit(user.id, 'super_admin.school_updated', 'institution', institution.id, { name, countryCode, educationSector })
+    send(res, 200, { institution: db.prepare('SELECT * FROM institutions WHERE id = ?').get(institution.id) })
+    return
+  }
+  if (superAdminPath && method === 'DELETE' && superInstitutionMatch) {
+    const institution = db.prepare('SELECT * FROM institutions WHERE id = ?').get(superInstitutionMatch[1])
+    if (!institution) throw fail(404, 'Institution not found.')
+    if (institution.id === 'default-tutor-community') throw fail(409, 'The default community cannot be deleted.')
+    db.prepare('DELETE FROM institutions WHERE id = ?').run(institution.id)
+    recordAudit(user.id, 'super_admin.school_deleted', 'institution', institution.id, { name: institution.name })
+    send(res, 200, { ok: true })
+    return
+  }
+  const superInstitutionMemberMatch = path.match(/^\/api\/super-admin\/institutions\/([^/]+)\/members(?:\/([^/]+))?$/)
+  if (superAdminPath && superInstitutionMemberMatch && method === 'POST' && !superInstitutionMemberMatch[2]) {
+    const institution = db.prepare('SELECT id FROM institutions WHERE id = ?').get(superInstitutionMemberMatch[1])
+    if (!institution) throw fail(404, 'Institution not found.')
+    const body = await readBody(req)
+    const email = cleanString(body.email, 254).toLowerCase()
+    const role = body.role
+    if (!supportedRoles.includes(role) || role === 'super_admin') throw fail(400, 'Choose a supported school member role.')
+    const member = db.prepare('SELECT * FROM users WHERE email = ? AND account_status = ?').get(email, 'active')
+    if (!member) throw fail(404, 'An active account with that email was not found.')
+    if (db.prepare('SELECT 1 FROM institution_memberships WHERE institution_id = ? AND user_id = ?').get(institution.id, member.id)) {
+      throw fail(409, 'This account is already a member of the selected school.')
+    }
+    db.prepare('INSERT INTO institution_memberships (institution_id, user_id, role) VALUES (?, ?, ?)').run(institution.id, member.id, role)
+    if (role === 'student') provisionStudentMembership(member.id, member.email, institution.id)
+    recordAudit(user.id, 'super_admin.school_member_added', 'institution_membership', member.id, { institutionId: institution.id, role })
+    send(res, 201, { member: { id: member.id, email: member.email, display_name: member.display_name, role } })
+    return
+  }
+  if (superAdminPath && superInstitutionMemberMatch && method === 'PATCH' && superInstitutionMemberMatch[2]) {
+    const institutionId = superInstitutionMemberMatch[1]
+    const memberId = superInstitutionMemberMatch[2]
+    const body = await readBody(req)
+    if (typeof body.role !== 'string' || !supportedRoles.includes(body.role) || body.role === 'super_admin') {
+      throw fail(400, 'Choose a supported school member role.')
+    }
+    const existingMembership = db.prepare(`SELECT role FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ?`).get(institutionId, memberId)
+    if (!existingMembership) throw fail(404, 'School member not found.')
+    if (['teacher', 'lecturer', 'tutor'].includes(existingMembership.role)
+      && !['teacher', 'lecturer', 'tutor'].includes(body.role)) {
+      const assignedClasses = db.prepare(`SELECT COUNT(*) AS count FROM institution_classes
+        WHERE institution_id = ? AND teacher_user_id = ?`).get(institutionId, memberId).count
+      if (assignedClasses) throw fail(409, 'Reassign this teacher’s classes before changing their school role.')
+    }
+    if (existingMembership.role === 'student' && body.role !== 'student') {
+      db.prepare(`DELETE FROM institution_class_students WHERE student_user_id = ?
+        AND class_id IN (SELECT id FROM institution_classes WHERE institution_id = ?)`).run(memberId, institutionId)
+      db.prepare('DELETE FROM user_ai_access_grants WHERE institution_id = ? AND user_id = ?').run(institutionId, memberId)
+    }
+    const result = db.prepare(`UPDATE institution_memberships SET role = ?
+      WHERE institution_id = ? AND user_id = ?`).run(body.role, institutionId, memberId)
+    const member = db.prepare('SELECT id, email, display_name FROM users WHERE id = ?').get(memberId)
+    if (body.role === 'student') provisionStudentMembership(member.id, member.email, institutionId)
+    recordAudit(user.id, 'super_admin.school_member_updated', 'institution_membership', memberId, { institutionId, role: body.role })
+    send(res, 200, { member: { ...member, role: body.role } })
+    return
+  }
+  if (superAdminPath && superInstitutionMemberMatch && method === 'DELETE' && superInstitutionMemberMatch[2]) {
+    const institutionId = superInstitutionMemberMatch[1]
+    const memberId = superInstitutionMemberMatch[2]
+    const member = db.prepare(`SELECT user.email, membership.role FROM institution_memberships membership
+      JOIN users user ON user.id = membership.user_id
+      WHERE membership.institution_id = ? AND membership.user_id = ?`).get(institutionId, memberId)
+    if (!member) throw fail(404, 'School member not found.')
+    if (member.role === 'student') {
+      db.prepare(`DELETE FROM institution_class_students WHERE student_user_id = ?
+        AND class_id IN (SELECT id FROM institution_classes WHERE institution_id = ?)`).run(memberId, institutionId)
+    } else if (['teacher', 'lecturer', 'tutor'].includes(member.role)) {
+      const assignedClasses = db.prepare(`SELECT COUNT(*) AS count FROM institution_classes
+        WHERE institution_id = ? AND teacher_user_id = ?`).get(institutionId, memberId).count
+      if (assignedClasses) throw fail(409, 'Reassign this teacher’s classes before removing their school membership.')
+    }
+    db.prepare('DELETE FROM user_ai_access_grants WHERE institution_id = ? AND user_id = ?').run(institutionId, memberId)
+    db.prepare('DELETE FROM institution_memberships WHERE institution_id = ? AND user_id = ?').run(institutionId, memberId)
+    recordAudit(user.id, 'super_admin.school_member_removed', 'institution_membership', memberId, { institutionId })
+    send(res, 200, { ok: true })
+    return
+  }
   if (superAdminPath && method === 'POST' && path === '/api/super-admin/institutions') {
     const body = await readBody(req)
     const name = cleanString(body.name, 180)
@@ -2167,7 +2421,7 @@ const route = async (req, res) => {
       }),
     ])
     const institutions = db.prepare(`
-      SELECT i.id, i.name, i.country_code, i.timezone, i.created_at,
+      SELECT i.id, i.name, i.country_code, i.timezone, i.education_sector, i.created_at,
         COUNT(DISTINCT m.user_id) AS member_count,
         COUNT(DISTINCT CASE WHEN m.role = 'student' THEN m.user_id END) AS student_count,
         COUNT(DISTINCT CASE WHEN m.role IN ('teacher', 'lecturer', 'tutor') THEN m.user_id END) AS educator_count,
@@ -3721,7 +3975,7 @@ const route = async (req, res) => {
     if (!classTeacherIsCurrent(user.id, classCatsMatch[1])) {
       throw fail(403, 'Only the teacher assigned to this class can create a CAT.')
     }
-    const body = await readBody(req)
+    const body = await readLargeJsonBody(req, 10 * 1024 * 1024)
     const title = cleanString(body.title, 120)
     const subject = cleanOptionalString(body.subject, 100)
     const topic = cleanString(body.topic, 120)
@@ -3736,20 +3990,56 @@ const route = async (req, res) => {
     }
     const questions = body.questions.map((question) => {
       const prompt = cleanString(question?.prompt, 1000)
-      const options = Array.isArray(question?.options) ? question.options.map((option) => cleanString(option, 300)) : []
-      const answer = Number(question?.answer)
+      const type = typeof question?.type === 'string' && question.type.trim() ? cleanString(question.type, 40) : 'multiple-choice'
       const explanation = cleanOptionalString(question?.explanation, 800)
-      if (!prompt || options.length !== 4 || options.some((option) => !option) || !Number.isInteger(answer) || answer < 0 || answer > 3) {
-        throw fail(400, 'Each CAT question needs a prompt, four options, and a valid correct answer.')
+      const imageAssetId = question?.imageAssetId === undefined || question.imageAssetId === null
+        ? null
+        : cleanString(question.imageAssetId, 80)
+      if (!prompt || !['multiple-choice', 'true-false', 'short-answer', 'matching'].includes(type)) {
+        throw fail(400, 'Each CAT question needs text and a supported question type.')
       }
-      return { prompt, options, answer, explanation }
+      if (imageAssetId && !/^[0-9a-f-]{36}$/i.test(imageAssetId)) throw fail(400, 'Choose a valid question image.')
+      if (type === 'multiple-choice') {
+        const options = Array.isArray(question?.options) ? question.options.map((option) => cleanString(option, 300)) : []
+        const answer = Number(question?.answer)
+        if (options.length < 2 || options.length > 6 || options.some((option) => !option)
+          || !Number.isInteger(answer) || answer < 0 || answer >= options.length) {
+          throw fail(400, 'Multiple-choice questions need 2 to 6 options and one correct answer.')
+        }
+        return { type, prompt, options, answer, explanation, ...(imageAssetId ? { imageAssetId } : {}) }
+      }
+      if (type === 'true-false') {
+        if (typeof question?.answer !== 'boolean') throw fail(400, 'Choose whether each true-or-false statement is true or false.')
+        return { type, prompt, answer: question.answer, explanation, ...(imageAssetId ? { imageAssetId } : {}) }
+      }
+      if (type === 'short-answer') {
+        const answer = cleanString(question?.answer, 1000)
+        if (!answer) throw fail(400, 'Short-answer questions need a correct answer for automatic marking.')
+        return { type, prompt, answer, explanation, ...(imageAssetId ? { imageAssetId } : {}) }
+      }
+      const options = Array.isArray(question?.options) ? question.options.map((option) => cleanString(option, 300)) : []
+      const pairs = Array.isArray(question?.pairs) ? question.pairs.map((pair) => ({
+        prompt: cleanString(pair?.prompt, 300),
+        answer: Number(pair?.answer),
+      })) : []
+      if (options.length < 2 || options.length > 12 || options.some((option) => !option)
+        || pairs.length < 2 || pairs.length > 10
+        || pairs.some((pair) => !pair.prompt || !Number.isInteger(pair.answer) || pair.answer < 0 || pair.answer >= options.length)
+        || new Set(pairs.map((pair) => pair.answer)).size !== pairs.length) {
+        throw fail(400, 'Matching questions need 2 to 10 prompts with a unique matching option for each.')
+      }
+      return { type, prompt, options, pairs, explanation, ...(imageAssetId ? { imageAssetId } : {}) }
     })
+    const imageAssetIds = [...new Set(questions.map((question) => question.imageAssetId).filter(Boolean))]
+    validateOwnedAssetIds(imageAssetIds, user.id)
     const id = randomUUID()
     db.prepare(`
       INSERT INTO timed_class_assessments
         (id, class_id, teacher_user_id, title, subject, topic, instructions, duration_minutes, opens_at, questions_json)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, classCatsMatch[1], user.id, title, subject, topic, instructions, duration, opensAt.toISOString(), JSON.stringify(questions))
+    const insertCatAsset = db.prepare('INSERT OR IGNORE INTO class_cat_assets (assessment_id, asset_id) VALUES (?, ?)')
+    for (const assetId of imageAssetIds) insertCatAsset.run(id, assetId)
     recordAudit(user.id, 'class.timed_cat_created', 'timed_class_assessment', id, { classId: classCatsMatch[1] })
     send(res, 201, { assessment: { id, title, subject, topic, duration_minutes: duration, opens_at: opensAt.toISOString() } })
     return
@@ -3832,7 +4122,7 @@ const route = async (req, res) => {
       const questions = timedCatQuestions(attempt)
       for (const [key, value] of Object.entries(body.answers)) {
         const index = Number(key)
-        if (!Number.isInteger(index) || index < 0 || index >= questions.length || !Number.isInteger(Number(value)) || Number(value) < 0 || Number(value) > 3) {
+        if (!Number.isInteger(index) || index < 0 || index >= questions.length || !timedCatAnswerValid(questions[index], value)) {
           throw fail(400, 'One or more saved answers are invalid.')
         }
       }
@@ -3849,10 +4139,22 @@ const route = async (req, res) => {
         topic: attempt.topic,
         instructions: attempt.instructions,
         durationMinutes: attempt.duration_minutes,
-        questions: timedCatQuestions(attempt).map(({ prompt, options, answer }) => ({
-          prompt,
-          options,
-          ...(attempt.submitted_at ? { answer } : {}),
+        questions: timedCatQuestions(attempt).map((question) => ({
+          type: question.type,
+          prompt: question.prompt,
+          ...(question.options ? { options: question.options } : {}),
+          ...(question.pairs ? {
+            pairs: question.pairs.map((pair) => ({
+              prompt: pair.prompt,
+              ...(attempt.submitted_at ? { answer: pair.answer } : {}),
+            })),
+          } : {}),
+          ...(question.imageAssetId ? { imageAssetId: question.imageAssetId } : {}),
+          ...(attempt.submitted_at
+            ? question.type === 'matching'
+              ? {}
+              : { answer: question.answer }
+            : {}),
         })),
       },
       attempt: {
@@ -4251,6 +4553,109 @@ const route = async (req, res) => {
     send(res, 201, { document: { id, title, original_name: originalName, media_type: mediaType, byte_size: body.length, status: document.status } })
     return
   }
+  if (path === '/api/learning-assets' && method === 'POST') {
+    const originalName = documentName(req.headers['x-file-name'])
+    const extension = extname(originalName).toLowerCase()
+    const mediaType = learningAssetTypes.get(extension)
+    if (!mediaType || (req.headers['content-type'] || '').split(';')[0] !== mediaType) {
+      throw fail(415, 'Supported attachments are PDF, office documents, text, CSV, JPEG, PNG, WebP, MP4, MOV and WebM files.')
+    }
+    const bytes = await readBinaryBody(req, 50 * 1024 * 1024)
+    if (!bytes.length) throw fail(400, 'The uploaded file is empty.')
+    if (!learningAssetSignatureMatches(bytes, extension)) throw fail(415, 'The uploaded content does not match its declared file type.')
+    const id = randomUUID()
+    const storageKey = join('learning-assets', user.id, `${id}${extension}`)
+    const storagePath = resolve(documentStoragePath, storageKey)
+    await mkdir(dirname(storagePath), { recursive: true })
+    await writeFile(storagePath, bytes, { flag: 'wx' })
+    const hash = createHash('sha256').update(bytes).digest('hex')
+    try {
+      db.prepare(`
+        INSERT INTO learning_assets (id, user_id, original_name, media_type, storage_key, byte_size, sha256)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, user.id, originalName, mediaType, storageKey, bytes.length, hash)
+    } catch (error) {
+      await unlink(storagePath).catch((cleanupError) => {
+        if (cleanupError.code !== 'ENOENT') console.error('Learning asset cleanup failed:', cleanupError.message)
+      })
+      throw error
+    }
+    recordAudit(user.id, 'learning_asset.uploaded', 'learning_asset', id, { mediaType, byteSize: bytes.length })
+    send(res, 201, { asset: { id, original_name: originalName, media_type: mediaType, byte_size: bytes.length, url: `/api/learning-assets/${id}` } })
+    return
+  }
+  const learningAssetMatch = path.match(/^\/api\/learning-assets\/([0-9a-f-]{36})$/i)
+  if (learningAssetMatch && method === 'GET') {
+    const asset = db.prepare('SELECT * FROM learning_assets WHERE id = ?').get(learningAssetMatch[1])
+    if (!asset) throw fail(404, 'Learning file not found.')
+    let authorized = asset.user_id === user.id
+    if (!authorized) {
+      authorized = Boolean(db.prepare(`
+        SELECT 1 FROM portfolio_assets attachment
+        JOIN learner_portfolios portfolio ON portfolio.id = attachment.portfolio_id
+        LEFT JOIN portfolio_collaborators collaborator
+          ON collaborator.portfolio_id = portfolio.id AND collaborator.user_id = ? AND collaborator.status = 'accepted'
+        WHERE attachment.asset_id = ? AND (portfolio.user_id = ? OR collaborator.user_id = ?)
+        LIMIT 1
+      `).get(user.id, asset.id, user.id, user.id))
+    }
+    if (!authorized) {
+      authorized = Boolean(db.prepare(`
+        SELECT 1 FROM assignment_assets attachment
+        JOIN assignments assignment ON assignment.id = attachment.assignment_id
+        JOIN institution_classes class ON class.id = assignment.class_id
+        WHERE attachment.asset_id = ? AND (
+          (attachment.student_user_id = ? AND assignment.status = 'published')
+          OR (attachment.student_user_id IS NOT NULL AND assignment.status = 'published' AND (
+            assignment.created_by = ?
+            OR EXISTS (SELECT 1 FROM institution_memberships administrator
+              WHERE administrator.institution_id = class.institution_id
+                AND administrator.user_id = ? AND administrator.role = 'administrator')
+          ))
+          OR (attachment.student_user_id IS NULL AND (
+            assignment.created_by = ?
+            OR (assignment.status = 'published' AND EXISTS (
+              SELECT 1 FROM institution_class_students roster
+              JOIN institution_memberships membership
+                ON membership.institution_id = class.institution_id
+                AND membership.user_id = roster.student_user_id AND membership.role = 'student'
+              WHERE roster.class_id = class.id AND roster.student_user_id = ?
+            ))
+          ))
+        ) LIMIT 1
+      `).get(asset.id, user.id, user.id, user.id, user.id, user.id))
+    }
+    if (!authorized) {
+      authorized = Boolean(db.prepare(`
+        SELECT 1 FROM class_cat_assets attachment
+        JOIN timed_class_assessments assessment ON assessment.id = attachment.assessment_id
+        JOIN institution_classes class ON class.id = assessment.class_id
+        WHERE attachment.asset_id = ? AND (
+          assessment.teacher_user_id = ?
+          OR EXISTS (
+            SELECT 1 FROM institution_class_students roster
+            JOIN institution_memberships membership
+              ON membership.institution_id = class.institution_id
+              AND membership.user_id = roster.student_user_id AND membership.role = 'student'
+            WHERE roster.class_id = class.id AND roster.student_user_id = ?
+          )
+        ) LIMIT 1
+      `).get(asset.id, user.id, user.id))
+    }
+    if (!authorized) throw fail(404, 'Learning file not found.')
+    const file = await readFile(resolve(documentStoragePath, asset.storage_key))
+    const inline = asset.media_type.startsWith('image/') || asset.media_type.startsWith('video/')
+    res.writeHead(200, {
+      ...responseHeaders,
+      'Content-Type': asset.media_type,
+      'Content-Length': file.length,
+      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename="${asset.original_name.replace(/["\r\n]/g, '')}"`,
+      'Cache-Control': 'private, no-store',
+      'X-Content-Type-Options': 'nosniff',
+    })
+    res.end(file)
+    return
+  }
   if (path === '/api/library/search' && method === 'GET') {
     requireRole(user.id, ['student'])
     const url = new URL(req.url, 'http://localhost')
@@ -4263,9 +4668,14 @@ const route = async (req, res) => {
     return
   }
   if (path === '/api/documents/search' && method === 'GET') {
-    const query = cleanString(new URL(req.url, 'http://localhost').searchParams.get('q') || '', 240)
-    const limit = Math.min(20, Math.max(1, Number(new URL(req.url, 'http://localhost').searchParams.get('limit')) || 8))
-    const results = retrieveDocumentPassages(db, user.id, query, limit)
+    const url = new URL(req.url, 'http://localhost')
+    const query = cleanString(url.searchParams.get('q') || '', 240)
+    const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 8))
+    const documentId = cleanOptionalString(url.searchParams.get('documentId'), 100) || null
+    if (documentId && !db.prepare("SELECT id FROM documents WHERE id = ? AND user_id = ? AND status = 'ready'").get(documentId, user.id)) {
+      throw fail(404, 'Processed document not found.')
+    }
+    const results = retrieveDocumentPassages(db, user.id, query, limit, documentId)
     send(res, 200, { query, results })
     return
   }
@@ -4349,7 +4759,11 @@ const route = async (req, res) => {
   if (path === '/api/documents/ask' && method === 'POST') {
     const body = await readBody(req)
     const question = cleanString(body.question, 2000)
-    const passages = retrieveDocumentPassages(db, user.id, question, 8)
+    const documentId = typeof body.documentId === 'string' && body.documentId.trim() ? cleanString(body.documentId, 100) : null
+    if (documentId && !db.prepare("SELECT id FROM documents WHERE id = ? AND user_id = ? AND status = 'ready'").get(documentId, user.id)) {
+      throw fail(404, 'Processed document not found.')
+    }
+    const passages = retrieveDocumentPassages(db, user.id, question, 8, documentId)
     if (!passages.length) {
       send(res, 200, {
         answer: 'I could not find enough information in your uploaded, processed notes to answer that reliably.',
@@ -5284,13 +5698,31 @@ const route = async (req, res) => {
     const assignments = visibility.length
       ? db.prepare(`SELECT a.*, c.name AS class_name,
           own_submission.status AS submission_status, own_submission.submitted_at,
-          own_submission.score, own_submission.feedback
+          own_submission.score, own_submission.feedback, own_submission.content AS submission_content,
+          own_submission.document_id AS submission_document_id, own_submission.started_at AS submission_started_at
         FROM assignments a
         JOIN institution_classes c ON c.id = a.class_id
         LEFT JOIN assignment_submissions own_submission
           ON own_submission.assignment_id = a.id AND own_submission.student_user_id = ?
         WHERE ${visibility.join(' OR ')}
-        ORDER BY a.due_at, a.created_at DESC`).all(...values)
+        ORDER BY a.due_at, a.created_at DESC`).all(...values).map((assignment) => ({
+          ...assignment,
+          attachments: db.prepare(`
+            SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
+            FROM assignment_assets attachment JOIN learning_assets asset ON asset.id = attachment.asset_id
+            WHERE attachment.assignment_id = ? AND attachment.student_user_id IS NULL
+            ORDER BY attachment.created_at
+          `).all(assignment.id),
+          submission_expires_at: assignment.submission_started_at && assignment.time_limit_minutes
+            ? new Date(storedDateMs(assignment.submission_started_at) + assignment.time_limit_minutes * 60_000).toISOString()
+            : null,
+          submission_attachments: db.prepare(`
+            SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
+            FROM assignment_assets attachment JOIN learning_assets asset ON asset.id = attachment.asset_id
+            WHERE attachment.assignment_id = ? AND attachment.student_user_id = ?
+            ORDER BY attachment.created_at
+          `).all(assignment.id, user.id),
+        }))
       : []
     send(res, 200, { assignments })
     return
@@ -5304,19 +5736,80 @@ const route = async (req, res) => {
     const title = cleanString(body.title, 180)
     if (!title) throw fail(400, 'Assignment title is required.')
     const dueAt = typeof body.dueAt === 'string' && body.dueAt.trim() ? cleanString(body.dueAt, 40) : null
+    if (dueAt && !Number.isFinite(storedDateMs(dueAt))) throw fail(400, 'Choose a valid assignment deadline.')
     const maxScore = Number(body.maxScore)
     if (body.maxScore !== undefined && (!Number.isFinite(maxScore) || maxScore <= 0)) throw fail(400, 'Maximum score must be positive.')
+    const timeLimit = body.timeLimitMinutes === undefined || body.timeLimitMinutes === null || body.timeLimitMinutes === ''
+      ? null
+      : Number(body.timeLimitMinutes)
+    if (timeLimit !== null && (!Number.isInteger(timeLimit) || timeLimit < 1 || timeLimit > 720)) {
+      throw fail(400, 'Assignment time limits must be between 1 and 720 minutes.')
+    }
     const assignmentType = ['written', 'practical', 'project', 'presentation', 'portfolio'].includes(body.assignmentType) ? body.assignmentType : 'written'
+    const assetIds = validateOwnedAssetIds(body.assetIds, user.id)
     const id = randomUUID()
     db.prepare(`INSERT INTO assignments
-      (id, institution_id, class_id, academic_unit_id, outcome_id, title, instructions, assignment_type, due_at, max_score, created_by, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.institution_id, classRow.id,
+      (id, institution_id, class_id, academic_unit_id, outcome_id, title, instructions, assignment_type, due_at, time_limit_minutes, max_score, created_by, status)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.institution_id, classRow.id,
       typeof body.academicUnitId === 'string' ? cleanString(body.academicUnitId, 180) : null,
       typeof body.outcomeId === 'string' ? cleanString(body.outcomeId, 180) : null,
-      title, cleanString(body.instructions, 10000), assignmentType, dueAt, body.maxScore === undefined ? 100 : maxScore, user.id,
+      title, cleanString(body.instructions, 10000), assignmentType, dueAt, timeLimit, body.maxScore === undefined ? 100 : maxScore, user.id,
       body.status === 'draft' ? 'draft' : 'published')
+    const attachAssignmentAsset = db.prepare(`
+      INSERT OR IGNORE INTO assignment_assets (assignment_id, asset_id, student_user_id)
+      VALUES (?, ?, NULL)
+    `)
+    for (const assetId of assetIds) attachAssignmentAsset.run(id, assetId)
     recordAudit(user.id, 'assignment.created', 'assignment', id)
     send(res, 201, { assignment: db.prepare('SELECT * FROM assignments WHERE id = ?').get(id) })
+    return
+  }
+  const assignmentStartMatch = path.match(/^\/api\/assignments\/([^/]+)\/start$/)
+  if (assignmentStartMatch && method === 'POST') {
+    requireRole(user.id, ['student'])
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentStartMatch[1])
+    if (!assignment || !studentIsInClass(user.id, assignment.class_id)) throw fail(404, 'Assignment not found for one of your classes.')
+    if (assignment.status !== 'published') throw fail(409, 'This assignment is not open for submission.')
+    if (!assignment.time_limit_minutes) throw fail(409, 'This assignment does not have a timed attempt.')
+    if (assignment.due_at && storedDateMs(assignment.due_at) <= Date.now()) throw fail(409, 'The assignment deadline has passed.')
+    let submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+      .get(assignment.id, user.id)
+    if (submission?.submitted_at) throw fail(409, 'This assignment has already been submitted.')
+    if (!submission?.started_at) {
+      db.prepare(`
+        INSERT INTO assignment_submissions (id, assignment_id, student_user_id, status, started_at)
+        VALUES (?, ?, ?, 'draft', CURRENT_TIMESTAMP)
+        ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
+          started_at = CURRENT_TIMESTAMP, status = 'draft'
+      `).run(randomUUID(), assignment.id, user.id)
+      submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+        .get(assignment.id, user.id)
+    }
+    const deadline = storedDateMs(submission.started_at) + assignment.time_limit_minutes * 60_000
+    send(res, 200, { startedAt: submission.started_at, expiresAt: new Date(deadline).toISOString() })
+    return
+  }
+  const assignmentDraftMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions\/draft$/)
+  if (assignmentDraftMatch && method === 'PATCH') {
+    requireRole(user.id, ['student'])
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentDraftMatch[1])
+    if (!assignment || !studentIsInClass(user.id, assignment.class_id)) throw fail(404, 'Assignment not found for one of your classes.')
+    const submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+      .get(assignment.id, user.id)
+    if (!submission || submission.submitted_at) throw fail(409, 'Start an open assignment before saving a draft.')
+    if (assignment.time_limit_minutes && storedDateMs(submission.started_at) + assignment.time_limit_minutes * 60_000 <= Date.now()) {
+      throw fail(409, 'The assignment time limit has ended.')
+    }
+    if (assignment.due_at && storedDateMs(assignment.due_at) <= Date.now()) throw fail(409, 'The assignment deadline has passed.')
+    const body = await readBody(req)
+    const content = typeof body.content === 'string' ? body.content.trim().slice(0, 100000) : ''
+    const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 10)
+    db.prepare(`UPDATE assignment_submissions SET content = ?, status = 'draft'
+      WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NULL`).run(content, assignment.id, user.id)
+    db.prepare('DELETE FROM assignment_assets WHERE assignment_id = ? AND student_user_id = ?').run(assignment.id, user.id)
+    const insertAsset = db.prepare('INSERT OR IGNORE INTO assignment_assets (assignment_id, asset_id, student_user_id) VALUES (?, ?, ?)')
+    for (const assetId of assetIds) insertAsset.run(assignment.id, assetId, user.id)
+    send(res, 200, { saved: true })
     return
   }
   const assignmentSubmissionMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions$/)
@@ -5326,8 +5819,17 @@ const route = async (req, res) => {
     if (!assignment) throw fail(404, 'Assignment not found.')
     if (!studentIsInClass(user.id, assignment.class_id)) throw fail(403, 'You are not assigned to this class.')
     if (assignment.status !== 'published') throw fail(409, 'This assignment is not open for submission.')
-    if (assignment.due_at && Date.now() > new Date(`${assignment.due_at.replace(' ', 'T')}Z`).getTime()) throw fail(409, 'The assignment deadline has passed.')
+    if (assignment.due_at && Date.now() > storedDateMs(assignment.due_at)) throw fail(409, 'The assignment deadline has passed.')
+    const existingSubmission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+      .get(assignment.id, user.id)
+    if (assignment.time_limit_minutes) {
+      if (!existingSubmission?.started_at) throw fail(409, 'Start this timed assignment before submitting.')
+      if (storedDateMs(existingSubmission.started_at) + assignment.time_limit_minutes * 60_000 < Date.now()) {
+        throw fail(409, 'The assignment time limit has ended.')
+      }
+    }
     const body = await readBody(req)
+    const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 10)
     const id = randomUUID()
     db.prepare(`INSERT INTO assignment_submissions
       (id, assignment_id, student_user_id, content, document_id, submitted_at, status)
@@ -5335,8 +5837,11 @@ const route = async (req, res) => {
       ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
         content = excluded.content, document_id = excluded.document_id,
         submitted_at = CURRENT_TIMESTAMP, status = 'submitted', score = NULL, feedback = '', marked_by = NULL, marked_at = NULL`).run(
-      id, assignment.id, user.id, typeof body.content === 'string' ? cleanString(body.content, 100000) : '',
+      id, assignment.id, user.id, cleanOptionalString(body.content, 100000),
       typeof body.documentId === 'string' ? cleanString(body.documentId, 180) : null)
+    db.prepare('DELETE FROM assignment_assets WHERE assignment_id = ? AND student_user_id = ?').run(assignment.id, user.id)
+    const insertSubmissionAsset = db.prepare('INSERT OR IGNORE INTO assignment_assets (assignment_id, asset_id, student_user_id) VALUES (?, ?, ?)')
+    for (const assetId of assetIds) insertSubmissionAsset.run(assignment.id, assetId, user.id)
     const submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?').get(assignment.id, user.id)
     recordLearnerActivity(db, {
       userId: user.id,
@@ -5353,24 +5858,181 @@ const route = async (req, res) => {
     send(res, 201, { submission })
     return
   }
+  const assignmentAttachmentMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions$/)
+  if (assignmentAttachmentMatch && method === 'GET') {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentAttachmentMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    const educator = db.prepare(`
+      SELECT 1 FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role IN ('administrator','super_admin')
+    `).get(assignment.institution_id, user.id) || assignment.created_by === user.id
+    if (!educator) throw fail(403, 'Only the assigned educator or school administrator can review submissions.')
+    const submissions = db.prepare(`
+      SELECT submission.*, learner.display_name, learner.email
+      FROM assignment_submissions submission
+      JOIN users learner ON learner.id = submission.student_user_id
+      WHERE submission.assignment_id = ? ORDER BY submission.submitted_at DESC, learner.display_name
+    `).all(assignment.id).map((submission) => ({
+      ...submission,
+      attachments: db.prepare(`
+        SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
+        FROM assignment_assets attachment JOIN learning_assets asset ON asset.id = attachment.asset_id
+        WHERE attachment.assignment_id = ? AND attachment.student_user_id = ?
+        ORDER BY attachment.created_at
+      `).all(assignment.id, submission.student_user_id),
+    }))
+    send(res, 200, { submissions })
+    return
+  }
+  const assignmentMarkMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions\/([^/]+)$/)
+  if (assignmentMarkMatch && method === 'PATCH') {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentMarkMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    const educator = db.prepare(`SELECT 1 FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role = 'administrator'`).get(assignment.institution_id, user.id)
+    if (!educator && assignment.created_by !== user.id && !isSuperAdmin(user.id)) {
+      throw fail(403, 'Only the assigned educator or school administrator can mark submissions.')
+    }
+    const body = await readBody(req)
+    const score = Number(body.score)
+    if (!Number.isFinite(score) || score < 0 || score > assignment.max_score) {
+      throw fail(400, `Score must be between 0 and ${assignment.max_score}.`)
+    }
+    const feedback = typeof body.feedback === 'string' ? cleanString(body.feedback, 5000) : ''
+    const result = db.prepare(`UPDATE assignment_submissions
+      SET score = ?, feedback = ?, marked_by = ?, marked_at = CURRENT_TIMESTAMP
+      WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NOT NULL`).run(
+      score, feedback, user.id, assignment.id, assignmentMarkMatch[2])
+    if (!result.changes) throw fail(404, 'Submitted work was not found.')
+    recordAudit(user.id, 'assignment.marked', 'assignment_submission', assignment.id, { studentId: assignmentMarkMatch[2], score })
+    send(res, 200, { submission: db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?').get(assignment.id, assignmentMarkMatch[2]) })
+    return
+  }
   if (path === '/api/portfolios' && method === 'GET') {
-    send(res, 200, { portfolios: db.prepare('SELECT * FROM learner_portfolios WHERE user_id = ? ORDER BY updated_at DESC LIMIT 100').all(user.id) })
+    const portfolios = db.prepare(`
+      SELECT portfolio.*, owner.display_name AS owner_name,
+        CASE WHEN portfolio.user_id = ? THEN 1 ELSE 0 END AS is_owner
+      FROM learner_portfolios portfolio
+      JOIN users owner ON owner.id = portfolio.user_id
+      LEFT JOIN portfolio_collaborators collaborator
+        ON collaborator.portfolio_id = portfolio.id AND collaborator.user_id = ? AND collaborator.status = 'accepted'
+      WHERE portfolio.user_id = ? OR collaborator.user_id = ?
+      ORDER BY portfolio.updated_at DESC LIMIT 100
+    `).all(user.id, user.id, user.id, user.id).map((portfolio) => ({
+      ...portfolio,
+      assets: db.prepare(`
+        SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
+        FROM portfolio_assets attachment JOIN learning_assets asset ON asset.id = attachment.asset_id
+        WHERE attachment.portfolio_id = ? ORDER BY attachment.created_at
+      `).all(portfolio.id),
+      collaborators: db.prepare(`
+        SELECT collaborator.user_id, learner.display_name, learner.email, collaborator.status
+        FROM portfolio_collaborators collaborator JOIN users learner ON learner.id = collaborator.user_id
+        WHERE collaborator.portfolio_id = ? AND collaborator.status IN ('accepted','invited')
+        ORDER BY learner.display_name, learner.email
+      `).all(portfolio.id),
+    }))
+    send(res, 200, { portfolios })
     return
   }
   if (path === '/api/portfolios' && method === 'POST') {
     const body = await readBody(req)
     const title = cleanString(body.title, 180)
     if (!title) throw fail(400, 'Portfolio title is required.')
+    const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 20)
     const id = randomUUID()
+    const status = body.submit === true ? 'submitted' : 'draft'
     db.prepare(`INSERT INTO learner_portfolios
       (id, user_id, institution_id, outcome_id, title, description, document_id, status, reflection, submitted_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', ?, CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END)`).run(
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END)`).run(
       id, user.id, typeof body.institutionId === 'string' ? cleanString(body.institutionId, 180) : null,
       typeof body.outcomeId === 'string' ? cleanString(body.outcomeId, 180) : null,
-      title, cleanString(body.description, 4000), typeof body.documentId === 'string' ? cleanString(body.documentId, 180) : null,
-      cleanString(body.reflection, 10000), body.submit === true ? 1 : 0)
+      title, typeof body.description === 'string' ? body.description.trim().slice(0, 4000) : '',
+      typeof body.documentId === 'string' ? cleanString(body.documentId, 180) : null,
+      status,
+      typeof body.reflection === 'string' ? cleanString(body.reflection, 10000) : '', body.submit === true ? 1 : 0)
+    const attachPortfolioAsset = db.prepare('INSERT OR IGNORE INTO portfolio_assets (portfolio_id, asset_id) VALUES (?, ?)')
+    for (const assetId of assetIds) attachPortfolioAsset.run(id, assetId)
     recordAudit(user.id, body.submit === true ? 'portfolio.submitted' : 'portfolio.saved', 'learner_portfolio', id)
     send(res, 201, { portfolio: db.prepare('SELECT * FROM learner_portfolios WHERE id = ?').get(id) })
+    return
+  }
+  const portfolioMatch = path.match(/^\/api\/portfolios\/([^/]+)$/)
+  if (portfolioMatch && method === 'PATCH') {
+    const portfolio = db.prepare(`
+      SELECT portfolio.* FROM learner_portfolios portfolio
+      LEFT JOIN portfolio_collaborators collaborator
+        ON collaborator.portfolio_id = portfolio.id AND collaborator.user_id = ? AND collaborator.status = 'accepted'
+      WHERE portfolio.id = ? AND (portfolio.user_id = ? OR collaborator.user_id = ?)
+    `).get(user.id, portfolioMatch[1], user.id, user.id)
+    if (!portfolio) throw fail(404, 'Project not found.')
+    const body = await readBody(req)
+    const title = body.title === undefined ? portfolio.title : cleanString(body.title, 180)
+    const description = body.description === undefined ? portfolio.description : cleanOptionalString(body.description, 4000)
+    const reflection = body.reflection === undefined ? portfolio.reflection : cleanOptionalString(body.reflection, 10000)
+    db.prepare(`UPDATE learner_portfolios SET title = ?, description = ?, reflection = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?`).run(title, description, reflection, portfolio.id)
+    if (body.assetIds !== undefined) {
+      const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 20)
+      db.prepare('DELETE FROM portfolio_assets WHERE portfolio_id = ?').run(portfolio.id)
+      const attachPortfolioAsset = db.prepare('INSERT OR IGNORE INTO portfolio_assets (portfolio_id, asset_id) VALUES (?, ?)')
+      for (const assetId of assetIds) attachPortfolioAsset.run(portfolio.id, assetId)
+    }
+    recordAudit(user.id, 'portfolio.updated', 'learner_portfolio', portfolio.id)
+    send(res, 200, { portfolio: db.prepare('SELECT * FROM learner_portfolios WHERE id = ?').get(portfolio.id) })
+    return
+  }
+  const portfolioInviteMatch = path.match(/^\/api\/portfolios\/([^/]+)\/invitations$/)
+  if (portfolioInviteMatch && method === 'POST') {
+    const portfolio = db.prepare('SELECT * FROM learner_portfolios WHERE id = ? AND user_id = ?').get(portfolioInviteMatch[1], user.id)
+    if (!portfolio) throw fail(404, 'Only the project owner can invite collaborators.')
+    const body = await readBody(req)
+    const email = cleanString(body.email, 254).toLowerCase()
+    const invitee = db.prepare('SELECT id FROM users WHERE email = ? AND account_status = ?').get(email, 'active')
+    if (!invitee || invitee.id === user.id) throw fail(404, 'Choose an existing active student account other than your own.')
+    const sharedInstitution = db.prepare(`
+      SELECT 1 FROM institution_memberships owner_membership
+      JOIN institution_memberships invitee_membership
+        ON invitee_membership.institution_id = owner_membership.institution_id
+      WHERE owner_membership.user_id = ? AND invitee_membership.user_id = ?
+        AND owner_membership.role = 'student' AND invitee_membership.role = 'student'
+      LIMIT 1
+    `).get(user.id, invitee.id)
+    if (!sharedInstitution) throw fail(403, 'Project invitations are limited to students in one of your schools.')
+    db.prepare(`
+      INSERT INTO portfolio_collaborators (portfolio_id, user_id, invited_by, status)
+      VALUES (?, ?, ?, 'invited')
+      ON CONFLICT(portfolio_id, user_id) DO UPDATE SET
+        invited_by = excluded.invited_by, status = 'invited', updated_at = CURRENT_TIMESTAMP
+    `).run(portfolio.id, invitee.id, user.id)
+    recordAudit(user.id, 'portfolio.collaborator_invited', 'learner_portfolio', portfolio.id, { inviteeId: invitee.id })
+    send(res, 201, { invitation: { portfolioId: portfolio.id, userId: invitee.id, status: 'invited' } })
+    return
+  }
+  if (path === '/api/portfolio-invitations' && method === 'GET') {
+    const invitations = db.prepare(`
+      SELECT collaborator.portfolio_id, collaborator.status, collaborator.created_at,
+        portfolio.title, owner.display_name AS owner_name, owner.email AS owner_email
+      FROM portfolio_collaborators collaborator
+      JOIN learner_portfolios portfolio ON portfolio.id = collaborator.portfolio_id
+      JOIN users owner ON owner.id = collaborator.invited_by
+      WHERE collaborator.user_id = ? AND collaborator.status = 'invited'
+      ORDER BY collaborator.created_at DESC LIMIT 50
+    `).all(user.id)
+    send(res, 200, { invitations })
+    return
+  }
+  const portfolioInvitationMatch = path.match(/^\/api\/portfolio-invitations\/([^/]+)$/)
+  if (portfolioInvitationMatch && method === 'PATCH') {
+    const body = await readBody(req)
+    if (!['accepted', 'declined'].includes(body.status)) throw fail(400, 'Choose whether to accept or decline the invitation.')
+    const result = db.prepare(`
+      UPDATE portfolio_collaborators SET status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE portfolio_id = ? AND user_id = ? AND status = 'invited'
+    `).run(body.status, portfolioInvitationMatch[1], user.id)
+    if (!result.changes) throw fail(404, 'Project invitation not found.')
+    recordAudit(user.id, `portfolio.invitation_${body.status}`, 'learner_portfolio', portfolioInvitationMatch[1])
+    send(res, 200, { ok: true, status: body.status })
     return
   }
   if (path === '/api/progress/activities' && method === 'POST') {
