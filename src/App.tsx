@@ -37,6 +37,35 @@ type EducationExperience = {
 }
 type ClassRosterStudent = { student_user_id: string; display_name: string; email: string; academic_level: string }
 type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
+type TeacherCommandCentreData = {
+  summary: { assignedClasses: number; learners: number; submissionsToMark: number; upcomingClasses: number; attendanceSessionsThisWeek: number; draftLessonPlans: number }
+  classes: Array<{ id: string; name: string; academic_level: string; student_count: number }>
+  pendingMarking: Array<{ id: string; title: string; due_at?: string; class_id: string; class_name: string; pending_count: number }>
+  upcomingClasses: Array<{ id: string; title: string; starts_at: string; duration_minutes: number; started_at?: string; class_name: string; institution_name: string }>
+}
+type TeacherLessonPlanContent = {
+  title: string
+  objectives: string[]
+  materials: string[]
+  sequence: Array<{ title: string; minutes: number; teacherActions: string; studentActions: string; checkForUnderstanding: string }>
+  differentiation: { support: string; extension: string; inclusion: string }
+  formativeAssessment: string[]
+  followUp: string
+  teacherNotes: string
+}
+type TeacherLessonPlan = {
+  id: string; class_id: string; class_name: string; curriculum_name: string
+  outcome_code: string; outcome_title: string; title: string; duration_minutes: number
+  status: 'draft' | 'approved' | 'archived'; creator_name: string; plan: TeacherLessonPlanContent
+}
+type TeacherCurriculum = { id: string; name: string; code: string; country_code: string; learning_area_count: number }
+type TeacherCurriculumDetail = {
+  curriculum: TeacherCurriculum
+  learningAreas: Array<{
+    id: string; name: string; strand_name?: string; sub_strand_name?: string
+    outcome_id?: string; outcome_code?: string; outcome_title?: string; outcome_description?: string; grade_band?: string
+  }>
+}
 type LearnerProgress = {
   learner: { id: string; displayName: string; email: string; educationSector: string; academicLevel: string }
   metrics: { completedAssessments: number; averageScore: number; practiceLast7Days: number; learningEventsLast7Days: number }
@@ -271,7 +300,7 @@ const higherEducationNavGroups = [
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const teacherNavGroups = [
-  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Teacher dashboard', icon: LayoutDashboard }] },
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }] },
   { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
@@ -307,6 +336,7 @@ const pageTitles: Record<string, string> = {
   notes: 'My notes', planner: 'Study planner', timetable: 'My timetable', progress: 'Your progress',
   billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
   'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
+  'teacher-command': 'AI Command Centre', 'teacher-lessons': 'AI Lesson Studio',
   'super-operations': 'Server & database', 'super-institutions': 'Institution oversight',
   'super-schools': 'Schools & school administrators',
   'super-users': 'User management', 'super-academic': 'Academic oversight',
@@ -740,6 +770,8 @@ function App() {
           {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
           {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
           {page === 'dashboard' && <DashboardExperienceLinks role={activeRole} memberships={memberships} onNavigate={navigate} />}
+          {page === 'teacher-command' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherCommandCentre onNavigate={navigate} />}
+          {page === 'teacher-lessons' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLessonStudio onNotify={notify} />}
           {activeRole === 'super_admin' && page.startsWith('super-') && <SuperAdminPage section={page.slice('super-'.length)} />}
           {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
@@ -1112,6 +1144,222 @@ function LearnerProgressPanel({ progress }: { progress: LearnerProgress }) {
     <div className="learner-report-section"><span className="eyebrow">RECENT PRACTICE</span>{progress.recentResults.length ? progress.recentResults.slice(0, 5).map((result) => <div className="learner-result-row" key={result.id}><span><strong>{result.title}</strong><small>{result.subject_name || result.topic} · {formattedDate(result.submitted_at)}</small></span><b>{result.score}/{result.total}</b></div>) : <div className="connection-hint">No completed practice results yet.</div>}</div>
     {progress.activities?.length ? <div className="learner-report-section"><span className="eyebrow">ACTIVITY OVERVIEWS · ADVISORY</span>{progress.activities.slice(0, 5).map((activity) => <div className="learner-result-row" key={activity.id}><span><strong>{activity.title}</strong><small>{activity.overview_status === 'ready' ? activity.overview_text : activity.overview_status === 'failed' ? 'Overview unavailable; recorded activity remains available.' : 'AI overview is being prepared.'}</small></span><b>{activity.verification_status === 'verified' ? 'Verified' : 'Reported'}</b></div>)}</div> : null}
   </section>
+}
+
+function TeacherCommandCentre({ onNavigate }: { onNavigate: (page: string) => void }) {
+  const [data, setData] = useState<TeacherCommandCentreData | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    API<TeacherCommandCentreData>('/teacher/command-centre')
+      .then((result) => { if (active) setData(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load the teaching overview.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  return <>
+    <PageHeading eyebrow="TEACHER COMMAND CENTRE" title="Your next best actions." description="A live overview of your assigned classes, work awaiting marking, scheduled classes, and lesson drafts." action={<Button variant="secondary" onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>} />
+    {loading && <section className="panel teacher-command-state" role="status">Loading your teaching priorities…</section>}
+    {error && <section className="panel teacher-command-state teacher-command-error" role="alert"><ShieldAlert size={18} /><span>{error}</span></section>}
+    {data && <>
+      <div className="dashboard-role-metrics teacher-command-metrics">
+        <MetricCard icon={<Users size={17} />} label="Assigned classes" value={data.summary.assignedClasses} note="Current teacher assignments" tint="violet" />
+        <MetricCard icon={<GraduationCap size={17} />} label="Learners" value={data.summary.learners} note="Across your assigned rosters" tint="blue" />
+        <MetricCard icon={<ClipboardCheck size={17} />} label="Submissions to mark" value={data.summary.submissionsToMark} note="Submitted work without a mark" tint="orange" />
+        <MetricCard icon={<CalendarDays size={17} />} label="Upcoming classes" value={data.summary.upcomingClasses} note="Scheduled or currently live" tint="green" />
+      </div>
+      <div className="teacher-command-grid">
+        <section className="panel teacher-command-card">
+          <div className="panel-heading"><div><span className="eyebrow">MARKING QUEUE</span><h3>Submitted work</h3><p>Only submitted work without a mark is listed.</p></div><ClipboardCheck size={19} /></div>
+          {data.pendingMarking.length ? <div className="teacher-command-list">{data.pendingMarking.map((item) => <div className="teacher-command-row" key={item.id}>
+            <span><strong>{item.title}</strong><small>{item.class_name} · {item.pending_count} {item.pending_count === 1 ? 'submission' : 'submissions'}{item.due_at ? ` · Due ${new Date(item.due_at).toLocaleDateString()}` : ''}</small></span>
+            <Button variant="quiet" onClick={() => onNavigate('assignments')}>Review <ArrowRight size={13} /></Button>
+          </div>)}</div> : <EmptyState icon={<CheckCircle2 size={20} />} title="No submissions are waiting for marks" text="New submitted work will appear here." />}
+          {data.pendingMarking.length > 0 && <Button variant="secondary" onClick={() => onNavigate('assignments')}>Open assignments <ArrowRight size={14} /></Button>}
+        </section>
+        <section className="panel teacher-command-card">
+          <div className="panel-heading"><div><span className="eyebrow">CLASS SCHEDULE</span><h3>Next sessions</h3><p>Upcoming and currently running online classes.</p></div><CalendarDays size={19} /></div>
+          {data.upcomingClasses.length ? <div className="teacher-command-list">{data.upcomingClasses.map((session) => <div className="teacher-command-row" key={session.id}>
+            <span><strong>{session.title}</strong><small>{session.class_name} · {session.started_at ? 'In progress' : new Date(session.starts_at).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</small></span>
+            {session.started_at && <span className="invitation-status invitation-accepted">Live</span>}
+          </div>)}</div> : <EmptyState icon={<CalendarDays size={20} />} title="No sessions scheduled" text="Classes you schedule will appear here." />}
+          <Button variant="secondary" onClick={() => onNavigate('online-classes')}>Open virtual classes <ArrowRight size={14} /></Button>
+        </section>
+        <section className="panel teacher-command-card teacher-command-focus">
+          <div className="panel-heading"><div><span className="eyebrow">LESSON PREPARATION</span><h3>Review your lesson drafts</h3><p>{data.summary.draftLessonPlans} saved draft{data.summary.draftLessonPlans === 1 ? '' : 's'} need teacher review.</p></div><BookOpen size={19} /></div>
+          <Button onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>
+        </section>
+      </div>
+      <section className="panel teacher-command-classes">
+        <div className="panel-heading"><div><span className="eyebrow">YOUR CLASSES</span><h3>Assigned teaching groups</h3><p>{data.summary.attendanceSessionsThisWeek} attendance session{data.summary.attendanceSessionsThisWeek === 1 ? '' : 's'} recorded in the last seven days.</p></div><Users size={19} /></div>
+        {data.classes.length ? <div className="teacher-command-class-grid">{data.classes.map((classItem) => <article className="teacher-class-card" key={classItem.id}><strong>{classItem.name}</strong><small>{classItem.academic_level || 'Class level not set'} · {classItem.student_count} learners</small><Button variant="quiet" onClick={() => onNavigate('dashboard')}>View roster <ArrowRight size={13} /></Button></article>)}</div> : <EmptyState icon={<Users size={20} />} title="No assigned classes" text="Your institution’s class assignments will appear here." />}
+      </section>
+    </>}
+  </>
+}
+
+function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [curricula, setCurricula] = useState<TeacherCurriculum[]>([])
+  const [curriculumId, setCurriculumId] = useState('')
+  const [curriculumDetail, setCurriculumDetail] = useState<TeacherCurriculumDetail | null>(null)
+  const [outcomeId, setOutcomeId] = useState('')
+  const [plans, setPlans] = useState<TeacherLessonPlan[]>([])
+  const [activePlan, setActivePlan] = useState<TeacherLessonPlan | null>(null)
+  const [durationMinutes, setDurationMinutes] = useState(45)
+  const [title, setTitle] = useState('')
+  const [lessonFocus, setLessonFocus] = useState('')
+  const [teacherContext, setTeacherContext] = useState('')
+  const [teacherNotes, setTeacherNotes] = useState('')
+  const [loadingClasses, setLoadingClasses] = useState(true)
+  const [loadingCurriculum, setLoadingCurriculum] = useState(false)
+  const [generating, setGenerating] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: result }) => {
+        if (!active) return
+        setClasses(result)
+        setClassId(result[0]?.id || '')
+      })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load your assigned classes.') })
+      .finally(() => { if (active) setLoadingClasses(false) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!classId) {
+      setCurricula([])
+      setPlans([])
+      setCurriculumId('')
+      setCurriculumDetail(null)
+      setActivePlan(null)
+      return
+    }
+    let active = true
+    setError('')
+    setCurriculumId('')
+    setCurriculumDetail(null)
+    setOutcomeId('')
+    setActivePlan(null)
+    setLoadingCurriculum(true)
+    Promise.all([
+      API<{ curricula: TeacherCurriculum[] }>(`/teacher/curricula?classId=${encodeURIComponent(classId)}`),
+      API<{ plans: TeacherLessonPlan[] }>(`/teacher/lesson-plans?classId=${encodeURIComponent(classId)}`),
+    ])
+      .then(([curriculumResult, planResult]) => {
+        if (!active) return
+        setCurricula(curriculumResult.curricula)
+        setPlans(planResult.plans)
+      })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load lesson studio data.') })
+      .finally(() => { if (active) setLoadingCurriculum(false) })
+    return () => { active = false }
+  }, [classId])
+
+  useEffect(() => {
+    if (!classId || !curriculumId) {
+      setCurriculumDetail(null)
+      setOutcomeId('')
+      return
+    }
+    let active = true
+    setCurriculumDetail(null)
+    setOutcomeId('')
+    API<TeacherCurriculumDetail>(`/teacher/curricula/${encodeURIComponent(curriculumId)}?classId=${encodeURIComponent(classId)}`)
+      .then((result) => { if (active) setCurriculumDetail(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load curriculum outcomes.') })
+    return () => { active = false }
+  }, [classId, curriculumId])
+
+  const outcomes = (curriculumDetail?.learningAreas || []).filter((item) => item.outcome_id && item.outcome_title)
+  const handleGenerate = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !curriculumId || !outcomeId) {
+      setError('Choose an assigned class, curriculum, and learning outcome first.')
+      return
+    }
+    setGenerating(true)
+    setError('')
+    try {
+      const { plan } = await API<{ plan: TeacherLessonPlan }>('/teacher/lesson-plans/generate', request('POST', {
+        classId, curriculumId, outcomeId, durationMinutes, title, lessonFocus, teacherContext,
+      }))
+      setActivePlan(plan)
+      setTeacherNotes(plan.plan.teacherNotes)
+      setPlans((current) => [plan, ...current.filter((item) => item.id !== plan.id)])
+      onNotify('Lesson draft generated and saved. Review it before use.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not generate the lesson draft.')
+    } finally {
+      setGenerating(false)
+    }
+  }
+
+  const savePlan = async (status: 'draft' | 'approved') => {
+    if (!activePlan) return
+    setSaving(true)
+    setError('')
+    try {
+      const { plan } = await API<{ plan: TeacherLessonPlan }>(`/teacher/lesson-plans/${activePlan.id}`, request('PATCH', {
+        title: activePlan.title,
+        teacherNotes,
+        status,
+      }))
+      setActivePlan(plan)
+      setPlans((current) => current.map((item) => item.id === plan.id ? plan : item))
+      onNotify(status === 'approved' ? 'Lesson marked reviewed and approved.' : 'Lesson draft saved.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save your lesson review.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return <>
+    <PageHeading eyebrow="VESTER AI LESSON ARCHITECT" title="Plan with the curriculum in view." description="Generate a structured lesson draft from an assigned class and an existing curriculum outcome. You remain responsible for reviewing and approving it." />
+    <section className="panel teacher-lesson-builder">
+      <div className="panel-heading"><div><span className="eyebrow">CREATE A LESSON DRAFT</span><h3>Start with a learning outcome</h3><p>Curriculum choices are limited to active global or institution curricula available to this class.</p></div><BookOpen size={19} /></div>
+      {error && <div className="teacher-lesson-error" role="alert"><ShieldAlert size={17} />{error}</div>}
+      {loadingClasses ? <div className="teacher-command-state" role="status">Loading assigned classes…</div> : classes.length === 0 ? <EmptyState icon={<GraduationCap size={20} />} title="No assigned classes" text="A current class assignment is required to create a curriculum-linked lesson." /> : <form className="teacher-studio-form" onSubmit={handleGenerate}>
+        <label>Assigned class<select value={classId} onChange={(event) => setClassId(event.target.value)} required>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</option>)}</select></label>
+        <label>Curriculum<select value={curriculumId} onChange={(event) => setCurriculumId(event.target.value)} disabled={loadingCurriculum || !curricula.length} required><option value="">{loadingCurriculum ? 'Loading curricula…' : curricula.length ? 'Select a curriculum' : 'No active curriculum available'}</option>{curricula.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.learning_area_count} learning areas</option>)}</select></label>
+        <label className="teacher-studio-wide">Learning outcome<select value={outcomeId} onChange={(event) => setOutcomeId(event.target.value)} disabled={!curriculumDetail || !outcomes.length} required><option value="">{outcomes.length ? 'Select an official learning outcome' : 'Select a curriculum with available outcomes'}</option>{outcomes.map((item) => <option key={item.outcome_id} value={item.outcome_id}>{item.outcome_code} · {item.outcome_title}{item.grade_band ? ` · ${item.grade_band}` : ''}</option>)}</select></label>
+        {outcomeId && curriculumDetail && <p className="teacher-outcome-context teacher-studio-wide">{outcomes.find((item) => item.outcome_id === outcomeId)?.outcome_description || 'This curriculum outcome has no additional description.'}</p>}
+        <label>Lesson title (optional)<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} placeholder="Let Vester suggest a title" /></label>
+        <label>Duration (minutes)<input type="number" value={durationMinutes} min={15} max={180} step={1} onChange={(event) => setDurationMinutes(Number(event.target.value))} required /></label>
+        <label className="teacher-studio-wide">Lesson focus (optional)<input value={lessonFocus} onChange={(event) => setLessonFocus(event.target.value)} maxLength={800} placeholder="e.g. use visual models before introducing the formula" /></label>
+        <label className="teacher-studio-wide">Teaching context (optional)<textarea value={teacherContext} onChange={(event) => setTeacherContext(event.target.value)} maxLength={2000} rows={3} placeholder="Share resources, constraints, or teaching preferences. Do not include learner names or personal information." /></label>
+        <div className="teacher-studio-wide teacher-studio-submit"><small>AI-generated material is a draft, not verified curriculum advice. Review for accuracy, safety, and local requirements.</small><Button type="submit" disabled={generating || loadingCurriculum || !outcomeId}>{generating ? 'Creating lesson draft…' : 'Generate lesson draft'} <ArrowRight size={14} /></Button></div>
+      </form>}
+    </section>
+    <div className="teacher-lesson-workspace">
+      <section className="panel teacher-lesson-library">
+        <div className="panel-heading"><div><span className="eyebrow">SAVED LESSONS</span><h3>Class lesson library</h3><p>Teacher-created plans for this assigned class.</p></div><FileText size={19} /></div>
+        {loadingCurriculum && !plans.length ? <div className="teacher-command-state" role="status">Loading saved lesson plans…</div> : plans.length ? <div className="teacher-lesson-list">{plans.map((item) => <button className={`teacher-lesson-list-item ${activePlan?.id === item.id ? 'teacher-lesson-list-selected' : ''}`} key={item.id} onClick={() => { setActivePlan(item); setTeacherNotes(item.plan.teacherNotes) }}><span><strong>{item.title}</strong><small>{item.outcome_code} · {item.duration_minutes} min</small></span><span className={`invitation-status ${item.status === 'approved' ? 'invitation-accepted' : ''}`}>{item.status}</span></button>)}</div> : <EmptyState icon={<BookOpen size={20} />} title="No lesson plans saved yet" text="Generate your first draft from an available curriculum outcome." />}
+      </section>
+      <section className="panel teacher-lesson-detail">
+        {!activePlan ? <EmptyState icon={<BookOpen size={20} />} title="Your lesson draft will appear here" text="Generate a lesson or select one from the class library to review its activities and teaching notes." /> : <>
+          <div className="panel-heading"><div><span className="eyebrow">{activePlan.curriculum_name} · {activePlan.outcome_code}</span><h3>{activePlan.title}</h3><p>{activePlan.class_name} · {activePlan.duration_minutes} minutes · {activePlan.outcome_title}</p></div><span className={`invitation-status ${activePlan.status === 'approved' ? 'invitation-accepted' : ''}`}>{activePlan.status}</span></div>
+          <div className="teacher-lesson-section"><h4>Learning objectives</h4><ul>{activePlan.plan.objectives.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul></div>
+          <div className="teacher-lesson-section"><h4>Materials</h4>{activePlan.plan.materials.length ? <ul>{activePlan.plan.materials.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul> : <p>No additional materials listed.</p>}</div>
+          <div className="teacher-lesson-section"><h4>Teaching sequence</h4><div className="teacher-lesson-sequence">{activePlan.plan.sequence.map((step, index) => <article key={`${index}-${step.title}`}><span className="teacher-lesson-step-time">{step.minutes} min</span><div><strong>{step.title}</strong><p><b>Teacher:</b> {step.teacherActions}</p><p><b>Learners:</b> {step.studentActions}</p><small><b>Check:</b> {step.checkForUnderstanding}</small></div></article>)}</div></div>
+          <div className="teacher-lesson-section teacher-lesson-differentiation"><h4>Differentiation & inclusion</h4><p><b>Support:</b> {activePlan.plan.differentiation.support}</p><p><b>Extension:</b> {activePlan.plan.differentiation.extension}</p><p><b>Inclusive practice:</b> {activePlan.plan.differentiation.inclusion}</p></div>
+          <div className="teacher-lesson-section"><h4>Formative assessment</h4><ul>{activePlan.plan.formativeAssessment.map((item, index) => <li key={`${index}-${item}`}>{item}</li>)}</ul><p><b>Follow-up:</b> {activePlan.plan.followUp}</p></div>
+          <label className="teacher-review-notes">Your review notes<textarea value={teacherNotes} onChange={(event) => setTeacherNotes(event.target.value)} maxLength={2000} rows={3} placeholder="Record adjustments before using this plan." /></label>
+          <div className="teacher-review-actions"><Button variant="secondary" disabled={saving} onClick={() => void savePlan('draft')}>{saving ? 'Saving…' : 'Save review notes'}</Button>{activePlan.status !== 'approved' && <Button disabled={saving} onClick={() => void savePlan('approved')}>{saving ? 'Saving…' : 'Approve after review'} <Check size={14} /></Button>}</div>
+          <p className="teacher-approval-note">Approval records your review; it does not certify the AI content as an official curriculum document.</p>
+        </>}
+      </section>
+    </div>
+  </>
 }
 
 type OnlineClassSession = {

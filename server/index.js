@@ -19,6 +19,7 @@ import { calculateRewardPeriod } from './rewards-service.js'
 import { educationExperience, resolveEducationPathway } from './vaea-experience.js'
 import { createAiProvider } from './ai-provider.js'
 import { learnerMemoryPromptContext } from './learner-memory.js'
+import { normalizeTeacherLessonPlan } from './teacher-intelligence.js'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const envFile = process.env.TUTOR_ENV_FILE || join(root, '.env')
@@ -463,6 +464,20 @@ const classTeacherIsCurrent = (teacherId, classId) => db.prepare(`
     AND m.role IN ('teacher', 'lecturer', 'tutor')
   WHERE c.id = ? AND c.teacher_user_id = ?
 `).get(classId, teacherId)
+const assignedTeacherClass = (teacherId, classId) => {
+  const classRow = db.prepare(`
+    SELECT c.*, i.name AS institution_name
+    FROM institution_classes c
+    JOIN institutions i ON i.id = c.institution_id
+    JOIN institution_memberships m
+      ON m.institution_id = c.institution_id
+      AND m.user_id = c.teacher_user_id
+      AND m.role IN ('teacher', 'lecturer', 'tutor')
+    WHERE c.id = ? AND c.teacher_user_id = ?
+  `).get(classId, teacherId)
+  if (!classRow) throw fail(403, 'Only the currently assigned teacher can access this class.')
+  return classRow
+}
 const studentIsInClass = (studentId, classId) => db.prepare(`
   SELECT 1
   FROM institution_class_students cs
@@ -721,6 +736,7 @@ const premiumLearningPrefixes = [
 ]
 const premiumLearningRequest = (method, path) => premiumLearningPrefixes.some((prefix) => path.startsWith(prefix))
   || path === '/api/conversations' || (path === '/api/subjects' && method === 'POST')
+  || (path === '/api/teacher/lesson-plans/generate' && method === 'POST')
 const freeTrialDays = 30
 const aiAccessMode = () => {
   const configured = db.prepare("SELECT setting_value FROM platform_settings WHERE setting_key = 'ai_access_mode'").get()?.setting_value
@@ -3632,6 +3648,285 @@ const route = async (req, res) => {
     `).run(status, resolution || null, user.id, ['resolved', 'declined'].includes(status) ? new Date().toISOString() : null, appeal.id)
     recordAudit(user.id, `rewards.appeal_${status}`, 'reward_appeal', appeal.id, { status, resolution })
     send(res, 200, { appeal: db.prepare('SELECT * FROM reward_appeals WHERE id = ?').get(appeal.id) })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/command-centre') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classes = db.prepare(`
+      SELECT c.id, c.name, c.academic_level, c.institution_id, i.name AS institution_name,
+        COUNT(DISTINCT learner.user_id) AS student_count
+      FROM institution_classes c
+      JOIN institutions i ON i.id = c.institution_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      LEFT JOIN institution_class_students cs ON cs.class_id = c.id
+      LEFT JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = cs.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ?
+      GROUP BY c.id ORDER BY c.name
+    `).all(user.id)
+    const assignedLearners = db.prepare(`
+      SELECT COUNT(DISTINCT learner.user_id) AS count
+      FROM institution_classes c
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      LEFT JOIN institution_class_students cs ON cs.class_id = c.id
+      LEFT JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = cs.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ?
+    `).get(user.id).count
+    const pendingMarking = db.prepare(`
+      SELECT a.id, a.title, a.due_at, c.id AS class_id, c.name AS class_name,
+        COUNT(submission.id) AS pending_count
+      FROM assignments a
+      JOIN institution_classes c ON c.id = a.class_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      JOIN assignment_submissions submission ON submission.assignment_id = a.id
+        AND submission.status IN ('submitted', 'late') AND submission.score IS NULL
+      JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = submission.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ? AND a.status = 'published'
+      GROUP BY a.id
+      ORDER BY CASE WHEN a.due_at IS NULL THEN 1 ELSE 0 END, a.due_at, a.created_at DESC
+      LIMIT 8
+    `).all(user.id)
+    const submissionsToMark = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM assignments a
+      JOIN institution_classes c ON c.id = a.class_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      JOIN assignment_submissions submission ON submission.assignment_id = a.id
+        AND submission.status IN ('submitted', 'late') AND submission.score IS NULL
+      JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = submission.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ? AND a.status = 'published'
+    `).get(user.id).count
+    const upcomingClasses = db.prepare(`
+      SELECT session.id, session.title, session.starts_at, session.duration_minutes,
+        session.started_at, c.id AS class_id, c.name AS class_name, i.name AS institution_name
+      FROM institution_online_classes session
+      JOIN institution_classes c ON c.id = session.class_id
+      JOIN institutions i ON i.id = c.institution_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      WHERE c.teacher_user_id = ? AND session.ended_at IS NULL
+        AND (datetime(session.starts_at) >= datetime('now') OR session.started_at IS NOT NULL)
+      ORDER BY CASE WHEN session.started_at IS NOT NULL THEN 0 ELSE 1 END, session.starts_at
+      LIMIT 5
+    `).all(user.id)
+    const attendanceSessionsThisWeek = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM attendance_sessions session
+      JOIN institution_classes c ON c.id = session.class_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      WHERE c.teacher_user_id = ? AND session.session_date >= date('now', '-6 days')
+    `).get(user.id).count
+    const draftLessonPlans = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM teacher_lesson_plans plan
+      JOIN institution_classes c ON c.id = plan.class_id AND c.institution_id = plan.institution_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      WHERE c.teacher_user_id = ? AND plan.status = 'draft'
+    `).get(user.id).count
+    const allUpcomingClasses = db.prepare(`
+      SELECT COUNT(*) AS count
+      FROM institution_online_classes session
+      JOIN institution_classes c ON c.id = session.class_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      WHERE c.teacher_user_id = ? AND session.ended_at IS NULL
+        AND (datetime(session.starts_at) >= datetime('now') OR session.started_at IS NOT NULL)
+    `).get(user.id).count
+    send(res, 200, {
+      summary: {
+        assignedClasses: classes.length,
+        learners: assignedLearners,
+        submissionsToMark,
+        upcomingClasses: allUpcomingClasses,
+        attendanceSessionsThisWeek,
+        draftLessonPlans,
+      },
+      classes,
+      pendingMarking,
+      upcomingClasses,
+    })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/curricula') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    send(res, 200, {
+      curricula: db.prepare(`
+        SELECT curriculum.*, COUNT(DISTINCT area.id) AS learning_area_count
+        FROM curricula curriculum
+        LEFT JOIN learning_areas area ON area.curriculum_id = curriculum.id
+        WHERE curriculum.status = 'active'
+          AND (curriculum.institution_id IS NULL OR curriculum.institution_id = ?)
+        GROUP BY curriculum.id ORDER BY curriculum.name
+      `).all(classRow.institution_id),
+    })
+    return
+  }
+  const teacherCurriculumMatch = path.match(/^\/api\/teacher\/curricula\/([^/]+)$/)
+  if (method === 'GET' && teacherCurriculumMatch) {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const curriculum = db.prepare(`
+      SELECT * FROM curricula
+      WHERE id = ? AND status = 'active'
+        AND (institution_id IS NULL OR institution_id = ?)
+    `).get(decodeURIComponent(teacherCurriculumMatch[1]), classRow.institution_id)
+    if (!curriculum) throw fail(404, 'Curriculum not found.')
+    const learningAreas = db.prepare(`
+      SELECT la.*, cs.id AS strand_id, cs.code AS strand_code, cs.name AS strand_name,
+        ss.id AS sub_strand_id, ss.code AS sub_strand_code, ss.name AS sub_strand_name,
+        lo.id AS outcome_id, lo.code AS outcome_code, lo.title AS outcome_title,
+        lo.description AS outcome_description, lo.grade_band, lo.age_band
+      FROM learning_areas la
+      LEFT JOIN curriculum_strands cs ON cs.learning_area_id = la.id
+      LEFT JOIN curriculum_sub_strands ss ON ss.strand_id = cs.id
+      LEFT JOIN curriculum_learning_outcomes lo ON lo.sub_strand_id = ss.id
+      WHERE la.curriculum_id = ? ORDER BY la.sort_order, cs.sort_order, ss.sort_order, lo.sort_order
+    `).all(curriculum.id)
+    send(res, 200, { curriculum, learningAreas })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/lesson-plans') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanOptionalString(url.searchParams.get('classId'), 180) || null
+    if (classId) assignedTeacherClass(user.id, classId)
+    const plans = db.prepare(`
+      SELECT plan.*, c.name AS class_name, curriculum.name AS curriculum_name,
+        outcome.code AS outcome_code, outcome.title AS outcome_title,
+        creator.display_name AS creator_name
+      FROM teacher_lesson_plans plan
+      JOIN institution_classes c ON c.id = plan.class_id AND c.institution_id = plan.institution_id
+      JOIN institution_memberships m ON m.institution_id = c.institution_id
+        AND m.user_id = c.teacher_user_id AND m.role IN ('teacher', 'lecturer', 'tutor')
+      JOIN curricula curriculum ON curriculum.id = plan.curriculum_id
+      JOIN curriculum_learning_outcomes outcome ON outcome.id = plan.outcome_id
+      JOIN users creator ON creator.id = plan.created_by
+      WHERE c.teacher_user_id = ? AND (? IS NULL OR c.id = ?)
+      ORDER BY plan.updated_at DESC, plan.created_at DESC
+    `).all(user.id, classId, classId).map(({ plan_json, ...plan }) => ({
+      ...plan,
+      plan: JSON.parse(plan_json),
+    }))
+    send(res, 200, { plans })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/lesson-plans/generate') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const curriculumId = cleanOptionalString(body.curriculumId, 180)
+    const outcomeId = cleanOptionalString(body.outcomeId, 180)
+    if (!classId || !curriculumId || !outcomeId) throw fail(400, 'Choose a class, curriculum, and learning outcome.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const curriculum = db.prepare(`
+      SELECT * FROM curricula
+      WHERE id = ? AND status = 'active'
+        AND (institution_id IS NULL OR institution_id = ?)
+    `).get(curriculumId, classRow.institution_id)
+    const outcome = db.prepare(`
+      SELECT lo.*, area.name AS learning_area_name, strand.name AS strand_name,
+        sub_strand.name AS sub_strand_name
+      FROM curriculum_learning_outcomes lo
+      JOIN curriculum_sub_strands sub_strand ON sub_strand.id = lo.sub_strand_id
+      JOIN curriculum_strands strand ON strand.id = sub_strand.strand_id
+      JOIN learning_areas area ON area.id = strand.learning_area_id
+      WHERE lo.id = ? AND area.curriculum_id = ?
+    `).get(outcomeId, curriculumId)
+    if (!curriculum || !outcome) throw fail(404, 'The selected curriculum outcome is unavailable to this class.')
+    const durationMinutes = body.durationMinutes === undefined ? 45 : Number(body.durationMinutes)
+    if (!Number.isInteger(durationMinutes) || durationMinutes < 15 || durationMinutes > 180) {
+      throw fail(400, 'Lesson duration must be a whole number between 15 and 180 minutes.')
+    }
+    const requestedTitle = cleanOptionalString(body.title, 180)
+    const lessonFocus = cleanOptionalString(body.lessonFocus, 800)
+    const teacherContext = cleanOptionalString(body.teacherContext, 2000)
+    const generated = await aiRequest([
+      {
+        role: 'system',
+        content: `You are Vester AI Lesson Architect. Create one practical, age-appropriate lesson plan for a teacher. Use only the curriculum outcome supplied; do not invent curriculum requirements or claim unsupported alignment. Make each activity teach toward the outcome, fit the total duration, include observable formative checks and differentiated inclusive instruction. Return only a JSON object with: title (string), objectives (1-8 strings), materials (0-12 strings), sequence (2-12 objects with title, minutes (integer), teacherActions, studentActions, checkForUnderstanding), differentiation (support, extension, inclusion strings), formativeAssessment (1-8 strings), followUp (string), teacherNotes (string). Do not include student personal data.`,
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          curriculum: curriculum.name,
+          learningArea: outcome.learning_area_name,
+          strand: outcome.strand_name,
+          subStrand: outcome.sub_strand_name,
+          officialOutcome: { code: outcome.code, title: outcome.title, description: outcome.description, gradeBand: outcome.grade_band },
+          class: { name: classRow.name, academicLevel: classRow.academic_level },
+          durationMinutes,
+          requestedTitle,
+          lessonFocus,
+          teacherContext,
+        }),
+      },
+    ], { userId: user.id, purpose: 'teacher_lesson_plan', json: true })
+    let lessonPlan
+    try {
+      lessonPlan = normalizeTeacherLessonPlan(JSON.parse(generated), durationMinutes)
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'The AI returned an unusable lesson plan.'
+      throw fail(502, `Could not create a reviewable lesson plan: ${message}`)
+    }
+    if (requestedTitle) lessonPlan.title = requestedTitle
+    const id = randomUUID()
+    db.prepare(`
+      INSERT INTO teacher_lesson_plans
+        (id, created_by, institution_id, class_id, curriculum_id, outcome_id, title, duration_minutes, plan_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, user.id, classRow.institution_id, classRow.id, curriculum.id, outcome.id,
+      lessonPlan.title, durationMinutes, JSON.stringify(lessonPlan))
+    recordAudit(user.id, 'teacher.lesson_plan_generated', 'teacher_lesson_plan', id, {
+      classId: classRow.id,
+      curriculumId: curriculum.id,
+      outcomeId: outcome.id,
+    })
+    const plan = db.prepare('SELECT * FROM teacher_lesson_plans WHERE id = ?').get(id)
+    send(res, 201, { plan: { ...plan, plan: lessonPlan } })
+    return
+  }
+  const teacherLessonPlanMatch = path.match(/^\/api\/teacher\/lesson-plans\/([^/]+)$/)
+  if (teacherLessonPlanMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const existing = db.prepare('SELECT * FROM teacher_lesson_plans WHERE id = ?').get(decodeURIComponent(teacherLessonPlanMatch[1]))
+    if (!existing) throw fail(404, 'Lesson plan not found.')
+    const classRow = assignedTeacherClass(user.id, existing.class_id)
+    if (classRow.institution_id !== existing.institution_id) throw fail(403, 'This lesson plan is outside the assigned class institution.')
+    const body = await readBody(req)
+    const status = body.status === undefined ? existing.status : body.status
+    if (!['draft', 'approved', 'archived'].includes(status)) throw fail(400, 'Choose draft, approved, or archived status.')
+    const title = body.title === undefined ? existing.title : cleanString(body.title, 180)
+    if (!title) throw fail(400, 'Lesson plan title is required.')
+    const lessonPlan = JSON.parse(existing.plan_json)
+    if (body.teacherNotes !== undefined) {
+      if (typeof body.teacherNotes !== 'string' || body.teacherNotes.length > 2000) {
+        throw fail(400, 'Teacher notes must be 2,000 characters or fewer.')
+      }
+      lessonPlan.teacherNotes = body.teacherNotes.trim()
+    }
+    const reviewedAt = status === 'approved' ? new Date().toISOString() : null
+    db.prepare(`
+      UPDATE teacher_lesson_plans
+      SET title = ?, plan_json = ?, status = ?, reviewed_by = ?, reviewed_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(title, JSON.stringify(lessonPlan), status, status === 'approved' ? user.id : null, reviewedAt, existing.id)
+    recordAudit(user.id, status === 'approved' ? 'teacher.lesson_plan_approved' : 'teacher.lesson_plan_updated',
+      'teacher_lesson_plan', existing.id, { status, classId: classRow.id })
+    const updated = db.prepare('SELECT * FROM teacher_lesson_plans WHERE id = ?').get(existing.id)
+    send(res, 200, { plan: { ...updated, plan: lessonPlan } })
     return
   }
   if (method === 'GET' && path === '/api/teacher/classes') {

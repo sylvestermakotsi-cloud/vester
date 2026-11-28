@@ -424,7 +424,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '035')
+    assert.equal(superAdminOverview.operations.schemaVersion, '036')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -674,6 +674,86 @@ test('auth routes, video search, and SPA links work without optional providers',
     const assignedClasses = (await teacherClasses.json()).classes
     assert.equal(assignedClasses[0].student_count, 2)
     assert.equal(assignedClasses[0].students[0].display_name, 'Test Learner')
+    const assignedClassId = assignedClasses[0].id
+    const commandCentreResponse = await apiRequest('/teacher/command-centre', teacher.cookie)
+    assert.equal(commandCentreResponse.status, 200)
+    const commandCentre = await commandCentreResponse.json()
+    assert.equal(commandCentre.summary.assignedClasses, assignedClasses.length)
+    const commandCentreDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const expectedAssignedLearners = commandCentreDatabase.prepare(`
+      SELECT COUNT(DISTINCT learner.user_id) AS count
+      FROM institution_classes c
+      LEFT JOIN institution_class_students cs ON cs.class_id = c.id
+      LEFT JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = cs.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ?
+    `).get(teacher.user.id).count
+    const expectedSubmissionsToMark = commandCentreDatabase.prepare(`
+      SELECT COUNT(*) AS count
+      FROM assignments a
+      JOIN institution_classes c ON c.id = a.class_id
+      JOIN assignment_submissions submission ON submission.assignment_id = a.id
+        AND submission.status IN ('submitted', 'late') AND submission.score IS NULL
+      JOIN institution_memberships learner ON learner.institution_id = c.institution_id
+        AND learner.user_id = submission.student_user_id AND learner.role = 'student'
+      WHERE c.teacher_user_id = ? AND a.status = 'published'
+    `).get(teacher.user.id).count
+    commandCentreDatabase.close()
+    assert.equal(commandCentre.summary.learners, expectedAssignedLearners)
+    assert.equal(commandCentre.summary.submissionsToMark, expectedSubmissionsToMark)
+    const teacherCurriculaResponse = await apiRequest(`/teacher/curricula?classId=${encodeURIComponent(assignedClassId)}`, teacher.cookie)
+    assert.equal(teacherCurriculaResponse.status, 200)
+    const teacherCurricula = (await teacherCurriculaResponse.json()).curricula
+    assert.ok(teacherCurricula.some((curriculum) => curriculum.id === 'kenya-cbe-curriculum'))
+    const teacherCurriculumDetail = await apiRequest(`/teacher/curricula/kenya-cbe-curriculum?classId=${encodeURIComponent(assignedClassId)}`, teacher.cookie)
+    assert.equal(teacherCurriculumDetail.status, 200)
+    const teacherCurriculumPayload = await teacherCurriculumDetail.json()
+    const lessonOutcomeId = teacherCurriculumPayload.learningAreas.find((area) => area.outcome_id)?.outcome_id
+    assert.ok(lessonOutcomeId)
+    const unavailableLessonGeneration = await apiRequest('/teacher/lesson-plans/generate', teacher.cookie, 'POST', {
+      classId: assignedClassId,
+      curriculumId: 'kenya-cbe-curriculum',
+      outcomeId: lessonOutcomeId,
+      durationMinutes: 45,
+      title: '',
+      lessonFocus: '',
+      teacherContext: '',
+    })
+    assert.equal(unavailableLessonGeneration.status, 503)
+    assert.equal((await apiRequest('/teacher/command-centre', sessionCookie)).status, 403)
+    assert.equal((await apiRequest(`/teacher/curricula?classId=${encodeURIComponent(assignedClassId)}`, sessionCookie)).status, 403)
+    const lessonPlanDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const testOutcome = lessonPlanDatabase.prepare('SELECT id FROM curriculum_learning_outcomes LIMIT 1').get()
+    const lessonPlanId = 'teacher-lesson-plan-api-test'
+    lessonPlanDatabase.prepare(`
+      INSERT INTO teacher_lesson_plans
+        (id, created_by, institution_id, class_id, curriculum_id, outcome_id, title, duration_minutes, plan_json)
+      VALUES (?, ?, ?, ?, 'kenya-cbe-curriculum', ?, 'Reviewable lesson', 45, ?)
+    `).run(lessonPlanId, teacher.user.id, institutionId, assignedClassId, testOutcome.id, JSON.stringify({
+      title: 'Reviewable lesson',
+      objectives: ['Teach the selected outcome.'],
+      materials: [],
+      sequence: [],
+      differentiation: { support: '', extension: '', inclusion: '' },
+      formativeAssessment: [],
+      followUp: '',
+      teacherNotes: '',
+    }))
+    lessonPlanDatabase.close()
+    const teacherPlansResponse = await apiRequest(`/teacher/lesson-plans?classId=${encodeURIComponent(assignedClassId)}`, teacher.cookie)
+    assert.equal(teacherPlansResponse.status, 200)
+    assert.equal((await teacherPlansResponse.json()).plans[0].status, 'draft')
+    assert.equal((await apiRequest(`/teacher/lesson-plans/${lessonPlanId}`, sessionCookie, 'PATCH', { status: 'approved' })).status, 403)
+    const approvedLessonResponse = await apiRequest(`/teacher/lesson-plans/${lessonPlanId}`, teacher.cookie, 'PATCH', {
+      status: 'approved',
+      teacherNotes: 'Reviewed for this class.',
+    })
+    assert.equal(approvedLessonResponse.status, 200)
+    const approvedLesson = (await approvedLessonResponse.json()).plan
+    assert.equal(approvedLesson.status, 'approved')
+    assert.equal(approvedLesson.reviewed_by, teacher.user.id)
+    assert.equal(approvedLesson.plan.teacherNotes, 'Reviewed for this class.')
+    assert.equal((await apiRequest(`/teacher/lesson-plans/${lessonPlanId}`, teacher.cookie, 'PATCH', { status: 'invalid' })).status, 400)
     const directRoomResponse = await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [teacher.user.id] })
     assert.equal(directRoomResponse.status, 201)
     const directRoom = (await directRoomResponse.json()).room
