@@ -53,6 +53,8 @@ type SubscriptionData = { entitlement: SubscriptionLifecycle | null; plans: Subs
 type Role = 'student' | 'parent' | 'teacher' | 'lecturer' | 'tutor' | 'content_manager' | 'administrator' | 'registrar' | 'admissions_officer' | 'finance_officer' | 'safeguarding_officer' | 'super_admin'
 type Subject = { id: string; name: string; code: string; color: string }
 type LabId = 'electronics' | 'programming' | 'statistics' | 'chemistry' | 'biology' | 'physics' | 'mathematics' | 'engineering'
+type LabNotebookEntry = { id: string; measurement: string; observation: string; conclusion: string; recordedAt: string; sessionId?: string }
+type LaboratorySession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'verified' | 'archived'; notebookEntries?: LabNotebookEntry[] }
 type LabGuideStep = { title: string; explanation: string; action: string; question: string; expectedObservation: string; calculation: string; controls: Record<string, string | number> }
 type LabGuidePlan = { title: string; objective: string; steps: LabGuideStep[] }
 type Conversation = { id: string; title: string; updated_at: string; subject_name?: string; preview?: string }
@@ -63,6 +65,8 @@ type ActivityOverview = {
   created_at: string; overview_status: 'pending' | 'processing' | 'ready' | 'failed'; overview_text?: string
   strengths: string[]; focusAreas: string[]; nextSteps: string[]; failure_reason?: string | null
 }
+type LearnerMemoryRecord = { id: string; memory_type: string; content: string; confidence: number; source_type?: string | null; expires_at?: string | null; created_at: string }
+type LearnerEvidenceRecord = { id: string; evidence_type: string; title: string; summary: string; confidence?: number | null; created_at: string; outcome_title?: string | null; competency_name?: string | null }
 type Note = { id: string; title: string; content: string; subject_id?: string; subject_name?: string; updated_at: string }
 type AcademicDocument = { id: string; title: string; original_name: string; media_type: string; byte_size: number; status: 'queued' | 'processing' | 'ready' | 'failed'; subject_name?: string; created_at: string }
 type GeneratedStudyQuestion = { type: string; question: string; options?: string[]; answer: string; explanation?: string; source?: string }
@@ -2811,6 +2815,10 @@ function useLaboratoryAction(lab: LabId, apply: (parameters: Record<string, stri
 
 function LaboratoriesPage({ userId }: { userId: string }) {
   const [lab, setLab] = useState<LabId>('electronics')
+  const [serverEntries, setServerEntries] = useState<Partial<Record<LabId, LabNotebookEntry[]>>>({})
+  const [syncError, setSyncError] = useState('')
+  const activeSessions = useRef(new Map<LabId, LaboratorySession>())
+  const pendingSessions = useRef(new Map<LabId, Promise<LaboratorySession>>())
   const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
     { id: 'electronics', title: 'Electronics', description: 'Circuits and Ohm’s Law', icon: <Zap size={20} /> },
     { id: 'programming', title: 'Programming', description: 'C and other runnable languages', icon: <BookOpen size={20} /> },
@@ -2821,6 +2829,82 @@ function LaboratoriesPage({ userId }: { userId: string }) {
     { id: 'mathematics', title: 'Mathematics', description: 'Quadratics and graphing', icon: <Brain size={20} /> },
     { id: 'engineering', title: 'Engineering', description: 'Voltage and power analysis', icon: <Settings2 size={20} /> },
   ]
+
+  useEffect(() => {
+    let active = true
+    setSyncError('')
+    API<{ sessions: Array<LaboratorySession & { notebookEntries?: LabNotebookEntry[] }> }>(`/laboratories/sessions?code=${encodeURIComponent(lab)}`)
+      .then(({ sessions }) => {
+        if (!active) return
+        const entries = sessions.flatMap((session) => session.notebookEntries || [])
+          .sort((left, right) => Date.parse(right.recordedAt) - Date.parse(left.recordedAt))
+        setServerEntries((current) => ({ ...current, [lab]: entries }))
+        const openSession = sessions.find((session) => ['in_progress', 'paused'].includes(session.status))
+        if (openSession) activeSessions.current.set(lab, openSession)
+        else activeSessions.current.delete(lab)
+      })
+      .catch((reason) => {
+        if (active) setSyncError(reason instanceof Error ? reason.message : 'Could not load server-saved laboratory records.')
+      })
+    return () => { active = false }
+  }, [lab])
+
+  const ensureSession = async (targetLab: LabId) => {
+    const cached = activeSessions.current.get(targetLab)
+    if (cached && ['in_progress', 'paused'].includes(cached.status)) return cached
+    const existingRequest = pendingSessions.current.get(targetLab)
+    if (existingRequest) return existingRequest
+    const pending = (async () => {
+      const { sessions } = await API<{ sessions: LaboratorySession[] }>(`/laboratories/sessions?code=${encodeURIComponent(targetLab)}`)
+      const openSession = sessions.find((session) => ['in_progress', 'paused'].includes(session.status))
+      if (openSession) {
+        activeSessions.current.set(targetLab, openSession)
+        return openSession
+      }
+      const result = await API<{ session: LaboratorySession }>('/laboratories/sessions', request('POST', { laboratoryDefinitionId: targetLab }))
+      activeSessions.current.set(targetLab, result.session)
+      return result.session
+    })()
+    pendingSessions.current.set(targetLab, pending)
+    try {
+      return await pending
+    } finally {
+      pendingSessions.current.delete(targetLab)
+    }
+  }
+
+  const persistLabEntry = async (targetLab: LabId, entry: LabNotebookEntry) => {
+    const session = await ensureSession(targetLab)
+    const prompt = labNotebookPrompts[targetLab]
+    await API(`/laboratories/sessions/${encodeURIComponent(session.id)}/measurements`, request('POST', {
+      clientEntryId: entry.id,
+      measurementType: prompt.measurement,
+      value: { measurement: entry.measurement },
+      source: 'simulation',
+    }))
+    await API(`/laboratories/sessions/${encodeURIComponent(session.id)}/evidence`, request('POST', {
+      clientEntryId: entry.id,
+      title: prompt.title,
+      observation: entry.observation,
+      conclusion: entry.conclusion,
+    }))
+    await API(`/laboratories/sessions/${encodeURIComponent(session.id)}`, request('PATCH', { status: 'submitted' }))
+    activeSessions.current.delete(targetLab)
+    setServerEntries((current) => ({
+      ...current,
+      [targetLab]: [{ ...entry, sessionId: session.id }, ...(current[targetLab] || []).filter((item) => item.id !== entry.id)],
+    }))
+    setSyncError('')
+  }
+
+  const deleteLabEntry = async (targetLab: LabId, entry: LabNotebookEntry) => {
+    if (!entry.sessionId) return
+    await API(`/laboratories/sessions/${encodeURIComponent(entry.sessionId)}/evidence/${encodeURIComponent(entry.id)}`, request('DELETE'))
+    setServerEntries((current) => ({
+      ...current,
+      [targetLab]: (current[targetLab] || []).filter((item) => item.id !== entry.id),
+    }))
+  }
 
   return <>
     <PageHeading eyebrow="PRACTICAL LEARNING" title="Laboratories" description="Choose a laboratory, adjust its parameters and observe the result." />
@@ -2833,7 +2917,10 @@ function LaboratoriesPage({ userId }: { userId: string }) {
       {lab === 'programming' && <ProgrammingLaboratory />}
       {lab === 'statistics' && <StatisticsLaboratory />}
       {lab === 'chemistry' && <>
-        <Chemistry3DLab userId={userId} onRecordResult={(entry) => saveLabNotebookEntry(userId, 'chemistry', entry)} />
+        <Chemistry3DLab userId={userId} onRecordResult={async (entry) => {
+          saveLabNotebookEntry(userId, 'chemistry', entry)
+          await persistLabEntry('chemistry', entry)
+        }} />
         <ChemistryLaboratory />
       </>}
       {lab === 'biology' && <BiologyLaboratory />}
@@ -2841,7 +2928,14 @@ function LaboratoriesPage({ userId }: { userId: string }) {
       {lab === 'mathematics' && <MathematicsLaboratory />}
       {lab === 'engineering' && <EngineeringLaboratory />}
     </div>
-    <LaboratoryNotebook lab={lab} userId={userId} />
+    <LaboratoryNotebook
+      lab={lab}
+      userId={userId}
+      serverEntries={serverEntries[lab] || []}
+      syncError={syncError}
+      onSyncEntry={(entry) => persistLabEntry(lab, entry)}
+      onDeleteEntry={(entry) => deleteLabEntry(lab, entry)}
+    />
   </>
 }
 
@@ -2967,16 +3061,14 @@ function LaboratoryPracticalGuide({ lab, labTitle }: { lab: LabId; labTitle: str
   </section>
 }
 
-type LabNotebookEntry = { id: string; measurement: string; observation: string; conclusion: string; recordedAt: string }
-
-function saveLabNotebookEntry(userId: string, lab: LabId, entry: Omit<LabNotebookEntry, 'id' | 'recordedAt'>) {
+function saveLabNotebookEntry(userId: string, lab: LabId, entry: LabNotebookEntry) {
   const storageKey = `lab-notebook:${userId}:${lab}`
   const saved = localStorage.getItem(storageKey)
   const parsed: unknown = saved ? JSON.parse(saved) : []
   if (!Array.isArray(parsed) || parsed.some((item) => !item || typeof item.id !== 'string' || typeof item.measurement !== 'string' || typeof item.observation !== 'string' || typeof item.conclusion !== 'string' || typeof item.recordedAt !== 'string')) {
     throw new Error('Saved practical notes have an unexpected format.')
   }
-  const next: LabNotebookEntry[] = [{ ...entry, id: crypto.randomUUID(), recordedAt: new Date().toISOString() }, ...parsed]
+  const next: LabNotebookEntry[] = [entry, ...parsed.filter((item: LabNotebookEntry) => item.id !== entry.id)]
   localStorage.setItem(storageKey, JSON.stringify(next))
   window.dispatchEvent(new CustomEvent('laboratory:notebook-updated', { detail: { userId, lab } }))
 }
@@ -2992,7 +3084,14 @@ const labNotebookPrompts: Record<LabId, { title: string; objective: string; meas
   engineering: { title: 'Design a voltage divider', objective: 'Vary one resistor and compare the predicted output voltage with your design target.', measurement: 'Source, resistor values and output voltage' },
 }
 
-function LaboratoryNotebook({ lab, userId }: { lab: LabId; userId: string }) {
+function LaboratoryNotebook({ lab, userId, serverEntries, syncError, onSyncEntry, onDeleteEntry }: {
+  lab: LabId
+  userId: string
+  serverEntries: LabNotebookEntry[]
+  syncError: string
+  onSyncEntry: (entry: LabNotebookEntry) => Promise<void>
+  onDeleteEntry: (entry: LabNotebookEntry) => Promise<void>
+}) {
   const prompt = labNotebookPrompts[lab]
   const storageKey = `lab-notebook:${userId}:${lab}`
   const [entries, setEntries] = useState<LabNotebookEntry[]>([])
@@ -3000,6 +3099,8 @@ function LaboratoryNotebook({ lab, userId }: { lab: LabId; userId: string }) {
   const [observation, setObservation] = useState('')
   const [conclusion, setConclusion] = useState('')
   const [error, setError] = useState('')
+  const [syncMessage, setSyncMessage] = useState('')
+  const [syncing, setSyncing] = useState(false)
 
   useEffect(() => {
     const refreshEntries = () => {
@@ -3036,22 +3137,49 @@ function LaboratoryNotebook({ lab, userId }: { lab: LabId; userId: string }) {
     }
   }
 
-  const recordTrial = (event: FormEvent) => {
+  const notebookEntries = [...serverEntries, ...entries.filter((entry) => !serverEntries.some((serverEntry) => serverEntry.id === entry.id))]
+    .sort((left, right) => Date.parse(right.recordedAt) - Date.parse(left.recordedAt))
+
+  const recordTrial = async (event: FormEvent) => {
     event.preventDefault()
     if (!measurement.trim() || !observation.trim() || !conclusion.trim()) {
       setError('Record a measurement, observation and conclusion for this trial.')
       return
     }
-    const next = [{ id: crypto.randomUUID(), measurement: measurement.trim(), observation: observation.trim(), conclusion: conclusion.trim(), recordedAt: new Date().toISOString() }, ...entries]
+    const entry: LabNotebookEntry = { id: crypto.randomUUID(), measurement: measurement.trim(), observation: observation.trim(), conclusion: conclusion.trim(), recordedAt: new Date().toISOString() }
+    const next = [entry, ...entries]
     if (saveEntries(next)) {
       setMeasurement('')
       setObservation('')
       setConclusion('')
+      setSyncing(true)
+      setSyncMessage('Saving a server-backed copy…')
+      try {
+        await onSyncEntry(entry)
+        setSyncMessage('Saved on this device and to your Vester account.')
+      } catch (reason) {
+        setSyncMessage(`Saved on this device only. Server sync failed: ${reason instanceof Error ? reason.message : 'Please try again.'}`)
+      } finally {
+        setSyncing(false)
+      }
     }
   }
 
+  const deleteEntry = async (entry: LabNotebookEntry) => {
+    if (entry.sessionId) {
+      try {
+        await onDeleteEntry(entry)
+      } catch (reason) {
+        setSyncMessage(`Could not update the server record: ${reason instanceof Error ? reason.message : 'Please try again.'}`)
+        return
+      }
+    }
+    if (entries.some((item) => item.id === entry.id)) saveEntries(entries.filter((item) => item.id !== entry.id))
+    setSyncMessage('Trial removed from your active notebook.')
+  }
+
   const downloadNotebook = () => {
-    const content = [`${prompt.title}\n${prompt.objective}`, ...entries.map((entry, index) => `\nTrial ${entries.length - index} · ${new Date(entry.recordedAt).toLocaleString()}\nMeasurement: ${entry.measurement}\nObservation: ${entry.observation}\nConclusion: ${entry.conclusion}`)].join('\n')
+    const content = [`${prompt.title}\n${prompt.objective}`, ...notebookEntries.map((entry, index) => `\nTrial ${notebookEntries.length - index} · ${new Date(entry.recordedAt).toLocaleString()}\nMeasurement: ${entry.measurement}\nObservation: ${entry.observation}\nConclusion: ${entry.conclusion}`)].join('\n')
     const url = URL.createObjectURL(new Blob([content], { type: 'text/plain;charset=utf-8' }))
     const link = document.createElement('a')
     link.href = url
@@ -3061,16 +3189,18 @@ function LaboratoryNotebook({ lab, userId }: { lab: LabId; userId: string }) {
   }
 
   return <section className="lab-notebook panel" aria-label={`${lab} practical notebook`}>
-    <div className="lab-notebook-heading"><div><span className="eyebrow">YOUR DIGITAL LAB BOOK</span><h2>{prompt.title}</h2><p>{prompt.objective}</p></div><span className="lab-notebook-count">{entries.length} trial{entries.length === 1 ? '' : 's'} saved</span></div>
-    <form className="lab-notebook-form" onSubmit={recordTrial}>
+    <div className="lab-notebook-heading"><div><span className="eyebrow">YOUR DIGITAL LAB BOOK</span><h2>{prompt.title}</h2><p>{prompt.objective}</p></div><span className="lab-notebook-count">{notebookEntries.length} trial{notebookEntries.length === 1 ? '' : 's'} saved</span></div>
+    <form className="lab-notebook-form" onSubmit={(event) => void recordTrial(event)}>
       <label><span>Measurement</span><input value={measurement} onChange={(event) => setMeasurement(event.target.value)} maxLength={240} placeholder={prompt.measurement} /></label>
       <label><span>Observation</span><textarea value={observation} onChange={(event) => setObservation(event.target.value)} maxLength={1200} rows={3} placeholder="What changed when you adjusted the controls?" /></label>
       <label><span>Conclusion</span><textarea value={conclusion} onChange={(event) => setConclusion(event.target.value)} maxLength={1200} rows={3} placeholder="What does the evidence tell you? What would you test next?" /></label>
       {error && <p className="lab-inline-error" role="alert">{error}</p>}
-      <div className="lab-notebook-actions"><span>Saved on this device for your account.</span><Button type="submit" disabled={!measurement.trim() || !observation.trim() || !conclusion.trim()}>Record trial <Plus size={14} /></Button></div>
+      {syncError && <p className="lab-inline-error" role="alert">Could not load server-saved records. Existing device notes remain available. {syncError}</p>}
+      {syncMessage && <p className={syncMessage.includes('failed') || syncMessage.includes('Could not') ? 'lab-inline-error' : 'lab-guide-status'} role={syncMessage.includes('failed') || syncMessage.includes('Could not') ? 'alert' : 'status'}>{syncMessage}</p>}
+      <div className="lab-notebook-actions"><span>Notes stay on this device and are backed up to your Vester account when online.</span><Button type="submit" disabled={syncing || !measurement.trim() || !observation.trim() || !conclusion.trim()}>{syncing ? 'Saving…' : 'Record trial'} <Plus size={14} /></Button></div>
     </form>
-    {entries.length > 0 && <div className="lab-notebook-entries">
-      {entries.map((entry, index) => <article key={entry.id}><div className="lab-notebook-entry-heading"><strong>Trial {entries.length - index}</strong><time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time><button type="button" aria-label={`Delete trial ${entries.length - index}`} onClick={() => saveEntries(entries.filter((item) => item.id !== entry.id))}><Trash2 size={14} /></button></div><p><b>Measurement:</b> {entry.measurement}</p><p><b>Observation:</b> {entry.observation}</p><p><b>Conclusion:</b> {entry.conclusion}</p></article>)}
+    {notebookEntries.length > 0 && <div className="lab-notebook-entries">
+      {notebookEntries.map((entry, index) => <article key={entry.id}><div className="lab-notebook-entry-heading"><strong>Trial {notebookEntries.length - index}</strong><time dateTime={entry.recordedAt}>{new Date(entry.recordedAt).toLocaleString()}</time><button type="button" aria-label={`Delete trial ${notebookEntries.length - index}`} onClick={() => void deleteEntry(entry)}><Trash2 size={14} /></button></div><p><b>Measurement:</b> {entry.measurement}</p><p><b>Observation:</b> {entry.observation}</p><p><b>Conclusion:</b> {entry.conclusion}</p></article>)}
       <div className="lab-notebook-actions"><span>Keep your practical record for revision or sharing with your teacher.</span><Button type="button" variant="secondary" onClick={downloadNotebook}>Download lab book <FileText size={14} /></Button></div>
     </div>}
   </section>
@@ -4691,6 +4821,90 @@ function ActivityOverviewPanel({ activities }: { activities: ActivityOverview[] 
   </section>
 }
 
+function LearnerIntelligencePanel() {
+  const [profile, setProfile] = useState<{ memory: LearnerMemoryRecord[]; evidence: LearnerEvidenceRecord[] } | null>(null)
+  const [memoryType, setMemoryType] = useState('preference')
+  const [content, setContent] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [busyMemoryId, setBusyMemoryId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+
+  const loadProfile = async () => {
+    setLoading(true)
+    setError('')
+    try {
+      const result = await API<{ memory: LearnerMemoryRecord[]; evidence: LearnerEvidenceRecord[] }>('/intelligence/profile')
+      setProfile({ memory: result.memory || [], evidence: result.evidence || [] })
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load your learner profile.')
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  useEffect(() => { void loadProfile() }, [])
+
+  const saveMemory = async (event: FormEvent) => {
+    event.preventDefault()
+    const trimmed = content.trim()
+    if (!trimmed) return
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      const result = await API<{ memory: LearnerMemoryRecord }>('/intelligence/memory', request('POST', {
+        memoryType,
+        content: trimmed,
+        sourceType: 'learner_saved',
+        confidence: 1,
+      }))
+      setProfile((current) => current ? { ...current, memory: [result.memory, ...current.memory] } : current)
+      setContent('')
+      setNotice('Saved. Your tutor can use this as a personal learning hint.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save this learning memory.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const deactivateMemory = async (id: string) => {
+    setBusyMemoryId(id)
+    setError('')
+    setNotice('')
+    try {
+      await API(`/intelligence/memory/${encodeURIComponent(id)}`, request('DELETE'))
+      setProfile((current) => current ? { ...current, memory: current.memory.filter((item) => item.id !== id) } : current)
+      setNotice('This memory is no longer used by your tutor.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not deactivate this memory.')
+    } finally {
+      setBusyMemoryId('')
+    }
+  }
+
+  return <section className="panel learner-intelligence-panel">
+    <div className="panel-heading"><div><span className="eyebrow">PERSONAL LEARNING CONTEXT</span><h3>Help your tutor remember</h3></div><Brain size={18} /></div>
+    <p className="learner-intelligence-note">Save a learning goal, preference, or topic to revisit. Active notes may personalize AI tutoring; they are unverified hints, not grades or official results. You control what remains active.</p>
+    {error && <p className="lab-inline-error" role="alert">{error}</p>}
+    {notice && <p className="learner-intelligence-notice" role="status">{notice}</p>}
+    <form className="learner-memory-form" onSubmit={(event) => void saveMemory(event)}>
+      <label><span>Memory type</span><select value={memoryType} onChange={(event) => setMemoryType(event.target.value)}><option value="preference">Learning preference</option><option value="goal">Learning goal</option><option value="misconception">Topic to clarify</option><option value="lesson">Lesson note</option><option value="assessment">Assessment reflection</option><option value="project">Project context</option><option value="context">Other context</option></select></label>
+      <label><span>What should your tutor keep in mind?</span><textarea value={content} onChange={(event) => setContent(event.target.value)} maxLength={4000} rows={2} placeholder="For example: I prefer a worked example before independent practice." /></label>
+      <Button type="submit" disabled={saving || !content.trim()}>{saving ? 'Saving…' : 'Save learning note'} <Plus size={14} /></Button>
+    </form>
+    {loading ? <p className="learner-intelligence-loading">Loading your learning profile…</p> : <>
+      <div className="learner-intelligence-subheading"><h4>Active tutor memories</h4><span>{profile?.memory.length || 0}</span></div>
+      {profile?.memory.length ? <div className="learner-intelligence-list">{profile.memory.map((item) => <article key={item.id}><div><strong>{item.memory_type.replaceAll('_', ' ')}</strong><p>{item.content}</p><small>Saved {formattedDate(item.created_at)}</small></div><Button variant="secondary" disabled={busyMemoryId === item.id} onClick={() => void deactivateMemory(item.id)}>{busyMemoryId === item.id ? 'Updating…' : 'Stop using'}</Button></article>)}</div> : <EmptyState icon={<Brain size={18} />} title="No active learning memories yet" text="Add a note above when you want your tutor to keep a learning preference or goal in mind." />}
+      <div className="learner-intelligence-subheading"><h4>Recorded learning evidence</h4><span>{profile?.evidence.length || 0}</span></div>
+      {profile?.evidence.length ? <div className="learner-intelligence-list">{profile.evidence.slice(0, 5).map((item) => <article key={item.id}><div><strong>{item.title}</strong><p>{item.summary || item.outcome_title || item.competency_name || item.evidence_type.replaceAll('_', ' ')}</p><small>{item.evidence_type.replaceAll('_', ' ')} · {formattedDate(item.created_at)}</small></div><span className="learner-evidence-status">Recorded</span></article>)}</div> : <p className="learner-intelligence-empty">Learning evidence will appear here as your activities and practical work are recorded.</p>}
+      <p className="learner-intelligence-footnote"><ShieldCheck size={14} /> Recorded evidence is learning context, not an official grade or verified competency.</p>
+    </>}
+  </section>
+}
+
 function ProgressPage({ attempts, mastery, subjects, metrics, activities }: { attempts: Attempt[]; mastery: Mastery[]; subjects: Subject[]; metrics?: Dashboard['metrics']; activities: ActivityOverview[] }) {
   const total = attempts.length
   const best = total ? Math.max(...attempts.map((attempt) => Math.round(attempt.score / attempt.total * 100))) : 0
@@ -4703,6 +4917,7 @@ function ProgressPage({ attempts, mastery, subjects, metrics, activities }: { at
       <MetricCard icon={<BookOpen size={17} />} label="Learning subjects" value={subjects.length} note="Courses in your workspace" tint="rose" />
     </div>
     <ActivityOverviewPanel activities={activities} />
+    <LearnerIntelligencePanel />
     {mastery.length > 0 && <section className="panel mastery-panel"><div className="panel-heading"><div><span className="eyebrow">ADAPTIVE LEARNING PLAN</span><h3>Topics to strengthen next</h3></div><span className="history-count">{mastery.filter((item) => item.mastery_score >= 70).length} strong</span></div><div className="mastery-grid">{mastery.slice(0, 8).map((item) => <article className="mastery-item" key={item.id}><div className="mastery-item-head"><div><strong>{item.topic}</strong><small>{item.subject_name}</small></div><b>{Math.round(item.mastery_score)}%</b></div><div className="mastery-bar"><span style={{ width: `${item.mastery_score}%` }} /></div><p>{item.mastery_score < 40 ? 'Revisit the foundations before advancing.' : item.mastery_score < 70 ? 'Practise this topic to strengthen retention.' : 'Strong foundation. Keep applying it.'}</p></article>)}</div></section>}
     <div className="progress-detail-grid"><section className="panel progress-chart-panel"><div className="panel-heading"><div><span className="eyebrow">ONE PRACTICE AT A TIME</span><h3>Your practice scores</h3></div><span className="history-count">{total} {total === 1 ? 'result' : 'results'}</span></div>{attempts.length ? <ProgressChart attempts={attempts.slice(0, 10).reverse()} /> : <EmptyState icon={<TrendingUp size={19} />} title="There's no single path to progress" text="Your practice scores will gather here as you complete assessments." />}</section><section className="panel growth-note"><div className="growth-icon"><Brain size={19} /></div><span className="eyebrow">A NOTE ON MASTERY</span><h3>Progress is a practice, not a finish line.</h3><p>Finishing an assessment shows you've practiced. Understanding grows over time through revisiting ideas, asking questions, and seeing concepts in new ways.</p><div className="growth-separator" /><span className="growth-caption"><ShieldCheck size={14} /> Your history only includes practice you completed.</span></section></div>
     <section className="panel history-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR LEARNING HISTORY</span><h3>Practice you've completed</h3></div></div>{attempts.length ? attempts.map((attempt) => <div className="history-row" key={attempt.id}><span className="history-row-icon"><CheckCircle2 size={16} /></span><div><strong>{attempt.title}</strong><small>{attempt.subject_name || attempt.topic} · {formattedDate(attempt.submitted_at)}</small></div><span className="history-score">{attempt.score} / {attempt.total}</span><span className={`history-percent ${attempt.score / attempt.total >= 0.7 ? 'score-positive' : 'score-neutral'}`}>{Math.round(attempt.score / attempt.total * 100)}%</span></div>) : <div className="history-empty">Your completed practice will be easy to find here.</div>}</section>

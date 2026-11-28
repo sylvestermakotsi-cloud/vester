@@ -13,10 +13,10 @@ import './chemistry-lab.css'
 type Sample = { name: string; concentration: number }
 type Reading = { volume: number; ph: number }
 type ExperimentRecord = { id: string; sample: string; endpoint: number; calculated: number; actual: number; recordedAt: string }
-export type ChemistryNotebookEntry = { measurement: string; observation: string; conclusion: string }
+export type ChemistryNotebookEntry = { id: string; recordedAt: string; measurement: string; observation: string; conclusion: string }
 type Chemistry3DLabProps = {
   userId?: string
-  onRecordResult?: (entry: ChemistryNotebookEntry) => void
+  onRecordResult?: (entry: ChemistryNotebookEntry) => void | Promise<void>
 }
 
 const samples: Sample[] = [
@@ -350,6 +350,8 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
   const [feedback, setFeedback] = useState('Read the safety note, add indicator, then dispense titrant while swirling the flask.')
   const [records, setRecords] = useState<ExperimentRecord[]>([])
   const [resultSaved, setResultSaved] = useState(false)
+  const [savingResult, setSavingResult] = useState(false)
+  const pendingResult = useRef<{ record: ExperimentRecord; entry: ChemistryNotebookEntry } | null>(null)
   const sample = samples[sampleIndex]
   const ph = calculatePH(sample.concentration, volumeInFlask)
   const canInteract = mode === 'free' || safetyConfirmed
@@ -463,27 +465,44 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
       : `Your result differs from the reference by ${percentError.toFixed(1)}%. Check burette reading precision and whether the endpoint was overshot.`)
   }
 
-  const saveResult = () => {
-    if (endpoint === null || calculatedConcentration === null || resultSaved) return
-    const record = {
-      id: crypto.randomUUID(),
-      sample: sample.name,
-      endpoint,
-      calculated: calculatedConcentration,
-      actual: sample.concentration,
-      recordedAt: new Date().toISOString(),
+  const saveResult = async () => {
+    if (endpoint === null || calculatedConcentration === null || resultSaved || savingResult) return
+    const measurement = `Unknown acid: ${sample.name}; initial acid volume: ${acidVolumeMl.toFixed(2)} mL; burette reading (NaOH delivered): ${volumeFromBurette.toFixed(2)} mL; volume delivered into flask: ${endpoint.toFixed(2)} mL; NaOH concentration: ${sodiumHydroxideMolarity.toFixed(3)} mol/L.`
+    const observation = `Phenolphthalein endpoint observed at pH ${ph.toFixed(2)} with a faint pink colour. ${volumeFromBurette > endpoint ? `${(volumeFromBurette - endpoint).toFixed(2)} mL was dispensed while the flask was misaligned.` : 'The flask remained aligned under the burette.'}`
+    const conclusion = `For the 1:1 reaction HCl + NaOH → NaCl + H₂O, c(acid) = c(base) × V(base) ÷ V(acid) = ${sodiumHydroxideMolarity.toFixed(3)} × ${endpoint.toFixed(2)} ÷ ${acidVolumeMl.toFixed(2)} = ${calculatedConcentration.toFixed(4)} mol/L. Reference solution: ${sample.concentration.toFixed(3)} mol/L.`
+    let pending = pendingResult.current
+    if (!pending || pending.record.sample !== sample.name || pending.record.endpoint !== endpoint || pending.record.calculated !== calculatedConcentration || pending.entry.measurement !== measurement || pending.entry.observation !== observation) {
+      const record = {
+        id: crypto.randomUUID(),
+        sample: sample.name,
+        endpoint,
+        calculated: calculatedConcentration,
+        actual: sample.concentration,
+        recordedAt: new Date().toISOString(),
+      }
+      pending = {
+        record,
+        entry: {
+          id: record.id,
+          recordedAt: record.recordedAt,
+          measurement,
+          observation,
+          conclusion,
+        },
+      }
+      pendingResult.current = pending
     }
+    setSavingResult(true)
     try {
-      onRecordResult?.({
-        measurement: `Unknown acid: ${sample.name}; initial acid volume: ${acidVolumeMl.toFixed(2)} mL; burette reading (NaOH delivered): ${volumeFromBurette.toFixed(2)} mL; volume delivered into flask: ${endpoint.toFixed(2)} mL; NaOH concentration: ${sodiumHydroxideMolarity.toFixed(3)} mol/L.`,
-        observation: `Phenolphthalein endpoint observed at pH ${ph.toFixed(2)} with a faint pink colour. ${volumeFromBurette > endpoint ? `${(volumeFromBurette - endpoint).toFixed(2)} mL was dispensed while the flask was misaligned.` : 'The flask remained aligned under the burette.'}`,
-        conclusion: `For the 1:1 reaction HCl + NaOH → NaCl + H₂O, c(acid) = c(base) × V(base) ÷ V(acid) = ${sodiumHydroxideMolarity.toFixed(3)} × ${endpoint.toFixed(2)} ÷ ${acidVolumeMl.toFixed(2)} = ${calculatedConcentration.toFixed(4)} mol/L. Reference solution: ${sample.concentration.toFixed(3)} mol/L.`,
-      })
-      setRecords((current) => [record, ...current])
+      await onRecordResult?.(pending.entry)
+      setRecords((current) => [pending.record, ...current.filter((item) => item.id !== pending.record.id)])
       setResultSaved(true)
       setFeedback(userId ? 'Result saved to your digital laboratory notebook.' : 'Result added to this preview session. Sign in to Vester to save it to your laboratory notebook.')
+      pendingResult.current = null
     } catch (reason) {
       setFeedback(reason instanceof Error ? `Could not save the result: ${reason.message}` : 'Could not save the result to your laboratory notebook.')
+    } finally {
+      setSavingResult(false)
     }
   }
 
@@ -598,7 +617,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
         <div className="chemistry-equation"><span>c(acid) × V(acid) = c(NaOH) × V(NaOH)</span><strong>c(acid) = 0.100 mol/L × {endpoint === null ? 'V(endpoint)' : `${endpoint.toFixed(2)} mL`} ÷ 25.00 mL</strong></div>
         <div className="chemistry-calculation-actions"><button type="button" onClick={recordEndpoint} disabled={tapOpen || !indicatorAdded || !inIndicatorRange}>{endpoint === null ? 'Close tap and record endpoint' : `Endpoint recorded · ${endpoint.toFixed(2)} mL`}</button><button type="button" onClick={calculateResult} disabled={endpoint === null}>Calculate concentration <ChevronDown size={15} /></button>{calculatedConcentration !== null && <strong className="chemistry-result-value">{calculatedConcentration.toFixed(4)} mol/L</strong>}</div>
         {calculatedConcentration !== null && <p className="chemistry-result-feedback" role="status">Calculated {calculatedConcentration.toFixed(4)} mol/L · reference value {firstAvailableSample.concentration.toFixed(3)} mol/L. {Math.abs(calculatedConcentration - firstAvailableSample.concentration) / firstAvailableSample.concentration < 0.02 ? 'Excellent precision.' : 'Consider repeating with smaller additions near the endpoint.'}</p>}
-        {calculatedConcentration !== null && <button className="chemistry-save-result" type="button" onClick={saveResult} disabled={resultSaved}><Save size={14} /> {resultSaved ? 'Saved to notebook' : 'Record result in laboratory notebook'}</button>}
+        {calculatedConcentration !== null && <button className="chemistry-save-result" type="button" onClick={() => void saveResult()} disabled={resultSaved || savingResult}><Save size={14} /> {savingResult ? 'Saving result…' : resultSaved ? 'Saved to notebook' : 'Record result in laboratory notebook'}</button>}
       </section>
 
       {records.length > 0 && <section className="chemistry-notebook-records"><h3>Saved titration results</h3>{records.map((record) => <article key={record.id}><span>{record.sample} · {new Date(record.recordedAt).toLocaleString()}</span><strong>{record.calculated.toFixed(4)} mol/L</strong><small>Endpoint {record.endpoint.toFixed(2)} mL · reference {record.actual.toFixed(3)} mol/L</small></article>)}</section>}

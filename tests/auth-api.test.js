@@ -115,9 +115,51 @@ test('auth routes, video search, and SPA links work without optional providers',
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
+    const savedMemoryResponse = await apiRequest('/intelligence/memory', sessionCookie, 'POST', {
+      memoryType: 'goal',
+      content: 'Review algebra with worked examples.',
+      sourceType: 'learner_saved',
+    })
+    assert.equal(savedMemoryResponse.status, 201)
+    const savedMemory = (await savedMemoryResponse.json()).memory
+    const learnerProfile = await apiRequest('/intelligence/profile', sessionCookie)
+    assert.equal(learnerProfile.status, 200)
+    assert.ok((await learnerProfile.json()).memory.some((item) => item.id === savedMemory.id))
+
+    const chemistrySessions = await apiRequest('/laboratories/sessions?code=chemistry', sessionCookie)
+    assert.equal(chemistrySessions.status, 200)
+    assert.deepEqual((await chemistrySessions.json()).sessions, [])
+    const startedLab = await apiRequest('/laboratories/sessions', sessionCookie, 'POST', { laboratoryDefinitionId: 'chemistry' })
+    const startedLabPayload = await startedLab.json()
+    assert.equal(startedLab.status, 201, JSON.stringify(startedLabPayload))
+    const labSessionId = startedLabPayload.session.id
+    const labEntryId = 'c5a5a9a4-60cb-4ea6-8a48-3899ef8ab654'
+    const measurementPayload = {
+      clientEntryId: labEntryId,
+      measurementType: 'Volume of titrant at the colour change',
+      value: { measurement: '12.5 mL' },
+      source: 'simulation',
+    }
+    const firstMeasurement = await apiRequest(`/laboratories/sessions/${labSessionId}/measurements`, sessionCookie, 'POST', measurementPayload)
+    assert.equal(firstMeasurement.status, 201)
+    const duplicateMeasurement = await apiRequest(`/laboratories/sessions/${labSessionId}/measurements`, sessionCookie, 'POST', measurementPayload)
+    assert.equal(duplicateMeasurement.status, 200)
+    const evidencePayload = { clientEntryId: labEntryId, title: 'Find an acid concentration', observation: 'Endpoint at 12.5 mL.', conclusion: 'The titrant volume determines the concentration.' }
+    const firstEvidence = await apiRequest(`/laboratories/sessions/${labSessionId}/evidence`, sessionCookie, 'POST', evidencePayload)
+    assert.equal(firstEvidence.status, 201)
+    const duplicateEvidence = await apiRequest(`/laboratories/sessions/${labSessionId}/evidence`, sessionCookie, 'POST', evidencePayload)
+    assert.equal(duplicateEvidence.status, 200)
+    const submittedLab = await apiRequest(`/laboratories/sessions/${labSessionId}`, sessionCookie, 'PATCH', { status: 'submitted' })
+    assert.equal(submittedLab.status, 200)
+    const persistedLab = await apiRequest('/laboratories/sessions?code=chemistry', sessionCookie)
+    const persistedLabSession = (await persistedLab.json()).sessions[0]
+    assert.equal(persistedLabSession.notebookEntries.length, 1)
+    assert.equal(persistedLabSession.notebookEntries[0].measurement, '12.5 mL')
+
     const profileImageData = 'data:image/jpeg;base64,/9j/2Q=='
     const profileUpdate = await apiRequest('/profile', sessionCookie, 'PATCH', { profileImageData })
-    assert.equal(profileUpdate.status, 200, await profileUpdate.text())
+    const profileUpdatePayload = await profileUpdate.text()
+    assert.equal(profileUpdate.status, 200, profileUpdatePayload)
     assert.equal((await apiRequest('/me', sessionCookie)).status, 200)
     assert.equal((await (await apiRequest('/me', sessionCookie)).json()).user.profileImageData, profileImageData)
     assert.equal((await apiRequest('/profile', sessionCookie, 'PATCH', { profileImageData: 'data:image/svg+xml;base64,PHN2Zz4=' })).status, 400)
@@ -128,7 +170,8 @@ test('auth routes, video search, and SPA links work without optional providers',
     const passwordBeforeChange = passwordBeforeChangeDb.prepare('SELECT password_hash FROM users WHERE email = ?').get('learner@example.test').password_hash
     passwordBeforeChangeDb.close()
     const passwordUpdate = await apiRequest('/auth/password/change', sessionCookie, 'POST', { currentPassword: 'secure-test-password', newPassword: 'new-secure-password' })
-    assert.equal(passwordUpdate.status, 200, await passwordUpdate.text())
+    const passwordUpdatePayload = await passwordUpdate.text()
+    assert.equal(passwordUpdate.status, 200, passwordUpdatePayload)
     assert.equal((await apiRequest('/access', sessionCookie)).status, 200)
     assert.equal((await apiRequest('/access', secondSessionCookie)).status, 401)
     const updatedPassword = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
@@ -172,6 +215,15 @@ test('auth routes, video search, and SPA links work without optional providers',
     const classmate = await registerUser('classmate@example.test', 'student')
     assert.equal(teacher.role, 'teacher')
     assert.equal(parent.role, 'parent')
+    assert.equal((await apiRequest(`/laboratories/sessions/${labSessionId}`, classmate.cookie)).status, 404)
+    assert.equal((await apiRequest(`/laboratories/sessions/${labSessionId}/evidence/${labEntryId}`, classmate.cookie, 'DELETE')).status, 404)
+    assert.equal((await apiRequest(`/intelligence/memory/${savedMemory.id}`, classmate.cookie, 'DELETE')).status, 404)
+    assert.equal((await apiRequest(`/intelligence/memory/${savedMemory.id}`, sessionCookie, 'DELETE')).status, 200)
+    const profileAfterDeactivation = await apiRequest('/intelligence/profile', sessionCookie)
+    assert.equal((await profileAfterDeactivation.json()).memory.some((item) => item.id === savedMemory.id), false)
+    assert.equal((await apiRequest(`/laboratories/sessions/${labSessionId}/evidence/${labEntryId}`, sessionCookie, 'DELETE')).status, 200)
+    const labAfterRemoval = await apiRequest('/laboratories/sessions?code=chemistry', sessionCookie)
+    assert.deepEqual((await labAfterRemoval.json()).sessions[0].notebookEntries, [])
     const privateNote = await apiRequest('/notes', classmate.cookie, 'POST', {
       title: 'Private classmate note',
       content: 'This note belongs only to the classmate.',
@@ -299,7 +351,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '033')
+    assert.equal(superAdminOverview.operations.schemaVersion, '034')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
