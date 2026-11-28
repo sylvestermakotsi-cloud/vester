@@ -940,6 +940,48 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal((await apiRequest(`/institutions/${institutionId}/classes/${classId}/students`, administrator.cookie, 'POST', {
       studentUserId: attendanceStudent.user.id,
     })).status, 201)
+    const attendanceDate = '2026-11-28'
+    assert.equal((await apiRequest('/attendance/sessions', teacher.cookie, 'POST', {
+      classId,
+      sessionDate: '2026-02-31',
+      title: 'Class attendance',
+    })).status, 400)
+    const attendanceSessionResponse = await apiRequest('/attendance/sessions', teacher.cookie, 'POST', {
+      classId,
+      sessionDate: attendanceDate,
+      title: 'Class attendance',
+    })
+    assert.equal(attendanceSessionResponse.status, 201)
+    const attendanceSession = (await attendanceSessionResponse.json()).session
+    const attendanceSessionDetails = await apiRequest(`/attendance/sessions/${attendanceSession.id}`, teacher.cookie)
+    assert.equal(attendanceSessionDetails.status, 200)
+    assert.deepEqual((await attendanceSessionDetails.json()).records, [])
+    assert.equal((await apiRequest(`/attendance/sessions/${attendanceSession.id}`, classmate.cookie)).status, 403)
+    const savedAttendanceRecords = await apiRequest(`/attendance/sessions/${attendanceSession.id}`, teacher.cookie, 'PATCH', {
+      records: {
+        [account.user.id]: { status: 'present', note: 'Checked at roll call.' },
+        [classmate.user.id]: { status: 'absent', note: '' },
+        [attendanceStudent.user.id]: { status: 'late' },
+      },
+    })
+    assert.equal(savedAttendanceRecords.status, 200)
+    assert.equal((await savedAttendanceRecords.json()).records.length, 3)
+    assert.equal((await apiRequest(`/attendance/sessions/${attendanceSession.id}`, teacher.cookie, 'PATCH', { records: {} })).status, 400)
+    assert.equal((await apiRequest(`/attendance/sessions/${attendanceSession.id}`, teacher.cookie, 'PATCH', {
+      records: {
+        [account.user.id]: { status: 'absent' },
+        'not-enrolled': { status: 'present' },
+      },
+    })).status, 400)
+    const afterRejectedAttendance = await apiRequest(`/attendance/sessions/${attendanceSession.id}`, teacher.cookie)
+    assert.equal((await afterRejectedAttendance.json()).records.find((record) => record.student_user_id === account.user.id).status, 'present')
+    const filteredAttendanceSessions = await apiRequest(`/attendance/sessions?classId=${classId}&sessionDate=${attendanceDate}`, teacher.cookie)
+    assert.equal(filteredAttendanceSessions.status, 200)
+    assert.equal((await filteredAttendanceSessions.json()).sessions[0].id, attendanceSession.id)
+    assert.equal((await apiRequest(`/attendance/sessions?classId=${classId}&sessionDate=not-a-date`, teacher.cookie)).status, 400)
+    assert.equal((await apiRequest(`/attendance/sessions/${attendanceSession.id}`, classmate.cookie, 'PATCH', {
+      records: { [account.user.id]: { status: 'absent' } },
+    })).status, 403)
     const attendanceDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     attendanceDatabase.prepare('UPDATE institution_online_classes SET starts_at = ? WHERE id = ?')
       .run(new Date(Date.now() - 60_000).toISOString(), scheduledClassPayload.session.id)

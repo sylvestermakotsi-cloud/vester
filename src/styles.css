@@ -4591,6 +4591,19 @@ body {
 .assignment-ai-mark-draft > p strong { color: var(--text); }
 .assignment-ai-caveat { display: flex; align-items: flex-start; gap: 6px; color: #a52b2b !important; }
 .assignment-ai-caveat svg { flex: 0 0 auto; margin-top: 1px; }
+.teacher-attendance-panel { display: grid; gap: 14px; }
+.teacher-attendance-controls { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(150px, .55fr) auto; align-items: end; gap: 10px; }
+.teacher-attendance-controls label, .teacher-attendance-row label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; }
+.teacher-attendance-controls select, .teacher-attendance-controls input, .teacher-attendance-row select, .teacher-attendance-row input { width: 100%; min-height: 38px; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; background: var(--surface-soft); color: var(--text); font: inherit; }
+.teacher-attendance-actions { display: flex; justify-content: flex-end; }
+.teacher-attendance-empty { display: grid; justify-items: center; gap: 7px; padding: 30px 12px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); text-align: center; }
+.teacher-attendance-empty strong { color: var(--text); font-size: 13px; }
+.teacher-attendance-empty span, .teacher-attendance-summary span, .teacher-attendance-row small { color: var(--muted); font-size: 11px; }
+.teacher-attendance-list { display: grid; gap: 8px; }
+.teacher-attendance-summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--line); }
+.teacher-attendance-summary strong, .teacher-attendance-row strong { color: var(--text); font-size: 12px; }
+.teacher-attendance-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(130px, .55fr) minmax(180px, 1fr); align-items: center; gap: 10px; padding: 9px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-soft); }
+.teacher-attendance-row > div { display: grid; gap: 4px; }
 .document-browse-list { display: grid; gap: 5px; margin-top: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
 .document-browse-list > label, .study-document-picker { display: grid; gap: 6px; color: var(--muted); font-size: 11px; font-weight: 700; }
 .document-browse-list select, .study-document-picker select { min-height: 40px; width: 100%; border: 1px solid var(--line); border-radius: 8px; padding: 0 10px; background: var(--surface); color: var(--text); font: inherit; font-size: 13px; }
@@ -4634,8 +4647,9 @@ body {
 @media (max-width: 640px) {
   .assignment-create-form { grid-template-columns: 1fr; }
   .assignment-create-form label:nth-child(3), .assignment-create-form > button { grid-column: auto; }
-  .assignment-review-form, .assignment-rubric-row, .institution-ai-access-controls, .project-upload-controls { grid-template-columns: 1fr; }
+  .assignment-review-form, .assignment-rubric-row, .teacher-attendance-controls, .teacher-attendance-row, .institution-ai-access-controls, .project-upload-controls { grid-template-columns: 1fr; }
   .assignment-ai-controls { align-items: stretch; flex-direction: column; }
+  .teacher-attendance-summary { align-items: flex-start; flex-direction: column; }
   .institution-ai-access-row, .project-invitation-row { align-items: flex-start; flex-wrap: wrap; }
 }
 .progress-track,

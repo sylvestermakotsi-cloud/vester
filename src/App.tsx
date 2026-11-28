@@ -37,6 +37,9 @@ type EducationExperience = {
 }
 type ClassRosterStudent = { student_user_id: string; display_name: string; email: string; academic_level: string }
 type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
+type AttendanceSessionRecord = { id: string; class_id: string; class_name?: string; session_date: string; title: string; created_at: string }
+type AttendanceRecord = { student_user_id: string; status: 'present' | 'absent' | 'late' | 'excused'; evidence_note?: string }
+type AttendanceDraft = { status: '' | AttendanceRecord['status']; note: string }
 type TeacherCommandCentreData = {
   summary: { assignedClasses: number; learners: number; submissionsToMark: number; upcomingClasses: number; attendanceSessionsThisWeek: number; draftLessonPlans: number }
   classes: Array<{ id: string; name: string; academic_level: string; student_count: number }>
@@ -301,7 +304,7 @@ const higherEducationNavGroups = [
 ]
 const teacherNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }] },
-  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const parentNavGroups = [
@@ -336,6 +339,7 @@ const pageTitles: Record<string, string> = {
   notes: 'My notes', planner: 'Study planner', timetable: 'My timetable', progress: 'Your progress',
   billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
   'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
+  attendance: 'Attendance & records',
   'teacher-command': 'AI Command Centre', 'teacher-lessons': 'AI Lesson Studio',
   'super-operations': 'Server & database', 'super-institutions': 'Institution oversight',
   'super-schools': 'Schools & school administrators',
@@ -816,6 +820,7 @@ function App() {
           {page === 'videos' && activeRole === 'student' && <StudyVideosPage subjects={subjects} initialTopic={videoTopic} />}
           {page === 'online-classes' && <OnlineClassesPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} onNotify={notify} />}
           {page === 'assignments' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <AssignmentsPage role={activeRole} onNotify={notify} />}
+          {page === 'attendance' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherAttendancePage onNotify={notify} />}
           {page === 'projects' && activeRole === 'student' && <ProjectsResearchPage onError={notify} />}
           {page === 'class-cats' && !restrictedAiPage && <ClassCatsPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} />}
           {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} onError={notify} />)}
@@ -3302,6 +3307,163 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
           </div> : null}
         </article>)}
       </div> : <EmptyState icon={<FileText size={18} />} title="No assignments to show" text={isEducator ? 'Published assignments and drafts for your assigned classes will appear here.' : 'Your instructors’ published assignments appear here when available.'} />}
+    </section>
+  </>
+}
+
+function TeacherAttendancePage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [sessionDate, setSessionDate] = useState(() => {
+    const now = new Date()
+    return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 10)
+  })
+  const [attendanceSession, setAttendanceSession] = useState<AttendanceSessionRecord | null>(null)
+  const [attendanceDrafts, setAttendanceDrafts] = useState<Record<string, AttendanceDraft>>({})
+  const [classesLoading, setClassesLoading] = useState(true)
+  const [registerLoading, setRegisterLoading] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let active = true
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: result }) => {
+        if (!active) return
+        setClasses(result)
+        setClassId((current) => result.some((item) => item.id === current) ? current : result[0]?.id || '')
+      })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load assigned classes.') })
+      .finally(() => { if (active) setClassesLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    if (!classId || !sessionDate) {
+      setAttendanceSession(null)
+      setAttendanceDrafts({})
+      setRegisterLoading(false)
+      return
+    }
+    let active = true
+    setRegisterLoading(true)
+    setError('')
+    setAttendanceSession(null)
+    setAttendanceDrafts({})
+    const query = `classId=${encodeURIComponent(classId)}&sessionDate=${encodeURIComponent(sessionDate)}`
+    API<{ sessions: AttendanceSessionRecord[] }>(`/attendance/sessions?${query}`)
+      .then(async ({ sessions }) => {
+        if (!active) return
+        const existing = sessions.find((item) => item.class_id === classId && item.session_date === sessionDate)
+        if (!existing) return
+        const details = await API<{ session: AttendanceSessionRecord; records: Array<AttendanceRecord & { evidence_note: string }> }>(`/attendance/sessions/${existing.id}`)
+        if (!active) return
+        setAttendanceSession(details.session)
+        setAttendanceDrafts(Object.fromEntries(details.records.map((record) => [
+          record.student_user_id,
+          { status: record.status, note: record.evidence_note || '' },
+        ])))
+      })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load the attendance register.') })
+      .finally(() => { if (active) setRegisterLoading(false) })
+    return () => { active = false }
+  }, [classId, sessionDate])
+
+  const selectedClass = classes.find((item) => item.id === classId)
+  const students = selectedClass?.students || []
+  const recordedCount = students.filter((student) => Boolean(attendanceDrafts[student.student_user_id]?.status)).length
+  const updateDraft = (studentId: string, updates: Partial<AttendanceDraft>) => {
+    setAttendanceDrafts((current) => ({
+      ...current,
+      [studentId]: { status: current[studentId]?.status || '', note: current[studentId]?.note || '', ...updates },
+    }))
+  }
+  const openRegister = async () => {
+    if (!classId || !sessionDate || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const { session } = await API<{ session: AttendanceSessionRecord }>('/attendance/sessions', request('POST', {
+        classId,
+        sessionDate,
+        title: 'Class attendance',
+      }))
+      const details = await API<{ session: AttendanceSessionRecord; records: Array<AttendanceRecord & { evidence_note: string }> }>(`/attendance/sessions/${session.id}`)
+      setAttendanceSession(details.session)
+      setAttendanceDrafts(Object.fromEntries(details.records.map((record) => [
+        record.student_user_id,
+        { status: record.status, note: record.evidence_note || '' },
+      ])))
+      onNotify('Attendance register opened. No learners have been marked automatically.', 'success')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Could not open the attendance register.'
+      setError(message)
+      onNotify(message, 'error')
+    } finally { setSaving(false) }
+  }
+  const saveAttendance = async () => {
+    if (!attendanceSession || saving) return
+    const records = Object.fromEntries(Object.entries(attendanceDrafts)
+      .filter(([, draft]) => draft.status)
+      .map(([studentId, draft]) => [studentId, { status: draft.status, note: draft.note.trim() || undefined }]))
+    if (!Object.keys(records).length) {
+      onNotify('Mark at least one learner before saving attendance.', 'error')
+      return
+    }
+    setSaving(true)
+    try {
+      const result = await API<{ records: Array<AttendanceRecord & { evidence_note: string }> }>(
+        `/attendance/sessions/${attendanceSession.id}`,
+        request('PATCH', { records }),
+      )
+      setAttendanceDrafts(Object.fromEntries(result.records.map((record) => [
+        record.student_user_id,
+        { status: record.status, note: record.evidence_note || '' },
+      ])))
+      onNotify(`${Object.keys(records).length} attendance record${Object.keys(records).length === 1 ? '' : 's'} saved. Unmarked learners were left unchanged.`, 'success')
+    } catch (reason) {
+      const message = reason instanceof Error ? reason.message : 'Could not save attendance.'
+      setError(message)
+      onNotify(message, 'error')
+    } finally { setSaving(false) }
+  }
+
+  return <>
+    <PageHeading eyebrow="ACADEMIC RECORDS" title="Class attendance" description="Record attendance for your assigned class. Unmarked learners are never assumed present or absent." />
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    <section className="panel teacher-attendance-panel">
+      <div className="teacher-attendance-controls">
+        <label>Assigned class<select value={classId} onChange={(event) => setClassId(event.target.value)} disabled={classesLoading || !classes.length}>
+          {classesLoading ? <option value="">Loading classes…</option> : classes.map((item) => <option value={item.id} key={item.id}>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''} · {item.institution_name}</option>)}
+        </select></label>
+        <label>Register date<input type="date" required value={sessionDate} onChange={(event) => setSessionDate(event.target.value)} /></label>
+        <div className="teacher-attendance-actions">
+          {!attendanceSession
+            ? <Button onClick={() => void openRegister()} disabled={!classId || !sessionDate || registerLoading || saving}>{saving ? 'Opening…' : 'Open attendance register'} <ClipboardCheck size={14} /></Button>
+            : <Button onClick={() => void saveAttendance()} disabled={saving || registerLoading || recordedCount === 0}>{saving ? 'Saving…' : `Save ${recordedCount} of ${students.length} records`} <Check size={14} /></Button>}
+        </div>
+      </div>
+      {classesLoading || registerLoading
+        ? <div className="connection-hint" role="status">{classesLoading ? 'Loading assigned classes…' : 'Loading this date’s attendance…'}</div>
+        : !classes.length
+          ? <EmptyState icon={<Users size={20} />} title="No assigned classes" text="An institution administrator must assign a class before you can take attendance." />
+          : !attendanceSession
+            ? <div className="teacher-attendance-empty"><ClipboardCheck size={20} /><strong>No register exists for this class and date.</strong><span>Open one to begin. Existing attendance is not overwritten.</span></div>
+            : students.length
+              ? <div className="teacher-attendance-list">
+                <div className="teacher-attendance-summary"><strong>{attendanceSession.title}</strong><span>{recordedCount} of {students.length} learners recorded · {sessionDate}</span></div>
+                {students.map((student) => {
+                  const draft = attendanceDrafts[student.student_user_id] || { status: '', note: '' }
+                  return <article className="teacher-attendance-row" key={student.student_user_id}>
+                    <div><strong>{student.display_name || 'Student'}</strong><small>{student.academic_level || 'Learner'}</small></div>
+                    <label>Status<select value={draft.status} onChange={(event) => updateDraft(student.student_user_id, { status: event.target.value as AttendanceDraft['status'] })}>
+                      <option value="">Unmarked</option><option value="present">Present</option><option value="late">Late</option><option value="absent">Absent</option><option value="excused">Excused</option>
+                    </select></label>
+                    <label>Note (optional)<input maxLength={1000} value={draft.note} onChange={(event) => updateDraft(student.student_user_id, { note: event.target.value })} placeholder="Brief factual context" /></label>
+                  </article>
+                })}
+              </div>
+              : <div className="connection-hint">This class currently has no rostered learners.</div>}
     </section>
   </>
 }

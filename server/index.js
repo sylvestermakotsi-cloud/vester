@@ -196,6 +196,11 @@ const cleanOptionalString = (value, max = 5000) => {
   if (typeof value !== 'string') throw fail(400, 'Optional text values must be text.')
   return value.trim() ? cleanString(value, max) : ''
 }
+const isDateOnly = (value) => {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
 const storedDateMs = (value) => {
   const dateValue = String(value || '').trim()
   if (!dateValue) return Number.NaN
@@ -489,6 +494,12 @@ const canReviewAssignment = (userId, assignment) => assignment.created_by === us
     SELECT 1 FROM institution_memberships
     WHERE institution_id = ? AND user_id = ? AND role = 'administrator'
   `).get(assignment.institution_id, userId))
+const canManageClassRecords = (userId, classRow) => isSuperAdmin(userId)
+  || classTeacherIsCurrent(userId, classRow.id)
+  || Boolean(db.prepare(`
+    SELECT 1 FROM institution_memberships
+    WHERE institution_id = ? AND user_id = ? AND role = 'administrator'
+  `).get(classRow.institution_id, userId))
 const studentIsInClass = (studentId, classId) => db.prepare(`
   SELECT 1
   FROM institution_class_students cs
@@ -5909,12 +5920,43 @@ const route = async (req, res) => {
   }
   if (path === '/api/attendance/sessions' && method === 'GET') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor', 'administrator', 'super_admin'])
+    const url = new URL(req.url, 'http://localhost')
+    const classId = cleanOptionalString(url.searchParams.get('classId'), 180)
+    const sessionDate = cleanOptionalString(url.searchParams.get('sessionDate'), 10)
+    if (sessionDate && !isDateOnly(sessionDate)) throw fail(400, 'Choose a valid attendance date.')
+    const filters = []
+    const values = []
+    if (classId) {
+      const classRow = db.prepare('SELECT * FROM institution_classes WHERE id = ?').get(classId)
+      if (!classRow) throw fail(404, 'Class not found.')
+      if (!canManageClassRecords(user.id, classRow)) throw fail(403, 'Only the assigned teacher or school administrator can view attendance.')
+      filters.push('s.class_id = ?')
+      values.push(classId)
+    } else {
+      filters.push(`(
+        (c.teacher_user_id = ? AND EXISTS (
+          SELECT 1 FROM institution_memberships teacher_membership
+          WHERE teacher_membership.institution_id = c.institution_id
+            AND teacher_membership.user_id = ? AND teacher_membership.role IN ('teacher','lecturer','tutor')
+        ))
+        OR EXISTS (
+          SELECT 1 FROM institution_memberships admin_membership
+          WHERE admin_membership.institution_id = c.institution_id
+            AND admin_membership.user_id = ? AND admin_membership.role IN ('administrator','super_admin')
+        )
+      )`)
+      values.push(user.id, user.id, user.id)
+    }
+    if (sessionDate) {
+      filters.push('s.session_date = ?')
+      values.push(sessionDate)
+    }
     send(res, 200, { sessions: db.prepare(`
       SELECT s.*, c.name AS class_name, c.institution_id
       FROM attendance_sessions s JOIN institution_classes c ON c.id = s.class_id
-      WHERE c.teacher_user_id = ? OR ? IN (SELECT user_id FROM institution_memberships WHERE institution_id = c.institution_id AND role IN ('administrator','super_admin'))
+      WHERE ${filters.join(' AND ')}
       ORDER BY s.session_date DESC, s.created_at DESC LIMIT 100
-    `).all(user.id, user.id) })
+    `).all(...values) })
     return
   }
   if (path === '/api/attendance/sessions' && method === 'POST') {
@@ -5923,8 +5965,10 @@ const route = async (req, res) => {
     const classId = cleanString(body.classId, 180)
     const classRow = db.prepare('SELECT * FROM institution_classes WHERE id = ?').get(classId)
     if (!classRow) throw fail(404, 'Class not found.')
-    if (!isSuperAdmin(user.id) && classRow.teacher_user_id !== user.id) requireRole(user.id, ['administrator'], classRow.institution_id)
-    const sessionDate = typeof body.sessionDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.sessionDate) ? body.sessionDate : new Date().toISOString().slice(0, 10)
+    if (!canManageClassRecords(user.id, classRow)) throw fail(403, 'Only the assigned teacher or school administrator can take attendance.')
+    const requestedDate = cleanOptionalString(body.sessionDate, 10)
+    if (requestedDate && !isDateOnly(requestedDate)) throw fail(400, 'Choose a valid attendance date.')
+    const sessionDate = requestedDate || new Date().toISOString().slice(0, 10)
     const id = randomUUID()
     db.prepare(`INSERT OR IGNORE INTO attendance_sessions
       (id, institution_id, class_id, session_date, title, opened_by)
@@ -5934,18 +5978,35 @@ const route = async (req, res) => {
     return
   }
   const attendanceSessionMatch = path.match(/^\/api\/attendance\/sessions\/([^/]+)$/)
+  if (attendanceSessionMatch && method === 'GET') {
+    const session = db.prepare('SELECT * FROM attendance_sessions WHERE id = ?').get(attendanceSessionMatch[1])
+    if (!session) throw fail(404, 'Attendance session not found.')
+    const classRow = db.prepare('SELECT * FROM institution_classes WHERE id = ?').get(session.class_id)
+    if (!canManageClassRecords(user.id, classRow)) throw fail(403, 'Only the assigned teacher or school administrator can view attendance.')
+    const records = db.prepare(`
+      SELECT record.*, learner.display_name
+      FROM attendance_records record
+      JOIN users learner ON learner.id = record.student_user_id
+      WHERE record.session_id = ?
+      ORDER BY learner.display_name
+    `).all(session.id)
+    send(res, 200, { session, records })
+    return
+  }
   if (attendanceSessionMatch && method === 'PATCH') {
     const session = db.prepare('SELECT * FROM attendance_sessions WHERE id = ?').get(attendanceSessionMatch[1])
     if (!session) throw fail(404, 'Attendance session not found.')
     const classRow = db.prepare('SELECT * FROM institution_classes WHERE id = ?').get(session.class_id)
-    if (!isSuperAdmin(user.id) && classRow.teacher_user_id !== user.id) requireRole(user.id, ['administrator'], session.institution_id)
+    if (!canManageClassRecords(user.id, classRow)) throw fail(403, 'Only the assigned teacher or school administrator can update attendance.')
     const body = await readBody(req)
-    if (!body.records || typeof body.records !== 'object' || Array.isArray(body.records)) throw fail(400, 'Attendance records are required.')
+    if (!body.records || typeof body.records !== 'object' || Array.isArray(body.records) || !Object.keys(body.records).length) {
+      throw fail(400, 'At least one attendance record is required.')
+    }
     const allowedStatus = new Set(['present', 'absent', 'late', 'excused'])
     db.exec('BEGIN IMMEDIATE')
     try {
       for (const [studentId, record] of Object.entries(body.records)) {
-        if (!studentIsInClass(studentId, session.class_id)) continue
+        if (!studentIsInClass(studentId, session.class_id)) throw fail(400, 'Attendance includes a learner who is not enrolled in this class.')
         const status = record?.status
         if (!allowedStatus.has(status)) throw fail(400, 'Attendance status must be present, absent, late or excused.')
         db.prepare(`INSERT INTO attendance_records
@@ -5955,7 +6016,7 @@ const route = async (req, res) => {
             status = excluded.status, recorded_by = excluded.recorded_by,
             recorded_at = CURRENT_TIMESTAMP, evidence_note = excluded.evidence_note`).run(
           randomUUID(), session.id, studentId, status, user.id,
-          typeof record.note === 'string' ? cleanString(record.note, 1000) : '')
+          cleanOptionalString(record.note, 1000) || '')
       }
       db.exec('COMMIT')
     } catch (error) {
