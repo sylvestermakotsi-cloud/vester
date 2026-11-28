@@ -756,6 +756,6 @@ test('auth routes, video search, and SPA links work without optional providers',
   } finally {
     server.kill()
     if (server.exitCode === null) await new Promise((resolve) => server.once('exit', resolve))
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })

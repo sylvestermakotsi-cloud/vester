@@ -17,9 +17,9 @@ export class OpenAiCompatibleProvider {
       method: 'POST',
       headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        model: this.env.OPENAI_MODEL || 'gpt-4o-mini',
+        model: this.env.OPENAI_MODEL || 'gpt-6-luna',
         messages,
-        temperature: 0.6,
+        reasoning_effort: 'medium',
         ...(json ? { response_format: { type: 'json_object' } } : {}),
       }),
       signal: AbortSignal.timeout(timeoutMs),
@@ -41,7 +41,7 @@ export class OpenAiCompatibleProvider {
     return {
       content: content.trim(),
       provider: baseUrl,
-      model: this.env.OPENAI_MODEL || 'gpt-4o-mini',
+      model: this.env.OPENAI_MODEL || 'gpt-6-luna',
       usage: payload.usage || {},
     }
   }
