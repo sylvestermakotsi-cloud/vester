@@ -440,6 +440,7 @@ const requireSchoolTeacherLink = (user, method, path) => {
   const allowed = (method === 'GET' && ['/api/me', '/api/access', '/api/school/link-status', '/api/guardian/invitations'].includes(path))
     || (method === 'PATCH' && path === '/api/profile')
     || (method === 'POST' && path === '/api/auth/password/change')
+    || (method === 'POST' && path === '/api/auth/verify-email/resend')
     || path === '/api/guardian/invitations'
     || /^\/api\/guardian\/invitations\/[^/]+$/.test(path)
     || path === '/api/billing/overview'
@@ -1313,16 +1314,27 @@ const route = async (req, res) => {
   if (method === 'POST' && path === '/api/auth/verify-email') {
     const body = await readBody(req)
     const tokenHash = createHash('sha256').update(cleanString(body.token, 200)).digest('hex')
-    const token = db.prepare("SELECT * FROM auth_tokens WHERE token_hash = ? AND token_type = 'email_verification' AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP").get(tokenHash)
-    if (!token) throw fail(400, 'This email verification link is invalid or expired.')
-    db.prepare('UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP WHERE id = ?').run(token.id)
-    db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(token.user_id)
-    const entitlement = subscriptionSnapshot(token.user_id)
-    if (entitlement?.state === 'TRIAL_PENDING') {
-      const started = new Date()
-      const ends = new Date(started.getTime() + freeTrialDays * 24 * 60 * 60 * 1000)
-      db.prepare("UPDATE subscription_entitlements SET state = 'TRIAL_ACTIVE', trial_started_at = ?, trial_ends_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
-        .run(started.toISOString(), ends.toISOString(), entitlement.id)
+    db.exec('BEGIN IMMEDIATE')
+    let userId
+    try {
+      const token = db.prepare("SELECT * FROM auth_tokens WHERE token_hash = ? AND token_type = 'email_verification' AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP").get(tokenHash)
+      if (!token) throw fail(400, 'This email verification link is invalid or expired.')
+      const consumed = db.prepare(`UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP`).run(token.id)
+      if (consumed.changes !== 1) throw fail(400, 'This email verification link is invalid or expired.')
+      userId = token.user_id
+      db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(userId)
+      const entitlement = subscriptionSnapshot(userId)
+      if (entitlement?.state === 'TRIAL_PENDING') {
+        const started = new Date()
+        const ends = new Date(started.getTime() + freeTrialDays * 24 * 60 * 60 * 1000)
+        db.prepare("UPDATE subscription_entitlements SET state = 'TRIAL_ACTIVE', trial_started_at = ?, trial_ends_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?")
+          .run(started.toISOString(), ends.toISOString(), entitlement.id)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
     }
     send(res, 200, { ok: true })
     return
@@ -1955,11 +1967,24 @@ const route = async (req, res) => {
       throw fail(429, 'Too many verification emails were requested. Please try again later.')
     }
     const verificationToken = createAuthToken(user.id, 'email_verification', 24 * 60 * 60 * 1000)
+    const verificationTokenHash = createHash('sha256').update(verificationToken).digest('hex')
     try {
       await sendEmail({ to: user.email, subject: 'Verify your Vester Tutor AI email', html: `<p>Verify your email:</p><p><a href="${process.env.APP_URL || 'http://localhost:3001'}/verify-email?token=${verificationToken}">Verify email</a></p>` })
     } catch (error) {
+      db.prepare("DELETE FROM auth_tokens WHERE token_hash = ? AND user_id = ? AND token_type = 'email_verification' AND used_at IS NULL")
+        .run(verificationTokenHash, user.id)
       console.error('Could not resend the email verification message:', error)
       throw fail(503, 'The verification email could not be sent. Please try again later.')
+    }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND token_type = 'email_verification' AND used_at IS NULL AND token_hash != ?`)
+        .run(user.id, verificationTokenHash)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
     }
     send(res, 200, { sent: true })
     return
