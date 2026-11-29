@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:net'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -22,7 +23,17 @@ async function availablePort() {
 test('auth routes, video search, and SPA links work without optional providers', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'vester-auth-api-'))
   const port = await availablePort()
+  const ocrPort = await availablePort()
   const baseUrl = `http://127.0.0.1:${port}`
+  let ocrRequestPayload = null
+  const ocrProvider = createHttpServer(async (req, res) => {
+    let body = ''
+    for await (const chunk of req) body += chunk
+    ocrRequestPayload = JSON.parse(body)
+    res.setHeader('Content-Type', 'application/json')
+    res.end(JSON.stringify({ pages: [{ pageNumber: 1, text: 'Recognized handwritten response.' }] }))
+  })
+  await new Promise((resolve) => ocrProvider.listen(ocrPort, '127.0.0.1', resolve))
   const insecureProductionServer = spawn(process.execPath, [join(process.cwd(), 'server', 'index.js')], {
     cwd: process.cwd(),
     env: {
@@ -57,6 +68,7 @@ test('auth routes, video search, and SPA links work without optional providers',
       DOCUMENT_STORAGE_PATH: join(directory, 'documents'),
       OPENAI_API_KEY: '',
       RESEND_API_KEY: '',
+      OCR_API_URL: `http://127.0.0.1:${ocrPort}/extract`,
       TIMED_CAT_MAINTENANCE_INTERVAL_MS: '50',
       ACTIVITY_ANALYSIS_WORKER_INTERVAL_MS: '300000',
     },
@@ -432,7 +444,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '037')
+    assert.equal(superAdminOverview.operations.schemaVersion, '038')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -528,6 +540,69 @@ test('auth routes, video search, and SPA links work without optional providers',
       content: 'My response for Class 4.',
     })
     assert.equal(submittedAssignment.status, 201)
+    const ocrAssignmentResponse = await createAssignment(classId, 'Handwritten response review')
+    assert.equal(ocrAssignmentResponse.status, 201)
+    const ocrAssignment = (await ocrAssignmentResponse.json()).assignment
+    const handwrittenScanResponse = await uploadAsset(sessionCookie, 'private-student-name.png', 'image/png',
+      Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]))
+    assert.equal(handwrittenScanResponse.status, 201)
+    const handwrittenScan = (await handwrittenScanResponse.json()).asset
+    const unsupportedOcrFileResponse = await uploadAsset(sessionCookie, 'response.txt', 'text/plain', 'typed response')
+    assert.equal(unsupportedOcrFileResponse.status, 201)
+    const unsupportedOcrFile = (await unsupportedOcrFileResponse.json()).asset
+    const ocrSubmissionResponse = await apiRequest(`/assignments/${ocrAssignment.id}/submissions`, sessionCookie, 'POST', {
+      content: '',
+      assetIds: [handwrittenScan.id, unsupportedOcrFile.id],
+    })
+    assert.equal(ocrSubmissionResponse.status, 201)
+    const ocrPath = `/assignments/${ocrAssignment.id}/submissions/${account.user.id}/ocr`
+    assert.equal((await apiRequest(ocrPath, classmate.cookie, 'POST', {
+      assetId: handwrittenScan.id,
+      confirmedOcrProcessing: true,
+    })).status, 403)
+    assert.equal((await apiRequest(ocrPath, teacher.cookie, 'POST', { assetId: handwrittenScan.id })).status, 400)
+    assert.equal((await apiRequest(ocrPath, teacher.cookie, 'POST', {
+      assetId: unsupportedOcrFile.id,
+      confirmedOcrProcessing: true,
+    })).status, 415)
+    const ocrResponse = await apiRequest(ocrPath, teacher.cookie, 'POST', {
+      assetId: handwrittenScan.id,
+      confirmedOcrProcessing: true,
+    })
+    assert.equal(ocrResponse.status, 201)
+    const ocrDraft = (await ocrResponse.json()).draft
+    assert.equal(ocrDraft.status, 'pending')
+    assert.equal(ocrDraft.pages[0].text, 'Recognized handwritten response.')
+    assert.equal(ocrRequestPayload.fileName, `assignment-${handwrittenScan.id}.png`)
+    assert.equal(JSON.stringify(ocrRequestPayload).includes('private-student-name'), false)
+    const unreviewedOcrAiMark = await apiRequest(`/assignments/${ocrAssignment.id}/submissions/${account.user.id}/ai-mark`, teacher.cookie, 'POST', {
+      confirmedAiProcessing: true,
+      ocrDraftId: ocrDraft.id,
+    })
+    assert.equal(unreviewedOcrAiMark.status, 409)
+    const reviewedOcrResponse = await apiRequest(`${ocrPath}/${ocrDraft.id}`, teacher.cookie, 'PATCH', {
+      status: 'reviewed',
+      pages: [{ pageNumber: 1, text: 'Teacher-corrected handwritten response.' }],
+    })
+    assert.equal(reviewedOcrResponse.status, 200)
+    assert.equal((await reviewedOcrResponse.json()).draft.status, 'reviewed')
+    const ocrRubricResponse = await apiRequest(`/assignments/${ocrAssignment.id}/rubric`, teacher.cookie, 'PUT', {
+      criteria: [
+        { name: 'Understanding', description: 'Understanding of the key idea.', maxPoints: 60 },
+        { name: 'Evidence', description: 'Relevant evidence and explanation.', maxPoints: 40 },
+      ],
+    })
+    assert.equal(ocrRubricResponse.status, 200)
+    const reviewedOcrAiMark = await apiRequest(`/assignments/${ocrAssignment.id}/submissions/${account.user.id}/ai-mark`, teacher.cookie, 'POST', {
+      confirmedAiProcessing: true,
+      ocrDraftId: ocrDraft.id,
+    })
+    assert.equal(reviewedOcrAiMark.status, 503)
+    const ocrReviewList = await apiRequest(`/assignments/${ocrAssignment.id}/submissions`, teacher.cookie)
+    const ocrListedSubmission = (await ocrReviewList.json()).submissions[0]
+    assert.equal(ocrListedSubmission.ocrDrafts[0].status, 'reviewed')
+    assert.equal(ocrListedSubmission.ocrDrafts[0].pages[0].text, 'Teacher-corrected handwritten response.')
+    assert.equal(ocrListedSubmission.score, null)
     const invalidAssignmentRubric = await apiRequest(`/assignments/${visibleAssignment.id}/rubric`, teacher.cookie, 'PUT', {
       criteria: [
         { name: 'Understanding', description: 'Understanding of the key idea.', maxPoints: 60 },
@@ -805,6 +880,17 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(teacherCurriculaResponse.status, 200)
     const teacherCurricula = (await teacherCurriculaResponse.json()).curricula
     assert.ok(teacherCurricula.some((curriculum) => curriculum.id === 'kenya-cbe-curriculum'))
+    assert.equal((await apiRequest(`/teacher/curricula/kenya-cbe-curriculum?classId=${encodeURIComponent(assignedClassId)}`, teacher.cookie)).status, 409)
+    assert.equal((await apiRequest('/teacher/curricula/assignment', sessionCookie, 'POST', {
+      classId: assignedClassId,
+      curriculumId: 'kenya-cbe-curriculum',
+    })).status, 403)
+    const assignedCurriculumResponse = await apiRequest('/teacher/curricula/assignment', teacher.cookie, 'POST', {
+      classId: assignedClassId,
+      curriculumId: 'kenya-cbe-curriculum',
+    })
+    assert.equal(assignedCurriculumResponse.status, 200)
+    assert.equal((await assignedCurriculumResponse.json()).assignment.curriculum_id, 'kenya-cbe-curriculum')
     const teacherCurriculumDetail = await apiRequest(`/teacher/curricula/kenya-cbe-curriculum?classId=${encodeURIComponent(assignedClassId)}`, teacher.cookie)
     assert.equal(teacherCurriculumDetail.status, 200)
     const teacherCurriculumPayload = await teacherCurriculumDetail.json()
@@ -1215,6 +1301,8 @@ test('auth routes, video search, and SPA links work without optional providers',
   } finally {
     server.kill()
     if (server.exitCode === null) await new Promise((resolve) => server.once('exit', resolve))
+    ocrProvider.closeAllConnections()
+    await new Promise((resolve) => ocrProvider.close(resolve))
     await rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 })
   }
 })

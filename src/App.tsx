@@ -3,7 +3,7 @@ import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
   Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
   ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
-  MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, Search, Send, Settings2, ShieldCheck,
+  MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, ScanLine, Search, Send, Settings2, ShieldCheck,
   ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
 } from 'lucide-react'
 import {
@@ -62,6 +62,7 @@ type TeacherLessonPlan = {
   status: 'draft' | 'approved' | 'archived'; creator_name: string; plan: TeacherLessonPlanContent
 }
 type TeacherCurriculum = { id: string; name: string; code: string; country_code: string; learning_area_count: number }
+type TeacherCurriculaResult = { curricula: TeacherCurriculum[]; assignedCurriculumId: string | null }
 type TeacherCurriculumDetail = {
   curriculum: TeacherCurriculum
   learningAreas: Array<{
@@ -1211,6 +1212,7 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
   const [classId, setClassId] = useState('')
   const [curricula, setCurricula] = useState<TeacherCurriculum[]>([])
   const [curriculumId, setCurriculumId] = useState('')
+  const [assignedCurriculumId, setAssignedCurriculumId] = useState('')
   const [curriculumDetail, setCurriculumDetail] = useState<TeacherCurriculumDetail | null>(null)
   const [outcomeId, setOutcomeId] = useState('')
   const [plans, setPlans] = useState<TeacherLessonPlan[]>([])
@@ -1224,6 +1226,7 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
   const [loadingCurriculum, setLoadingCurriculum] = useState(false)
   const [generating, setGenerating] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [assigningCurriculum, setAssigningCurriculum] = useState(false)
   const [error, setError] = useState('')
 
   useEffect(() => {
@@ -1244,6 +1247,7 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
       setCurricula([])
       setPlans([])
       setCurriculumId('')
+      setAssignedCurriculumId('')
       setCurriculumDetail(null)
       setActivePlan(null)
       return
@@ -1256,12 +1260,14 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
     setActivePlan(null)
     setLoadingCurriculum(true)
     Promise.all([
-      API<{ curricula: TeacherCurriculum[] }>(`/teacher/curricula?classId=${encodeURIComponent(classId)}`),
+      API<TeacherCurriculaResult>(`/teacher/curricula?classId=${encodeURIComponent(classId)}`),
       API<{ plans: TeacherLessonPlan[] }>(`/teacher/lesson-plans?classId=${encodeURIComponent(classId)}`),
     ])
       .then(([curriculumResult, planResult]) => {
         if (!active) return
         setCurricula(curriculumResult.curricula)
+        setAssignedCurriculumId(curriculumResult.assignedCurriculumId || '')
+        setCurriculumId(curriculumResult.assignedCurriculumId || '')
         setPlans(planResult.plans)
       })
       .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load lesson studio data.') })
@@ -1270,7 +1276,7 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
   }, [classId])
 
   useEffect(() => {
-    if (!classId || !curriculumId) {
+    if (!classId || !curriculumId || curriculumId !== assignedCurriculumId) {
       setCurriculumDetail(null)
       setOutcomeId('')
       return
@@ -1282,13 +1288,28 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
       .then((result) => { if (active) setCurriculumDetail(result) })
       .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load curriculum outcomes.') })
     return () => { active = false }
-  }, [classId, curriculumId])
+  }, [classId, curriculumId, assignedCurriculumId])
 
   const outcomes = (curriculumDetail?.learningAreas || []).filter((item) => item.outcome_id && item.outcome_title)
+  const assignCurriculum = async () => {
+    if (!classId || !curriculumId || assigningCurriculum) return
+    setAssigningCurriculum(true)
+    setError('')
+    try {
+      const { assignment } = await API<{ assignment: { curriculum_id: string } }>('/teacher/curricula/assignment', request('POST', {
+        classId,
+        curriculumId,
+      }))
+      setAssignedCurriculumId(assignment.curriculum_id)
+      onNotify('Curriculum assigned to this class. Lesson generation will use its official outcomes.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not assign this curriculum to the class.')
+    } finally { setAssigningCurriculum(false) }
+  }
   const handleGenerate = async (event: FormEvent) => {
     event.preventDefault()
-    if (!classId || !curriculumId || !outcomeId) {
-      setError('Choose an assigned class, curriculum, and learning outcome first.')
+    if (!classId || !curriculumId || curriculumId !== assignedCurriculumId || !outcomeId) {
+      setError('Assign an active curriculum to this class, then choose one of its learning outcomes.')
       return
     }
     setGenerating(true)
@@ -1335,14 +1356,16 @@ function TeacherLessonStudio({ onNotify }: { onNotify: (message: string, kind?: 
       {error && <div className="teacher-lesson-error" role="alert"><ShieldAlert size={17} />{error}</div>}
       {loadingClasses ? <div className="teacher-command-state" role="status">Loading assigned classes…</div> : classes.length === 0 ? <EmptyState icon={<GraduationCap size={20} />} title="No assigned classes" text="A current class assignment is required to create a curriculum-linked lesson." /> : <form className="teacher-studio-form" onSubmit={handleGenerate}>
         <label>Assigned class<select value={classId} onChange={(event) => setClassId(event.target.value)} required>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</option>)}</select></label>
-        <label>Curriculum<select value={curriculumId} onChange={(event) => setCurriculumId(event.target.value)} disabled={loadingCurriculum || !curricula.length} required><option value="">{loadingCurriculum ? 'Loading curricula…' : curricula.length ? 'Select a curriculum' : 'No active curriculum available'}</option>{curricula.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.learning_area_count} learning areas</option>)}</select></label>
+        <label>Curriculum assigned to this class<select value={curriculumId} onChange={(event) => { setCurriculumId(event.target.value); setCurriculumDetail(null); setOutcomeId('') }} disabled={loadingCurriculum || !curricula.length} required><option value="">{loadingCurriculum ? 'Loading curricula…' : curricula.length ? 'Select an active curriculum' : 'No active curriculum available'}</option>{curricula.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.learning_area_count} learning areas</option>)}</select></label>
+        {curriculumId && curriculumId !== assignedCurriculumId && <div className="teacher-studio-wide teacher-curriculum-assignment"><span>This curriculum is not assigned to the selected class. Assign it before using its outcomes.</span><Button type="button" variant="secondary" onClick={() => void assignCurriculum()} disabled={assigningCurriculum}>{assigningCurriculum ? 'Assigning…' : 'Assign curriculum to class'} <Check size={14} /></Button></div>}
+        {!curricula.length && !loadingCurriculum && <p className="teacher-outcome-context teacher-studio-wide">No active curriculum is available to this school. An institution administrator must activate or import one before lesson planning can continue.</p>}
         <label className="teacher-studio-wide">Learning outcome<select value={outcomeId} onChange={(event) => setOutcomeId(event.target.value)} disabled={!curriculumDetail || !outcomes.length} required><option value="">{outcomes.length ? 'Select an official learning outcome' : 'Select a curriculum with available outcomes'}</option>{outcomes.map((item) => <option key={item.outcome_id} value={item.outcome_id}>{item.outcome_code} · {item.outcome_title}{item.grade_band ? ` · ${item.grade_band}` : ''}</option>)}</select></label>
         {outcomeId && curriculumDetail && <p className="teacher-outcome-context teacher-studio-wide">{outcomes.find((item) => item.outcome_id === outcomeId)?.outcome_description || 'This curriculum outcome has no additional description.'}</p>}
         <label>Lesson title (optional)<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} placeholder="Let Vester suggest a title" /></label>
         <label>Duration (minutes)<input type="number" value={durationMinutes} min={15} max={180} step={1} onChange={(event) => setDurationMinutes(Number(event.target.value))} required /></label>
         <label className="teacher-studio-wide">Lesson focus (optional)<input value={lessonFocus} onChange={(event) => setLessonFocus(event.target.value)} maxLength={800} placeholder="e.g. use visual models before introducing the formula" /></label>
         <label className="teacher-studio-wide">Teaching context (optional)<textarea value={teacherContext} onChange={(event) => setTeacherContext(event.target.value)} maxLength={2000} rows={3} placeholder="Share resources, constraints, or teaching preferences. Do not include learner names or personal information." /></label>
-        <div className="teacher-studio-wide teacher-studio-submit"><small>AI-generated material is a draft, not verified curriculum advice. Review for accuracy, safety, and local requirements.</small><Button type="submit" disabled={generating || loadingCurriculum || !outcomeId}>{generating ? 'Creating lesson draft…' : 'Generate lesson draft'} <ArrowRight size={14} /></Button></div>
+        <div className="teacher-studio-wide teacher-studio-submit"><small>AI-generated material is a draft, not verified curriculum advice. Review for accuracy, safety, and local requirements.</small><Button type="submit" disabled={generating || loadingCurriculum || !outcomeId || curriculumId !== assignedCurriculumId}>{generating ? 'Creating lesson draft…' : 'Generate lesson draft'} <ArrowRight size={14} /></Button></div>
       </form>}
     </section>
     <div className="teacher-lesson-workspace">
@@ -1613,6 +1636,18 @@ type AssignmentAiMarkDraft = {
     uncertainties: string[]
   }
 }
+type AssignmentOcrPage = { pageNumber: number; text: string }
+type AssignmentOcrDraft = {
+  id: string
+  asset_id: string
+  original_name: string
+  media_type: string
+  source_sha256: string
+  status: 'pending' | 'reviewed' | 'dismissed'
+  reviewed_at?: string | null
+  stale: boolean
+  pages: AssignmentOcrPage[]
+}
 type AssignmentReviewSubmission = {
   student_user_id: string
   display_name: string
@@ -1622,6 +1657,7 @@ type AssignmentReviewSubmission = {
   score?: number
   feedback?: string
   attachments: LearningAsset[]
+  ocrDrafts: AssignmentOcrDraft[]
   aiMarkDraft?: AssignmentAiMarkDraft | null
 }
 type CatAnswer = number | boolean | string | Array<number | null>
@@ -2999,11 +3035,14 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
   const [rubrics, setRubrics] = useState<Record<string, AssignmentRubric | null>>({})
   const [rubricDrafts, setRubricDrafts] = useState<Record<string, AssignmentRubricInput[]>>({})
   const [aiProcessingConsent, setAiProcessingConsent] = useState<Record<string, boolean>>({})
+  const [ocrProcessingConsent, setOcrProcessingConsent] = useState<Record<string, boolean>>({})
+  const [ocrTextDrafts, setOcrTextDrafts] = useState<Record<string, string[]>>({})
   const [approvalDraftIds, setApprovalDraftIds] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [busyAssignmentId, setBusyAssignmentId] = useState('')
   const [busyMarkKey, setBusyMarkKey] = useState('')
+  const [busyOcrKey, setBusyOcrKey] = useState('')
   const [clock, setClock] = useState(Date.now())
   const [error, setError] = useState('')
   const draftTimers = useRef<Record<string, number>>({})
@@ -3122,6 +3161,13 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
         API<{ rubric: AssignmentRubric | null }>(`/assignments/${assignment.id}/rubric`),
       ])
       setReviews((current) => ({ ...current, [assignment.id]: result.submissions }))
+      setOcrTextDrafts((current) => ({
+        ...current,
+        ...Object.fromEntries(result.submissions.flatMap((submission) => submission.ocrDrafts.map((draft) => [
+          draft.id,
+          current[draft.id] ?? draft.pages.map((page) => page.text),
+        ]))),
+      }))
       setRubrics((current) => ({ ...current, [assignment.id]: rubricResult.rubric }))
       setRubricDrafts((current) => ({
         ...current,
@@ -3170,23 +3216,70 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
       onNotify('Marking rubric saved. AI marking remains a teacher-reviewed draft.', 'success')
     } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not save this marking rubric.', 'error') }
   }
-  const generateAiMark = async (assignment: AssignmentItem, submission: AssignmentReviewSubmission) => {
+  const generateAiMark = async (assignment: AssignmentItem, submission: AssignmentReviewSubmission, ocrDraftId?: string) => {
     const key = `${assignment.id}:${submission.student_user_id}`
     if (!aiProcessingConsent[key]) {
       onNotify('Confirm your institution’s AI-processing policy and verify the response has no personal information.', 'error')
       return
     }
-    if (submission.attachments.length || !submission.content.trim()) {
+    if (ocrDraftId) {
+      const ocrDraft = submission.ocrDrafts.find((draft) => draft.id === ocrDraftId)
+      if (!ocrDraft || ocrDraft.status !== 'reviewed' || ocrDraft.stale) {
+        onNotify('Review the current OCR transcript before using it for AI marking.', 'error')
+        return
+      }
+    } else if (submission.attachments.length || !submission.content.trim()) {
       onNotify('AI marking is available only for text-only written responses. Review uploaded files manually.', 'error')
       return
     }
     setBusyMarkKey(key)
     try {
-      await API(`/assignments/${assignment.id}/submissions/${submission.student_user_id}/ai-mark`, request('POST', { confirmedAiProcessing: true }))
+      await API(`/assignments/${assignment.id}/submissions/${submission.student_user_id}/ai-mark`, request('POST', {
+        confirmedAiProcessing: true,
+        ...(ocrDraftId ? { ocrDraftId } : {}),
+      }))
       await loadReviews(assignment)
       onNotify('AI marking draft generated. No official mark was changed.', 'success')
     } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not generate an AI marking draft.', 'error') }
     finally { setBusyMarkKey('') }
+  }
+  const requestScriptOcr = async (assignment: AssignmentItem, submission: AssignmentReviewSubmission, asset: LearningAsset) => {
+    const key = `${assignment.id}:${submission.student_user_id}:${asset.id}`
+    if (!ocrProcessingConsent[key]) {
+      onNotify('Confirm your institution permits sending this scan to the configured OCR provider.', 'error')
+      return
+    }
+    setBusyOcrKey(key)
+    try {
+      const result = await API<{ draft: AssignmentOcrDraft }>(
+        `/assignments/${assignment.id}/submissions/${submission.student_user_id}/ocr`,
+        request('POST', { assetId: asset.id, confirmedOcrProcessing: true }),
+      )
+      setOcrTextDrafts((current) => ({
+        ...current,
+        [result.draft.id]: result.draft.pages.map((page) => page.text),
+      }))
+      await loadReviews(assignment)
+      onNotify('OCR transcript created as an unreviewed draft. Verify it before use.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not recognize this script.', 'error') }
+    finally { setBusyOcrKey('') }
+  }
+  const reviewScriptOcr = async (
+    assignment: AssignmentItem,
+    submission: AssignmentReviewSubmission,
+    draft: AssignmentOcrDraft,
+    status: 'reviewed' | 'dismissed',
+  ) => {
+    const text = ocrTextDrafts[draft.id] ?? draft.pages.map((page) => page.text)
+    const pages = draft.pages.map((page, index) => ({
+      pageNumber: page.pageNumber,
+      text: text[index] ?? '',
+    }))
+    try {
+      await API(`/assignments/${assignment.id}/submissions/${submission.student_user_id}/ocr/${draft.id}`, request('PATCH', { pages, status }))
+      await loadReviews(assignment)
+      onNotify(status === 'reviewed' ? 'OCR transcript reviewed and saved.' : 'OCR transcript dismissed.', 'success')
+    } catch (reason) { onNotify(reason instanceof Error ? reason.message : 'Could not save the OCR review.', 'error') }
   }
   const useAiMarkDraft = (assignment: AssignmentItem, submission: AssignmentReviewSubmission) => {
     const markDraft = submission.aiMarkDraft
@@ -3283,10 +3376,36 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
                   {markDraft.status === 'pending' && <div className="assignment-ai-actions"><Button variant="secondary" onClick={() => useAiMarkDraft(assignment, submission)}>Use suggestions</Button><Button variant="secondary" onClick={() => void dismissAiMarkDraft(assignment, submission)}>Dismiss draft</Button></div>}
                   {markDraft.status === 'applied' && <small>Final teacher-approved score: {markDraft.final_score ?? markDraft.draft.suggestedScore}/{assignment.max_score}. Official marks were saved by the teacher.</small>}
                 </section>}
+                {submission.attachments.map((asset) => {
+                  const ocrKey = `${assignment.id}:${submission.student_user_id}:${asset.id}`
+                  const ocrDraft = submission.ocrDrafts.find((item) => item.asset_id === asset.id)
+                  return <section className="assignment-ai-controls" key={`ocr-${asset.id}`}>
+                    <a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.original_name} <Download size={12} /></a>
+                    <label><input type="checkbox" checked={Boolean(ocrProcessingConsent[ocrKey])} onChange={(event) => setOcrProcessingConsent((current) => ({ ...current, [ocrKey]: event.target.checked }))} /> I confirm institutional policy permits sending this scan to the configured OCR provider.</label>
+                    <Button variant="secondary" onClick={() => void requestScriptOcr(assignment, submission, asset)} disabled={!ocrProcessingConsent[ocrKey] || busyOcrKey === ocrKey}>{busyOcrKey === ocrKey ? 'Recognizing…' : ocrDraft ? 'Run OCR again' : 'Recognize handwriting (OCR)'} <ScanLine size={14} /></Button>
+                    {ocrDraft && <div className="assignment-ai-manual-note">
+                      <strong>OCR transcript · {ocrDraft.status}{ocrDraft.stale ? ' · scan changed; rerun OCR' : ''}</strong>
+                      <p>OCR may misread handwriting, symbols, and mathematical notation. Check every page against the original before reviewing.</p>
+                      {ocrDraft.pages.map((page, index) => <label key={page.pageNumber}>Page {page.pageNumber}<textarea value={ocrTextDrafts[ocrDraft.id]?.[index] ?? page.text} onChange={(event) => setOcrTextDrafts((current) => {
+                        const pages = [...(current[ocrDraft.id] ?? ocrDraft.pages.map((item) => item.text))]
+                        pages[index] = event.target.value
+                        return { ...current, [ocrDraft.id]: pages }
+                      })} disabled={ocrDraft.status === 'dismissed' || ocrDraft.stale} /></label>)}
+                      {ocrDraft.status !== 'dismissed' && <div className="assignment-ai-actions">
+                        <Button variant="secondary" onClick={() => void reviewScriptOcr(assignment, submission, ocrDraft, 'reviewed')} disabled={ocrDraft.stale}>{ocrDraft.status === 'reviewed' ? 'Save transcript review' : 'Save and review transcript'} <Check size={14} /></Button>
+                        {ocrDraft.status === 'pending' && <Button variant="secondary" onClick={() => void reviewScriptOcr(assignment, submission, ocrDraft, 'dismissed')}>Dismiss transcript</Button>}
+                      </div>}
+                      {ocrDraft.status === 'reviewed' && !ocrDraft.stale && <div className="assignment-ai-controls">
+                        <label><input type="checkbox" checked={Boolean(aiProcessingConsent[key])} onChange={(event) => setAiProcessingConsent((current) => ({ ...current, [key]: event.target.checked }))} /> I confirm my institution’s policy permits AI processing of this reviewed transcript.</label>
+                        <Button variant="secondary" onClick={() => void generateAiMark(assignment, submission, ocrDraft.id)} disabled={!rubrics[assignment.id] || !aiProcessingConsent[key] || busyMarkKey === key}>{busyMarkKey === key ? 'Preparing draft…' : 'Generate AI marking draft from transcript'} <Zap size={14} /></Button>
+                      </div>}
+                    </div>}
+                  </section>
+                })}
                 {!submission.attachments.length && submission.content.trim() ? <div className="assignment-ai-controls">
                   <label><input type="checkbox" checked={Boolean(aiProcessingConsent[key])} onChange={(event) => setAiProcessingConsent((current) => ({ ...current, [key]: event.target.checked }))} /> I confirm my institution’s policy permits AI processing, and I checked this response for personal information.</label>
                   <Button variant="secondary" onClick={() => void generateAiMark(assignment, submission)} disabled={!rubrics[assignment.id] || !aiProcessingConsent[key] || busyMarkKey === key}>{busyMarkKey === key ? 'Preparing draft…' : 'Generate AI marking draft'} <Zap size={14} /></Button>
-                </div> : <div className="assignment-ai-manual-note">Uploaded-file and empty responses require manual review; AI marking supports text-only work.</div>}
+                </div> : !submission.attachments.length && <div className="assignment-ai-manual-note">Empty responses require manual review; AI marking supports text-only work or a reviewed OCR transcript.</div>}
                 <div className="assignment-review-form">
                   <label>Score<input type="number" min="0" max={assignment.max_score} step="any" value={draft.score} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, score: event.target.value } }))} /></label>
                   <label>Feedback<textarea value={draft.feedback} onChange={(event) => setReviewDrafts((current) => ({ ...current, [key]: { ...draft, feedback: event.target.value } }))} /></label>

@@ -14,6 +14,7 @@ import { darajaAccessToken, initiateDarajaStk, initiateDarajaB2c, callbackDigest
 import { sendEmail } from './email.js'
 import { searchYouTubeVideos } from './youtube-search.js'
 import { searchPublicLibrary } from './library-search.js'
+import { requestOcr } from './document-ocr.js'
 import { getWeeklyPeriodBounds } from './academic-rewards.js'
 import { calculateRewardPeriod } from './rewards-service.js'
 import { educationExperience, resolveEducationPathway } from './vaea-experience.js'
@@ -41,6 +42,7 @@ const databasePath = resolve(root, process.env.DATABASE_PATH || './data/tutor.sq
 const documentStoragePath = resolve(root, process.env.DOCUMENT_STORAGE_PATH || './data/documents')
 const maxDocumentBytes = Number(process.env.MAX_DOCUMENT_BYTES || 20 * 1024 * 1024)
 const maxChatAttachmentBytes = Number(process.env.MAX_CHAT_ATTACHMENT_BYTES || 25 * 1024 * 1024)
+const maxOcrScriptBytes = Number(process.env.MAX_OCR_SCRIPT_BYTES || 20 * 1024 * 1024)
 const jwtSecret = process.env.JWT_SECRET
 if (!jwtSecret && process.env.NODE_ENV === 'production') {
   throw new Error('JWT_SECRET must be set in production.')
@@ -510,6 +512,28 @@ const studentIsInClass = (studentId, classId) => db.prepare(`
     AND m.role = 'student'
   WHERE cs.class_id = ? AND cs.student_user_id = ?
 `).get(classId, studentId)
+const reviewedAssignmentOcr = (assignmentId, studentId, ocrId) => {
+  const record = db.prepare(`
+    SELECT ocr.*, asset.sha256 AS current_sha256
+    FROM assignment_submission_ocr ocr
+    JOIN assignment_assets attachment
+      ON attachment.assignment_id = ocr.assignment_id
+      AND attachment.student_user_id = ocr.student_user_id
+      AND attachment.asset_id = ocr.asset_id
+    JOIN learning_assets asset ON asset.id = ocr.asset_id
+    WHERE ocr.id = ? AND ocr.assignment_id = ? AND ocr.student_user_id = ?
+  `).get(ocrId, assignmentId, studentId)
+  if (!record || record.status !== 'reviewed' || record.source_sha256 !== record.current_sha256) return null
+  let pages
+  try {
+    pages = JSON.parse(record.pages_json)
+  } catch {
+    throw fail(500, 'The saved OCR transcript could not be read.')
+  }
+  if (!Array.isArray(pages)) throw fail(500, 'The saved OCR transcript could not be read.')
+  const text = pages.map((page) => page.text).join('\n\n').trim()
+  return text ? { record, pages, text } : null
+}
 const onlineAttendanceGapSeconds = (lastSeenAt, now = Date.now()) => {
   const timestamp = Date.parse(lastSeenAt.includes('T') ? lastSeenAt : `${lastSeenAt.replace(' ', 'T')}Z`)
   return Number.isFinite(timestamp) ? Math.min(60, Math.max(0, Math.floor((now - timestamp) / 1000))) : 0
@@ -3779,11 +3803,42 @@ const route = async (req, res) => {
     })
     return
   }
+  if (method === 'POST' && path === '/api/teacher/curricula/assignment') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const curriculumId = cleanOptionalString(body.curriculumId, 180)
+    if (!classId || !curriculumId) throw fail(400, 'Choose an assigned class and active curriculum.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const curriculum = db.prepare(`
+      SELECT id FROM curricula
+      WHERE id = ? AND status = 'active'
+        AND (institution_id IS NULL OR institution_id = ?)
+    `).get(curriculumId, classRow.institution_id)
+    if (!curriculum) throw fail(404, 'The selected active curriculum is not available to this class.')
+    db.prepare(`
+      INSERT INTO teacher_class_curricula (class_id, curriculum_id, assigned_by)
+      VALUES (?, ?, ?)
+      ON CONFLICT(class_id) DO UPDATE SET
+        curriculum_id = excluded.curriculum_id,
+        assigned_by = excluded.assigned_by,
+        assigned_at = CURRENT_TIMESTAMP,
+        updated_at = CURRENT_TIMESTAMP
+    `).run(classRow.id, curriculum.id, user.id)
+    recordAudit(user.id, 'teacher.class_curriculum_assigned', 'institution_class', classRow.id, {
+      curriculumId: curriculum.id,
+    })
+    send(res, 200, {
+      assignment: db.prepare('SELECT * FROM teacher_class_curricula WHERE class_id = ?').get(classRow.id),
+    })
+    return
+  }
   if (method === 'GET' && path === '/api/teacher/curricula') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
     const classId = cleanString(url.searchParams.get('classId'), 180)
     if (!classId) throw fail(400, 'Choose one of your assigned classes.')
     const classRow = assignedTeacherClass(user.id, classId)
+    const assignment = db.prepare('SELECT curriculum_id FROM teacher_class_curricula WHERE class_id = ?').get(classRow.id)
     send(res, 200, {
       curricula: db.prepare(`
         SELECT curriculum.*, COUNT(DISTINCT area.id) AS learning_area_count
@@ -3793,6 +3848,7 @@ const route = async (req, res) => {
           AND (curriculum.institution_id IS NULL OR curriculum.institution_id = ?)
         GROUP BY curriculum.id ORDER BY curriculum.name
       `).all(classRow.institution_id),
+      assignedCurriculumId: assignment?.curriculum_id || null,
     })
     return
   }
@@ -3802,6 +3858,10 @@ const route = async (req, res) => {
     const classId = cleanString(url.searchParams.get('classId'), 180)
     if (!classId) throw fail(400, 'Choose one of your assigned classes.')
     const classRow = assignedTeacherClass(user.id, classId)
+    const assignment = db.prepare('SELECT curriculum_id FROM teacher_class_curricula WHERE class_id = ?').get(classRow.id)
+    if (!assignment || assignment.curriculum_id !== decodeURIComponent(teacherCurriculumMatch[1])) {
+      throw fail(409, 'Assign this active curriculum to the class before opening its lesson outcomes.')
+    }
     const curriculum = db.prepare(`
       SELECT * FROM curricula
       WHERE id = ? AND status = 'active'
@@ -3854,6 +3914,10 @@ const route = async (req, res) => {
     const outcomeId = cleanOptionalString(body.outcomeId, 180)
     if (!classId || !curriculumId || !outcomeId) throw fail(400, 'Choose a class, curriculum, and learning outcome.')
     const classRow = assignedTeacherClass(user.id, classId)
+    const assignment = db.prepare('SELECT curriculum_id FROM teacher_class_curricula WHERE class_id = ?').get(classRow.id)
+    if (!assignment || assignment.curriculum_id !== curriculumId) {
+      throw fail(409, 'Assign this active curriculum to the class before generating a lesson.')
+    }
     const curriculum = db.prepare(`
       SELECT * FROM curricula
       WHERE id = ? AND status = 'active'
@@ -6228,6 +6292,130 @@ const route = async (req, res) => {
   }
   const assignmentAttachmentMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions$/)
   const assignmentRubricMatch = path.match(/^\/api\/assignments\/([^/]+)\/rubric$/)
+  const assignmentOcrMatch = path.match(/^\/api\/assignments\/([^/]+)\/submissions\/([^/]+)\/ocr(?:\/([^/]+))?$/)
+  if (assignmentOcrMatch && method === 'POST' && !assignmentOcrMatch[3]) {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentOcrMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    if (!classTeacherIsCurrent(user.id, assignment.class_id)) {
+      throw fail(403, 'Only the currently assigned teacher can request script OCR.')
+    }
+    const body = await readBody(req)
+    if (body.confirmedOcrProcessing !== true) {
+      throw fail(400, 'Confirm your institution permits server-side OCR and that you checked the scan for unnecessary personal information.')
+    }
+    const submission = db.prepare(`
+      SELECT id FROM assignment_submissions
+      WHERE assignment_id = ? AND student_user_id = ? AND submitted_at IS NOT NULL
+    `).get(assignment.id, assignmentOcrMatch[2])
+    if (!submission) throw fail(404, 'Submitted work was not found.')
+    const assetId = cleanString(body.assetId, 180)
+    const asset = db.prepare(`
+      SELECT asset.* FROM assignment_assets attachment
+      JOIN learning_assets asset ON asset.id = attachment.asset_id
+      WHERE attachment.assignment_id = ? AND attachment.student_user_id = ? AND attachment.asset_id = ?
+    `).get(assignment.id, assignmentOcrMatch[2], assetId)
+    if (!asset) throw fail(404, 'This file is not attached to the learner’s submitted work.')
+    if (!['application/pdf', 'image/jpeg', 'image/png', 'image/webp'].includes(asset.media_type)) {
+      throw fail(415, 'Handwriting OCR supports PDF, JPEG, PNG, and WebP files only.')
+    }
+    if (asset.byte_size > maxOcrScriptBytes) throw fail(413, 'This scan exceeds the server OCR size limit.')
+    if (!process.env.OCR_API_URL) throw fail(503, 'Handwriting OCR is unavailable until the server OCR provider is configured.')
+    const previous = db.prepare(`
+      SELECT * FROM assignment_submission_ocr
+      WHERE assignment_id = ? AND student_user_id = ? AND asset_id = ? AND source_sha256 = ?
+    `).get(assignment.id, assignmentOcrMatch[2], asset.id, asset.sha256)
+    if (previous && previous.status !== 'dismissed') {
+      send(res, 200, { draft: { ...previous, pages: JSON.parse(previous.pages_json) }, duplicate: true })
+      return
+    }
+    let pages
+    try {
+      pages = await requestOcr(await readFile(resolve(documentStoragePath, asset.storage_key)), {
+        original_name: `assignment-${asset.id}${extname(asset.original_name)}`,
+        media_type: asset.media_type,
+      })
+    } catch (error) {
+      throw fail(502, error instanceof Error ? `The OCR provider could not process this scan: ${error.message}` : 'The OCR provider could not process this scan.')
+    }
+    const extractedLength = pages.reduce((total, page) => total + page.text.length, 0)
+    if (!pages.length || extractedLength > 120000) {
+      throw fail(422, 'The OCR provider returned no readable text or exceeded the 120,000-character review limit.')
+    }
+    const id = previous?.id || randomUUID()
+    if (previous) {
+      db.prepare(`
+        UPDATE assignment_submission_ocr SET pages_json = ?, requested_by = ?, status = 'pending',
+          reviewed_by = NULL, reviewed_at = NULL, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?
+      `).run(JSON.stringify(pages), user.id, id)
+    } else {
+      db.prepare(`
+        INSERT INTO assignment_submission_ocr
+          (id, assignment_id, student_user_id, asset_id, source_sha256, pages_json, requested_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(id, assignment.id, assignmentOcrMatch[2], asset.id, asset.sha256, JSON.stringify(pages), user.id)
+    }
+    recordAudit(user.id, 'assignment.script_ocr_generated', 'assignment_submission', submission.id, {
+      assetId: asset.id,
+      pageCount: pages.length,
+      teacherConfirmedOcrProcessing: true,
+    })
+    const draft = db.prepare('SELECT * FROM assignment_submission_ocr WHERE id = ?').get(id)
+    send(res, previous ? 200 : 201, { draft: { ...draft, pages }, duplicate: false })
+    return
+  }
+  if (assignmentOcrMatch && method === 'PATCH' && assignmentOcrMatch[3]) {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentOcrMatch[1])
+    if (!assignment) throw fail(404, 'Assignment not found.')
+    if (!classTeacherIsCurrent(user.id, assignment.class_id)) {
+      throw fail(403, 'Only the currently assigned teacher can review script OCR.')
+    }
+    const existing = db.prepare(`
+      SELECT * FROM assignment_submission_ocr
+      WHERE id = ? AND assignment_id = ? AND student_user_id = ?
+    `).get(assignmentOcrMatch[3], assignment.id, assignmentOcrMatch[2])
+    if (!existing) throw fail(404, 'OCR draft not found.')
+    if (existing.status === 'dismissed') throw fail(409, 'This OCR draft has been dismissed.')
+    const body = await readBody(req)
+    if (!Array.isArray(body.pages) || body.pages.length < 1 || body.pages.length > 50) {
+      throw fail(400, 'Provide between 1 and 50 reviewed OCR pages.')
+    }
+    let totalLength = 0
+    const pageNumbers = new Set()
+    const pages = body.pages.map((page, index) => {
+      if (!page || !Number.isInteger(page.pageNumber) || page.pageNumber < 1 || page.pageNumber > 500
+        || pageNumbers.has(page.pageNumber) || typeof page.text !== 'string' || page.text.length > 20000) {
+        throw fail(400, `OCR page ${index + 1} is invalid.`)
+      }
+      pageNumbers.add(page.pageNumber)
+      totalLength += page.text.length
+      return { pageNumber: page.pageNumber, text: page.text.trim() }
+    })
+    if (totalLength > 120000 || !pages.some((page) => page.text)) {
+      throw fail(400, 'Reviewed OCR text must contain readable content within the 120,000-character limit.')
+    }
+    const status = body.status === 'dismissed' ? 'dismissed' : body.status === 'reviewed' ? 'reviewed' : ''
+    if (!status) throw fail(400, 'Choose reviewed or dismissed for this OCR draft.')
+    const asset = db.prepare(`
+      SELECT asset.sha256 FROM assignment_assets attachment
+      JOIN learning_assets asset ON asset.id = attachment.asset_id
+      WHERE attachment.assignment_id = ? AND attachment.student_user_id = ? AND attachment.asset_id = ?
+    `).get(assignment.id, assignmentOcrMatch[2], existing.asset_id)
+    if (!asset || asset.sha256 !== existing.source_sha256) throw fail(409, 'The submitted scan changed; run OCR again before reviewing it.')
+    db.prepare(`
+      UPDATE assignment_submission_ocr
+      SET pages_json = ?, status = ?, reviewed_by = ?, reviewed_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(
+      JSON.stringify(pages), status, status === 'reviewed' ? user.id : null,
+      status === 'reviewed' ? new Date().toISOString() : null, existing.id,
+    )
+    recordAudit(user.id, status === 'reviewed' ? 'assignment.script_ocr_reviewed' : 'assignment.script_ocr_dismissed',
+      'assignment_submission', existing.id, { pageCount: pages.length })
+    const draft = db.prepare('SELECT * FROM assignment_submission_ocr WHERE id = ?').get(existing.id)
+    send(res, 200, { draft: { ...draft, pages } })
+    return
+  }
   if (assignmentRubricMatch && ['GET', 'PUT'].includes(method)) {
     const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentRubricMatch[1])
     if (!assignment) throw fail(404, 'Assignment not found.')
@@ -6284,10 +6472,21 @@ const route = async (req, res) => {
       SELECT COUNT(*) AS count FROM assignment_assets
       WHERE assignment_id = ? AND student_user_id = ?
     `).get(assignment.id, submission.student_user_id).count
-    if (attachmentCount) throw fail(409, 'This submission includes uploaded files. Review those files manually; AI marking currently supports text-only submissions.')
-    const submissionText = typeof submission.content === 'string' ? submission.content.trim() : ''
+    const ocrDraftId = cleanOptionalString(body.ocrDraftId, 180)
+    let sourceType = 'written'
+    let sourceId = null
+    let submissionText = typeof submission.content === 'string' ? submission.content.trim() : ''
+    if (ocrDraftId) {
+      const reviewed = reviewedAssignmentOcr(assignment.id, submission.student_user_id, ocrDraftId)
+      if (!reviewed) throw fail(409, 'Review and save the OCR transcript before requesting AI marking.')
+      sourceType = 'ocr'
+      sourceId = reviewed.record.id
+      submissionText = reviewed.text
+    } else if (attachmentCount) {
+      throw fail(409, 'This submission includes uploaded files. Review them manually or create and review an OCR transcript first.')
+    }
     if (!submissionText) throw fail(409, 'This submission has no written response to mark.')
-    if (submissionText.length > 20000) throw fail(413, 'AI marking supports written responses up to 20,000 characters.')
+    if (submissionText.length > 20000) throw fail(413, 'AI marking supports reviewed text up to 20,000 characters.')
     if (/@[A-Z0-9._%+-]+\.[A-Z]{2,}/i.test(submissionText)
       || (submission.learner_email && submissionText.toLocaleLowerCase().includes(submission.learner_email.toLocaleLowerCase()))) {
       throw fail(409, 'Remove personal email addresses from the response before requesting AI marking.')
@@ -6325,11 +6524,12 @@ const route = async (req, res) => {
     const rubricHash = createHash('sha256').update(savedRubric.criteria_json).digest('hex')
     db.prepare(`
       INSERT INTO assignment_ai_mark_drafts
-        (id, assignment_id, student_user_id, rubric_id, generated_by, submission_sha256, rubric_sha256, draft_json, suggested_score, confidence)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        (id, assignment_id, student_user_id, rubric_id, generated_by, submission_sha256, rubric_sha256, draft_json, suggested_score, confidence, source_type, source_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       draftId, assignment.id, submission.student_user_id, savedRubric.id, user.id,
       submissionHash, rubricHash, JSON.stringify(draft), draft.suggestedScore, draft.confidence,
+      sourceType, sourceId,
     )
     recordAudit(user.id, 'assignment.ai_mark_draft_generated', 'assignment_submission', assignment.id, {
       studentId: submission.student_user_id,
@@ -6337,6 +6537,7 @@ const route = async (req, res) => {
       teacherConfirmedAiProcessing: true,
       suggestedScore: draft.suggestedScore,
       confidence: draft.confidence,
+      sourceType,
     })
     send(res, 201, { aiMarkDraft: { id: draftId, status: 'pending', ...draft } })
     return
@@ -6381,14 +6582,36 @@ const route = async (req, res) => {
         WHERE attachment.assignment_id = ? AND attachment.student_user_id = ?
         ORDER BY attachment.created_at
       `).all(assignment.id, submission.student_user_id),
+      ocrDrafts: db.prepare(`
+        SELECT ocr.id, ocr.asset_id, ocr.source_sha256, ocr.pages_json, ocr.status,
+          ocr.reviewed_at, asset.sha256 AS current_sha256, asset.original_name, asset.media_type
+        FROM assignment_submission_ocr ocr
+        JOIN assignment_assets attachment
+          ON attachment.assignment_id = ocr.assignment_id
+          AND attachment.student_user_id = ocr.student_user_id
+          AND attachment.asset_id = ocr.asset_id
+        JOIN learning_assets asset ON asset.id = ocr.asset_id
+        WHERE ocr.assignment_id = ? AND ocr.student_user_id = ?
+        ORDER BY ocr.created_at DESC
+      `).all(assignment.id, submission.student_user_id).map(({ pages_json, current_sha256, ...ocr }) => ({
+        ...ocr,
+        pages: JSON.parse(pages_json),
+        stale: ocr.source_sha256 !== current_sha256,
+      })),
       aiMarkDraft: (() => {
-        const currentHash = createHash('sha256').update(submission.content || '').digest('hex')
-        const draft = db.prepare(`
+        const candidates = db.prepare(`
           SELECT * FROM assignment_ai_mark_drafts
           WHERE assignment_id = ? AND student_user_id = ?
-            AND submission_sha256 = ? AND rubric_sha256 = ?
+            AND rubric_sha256 = ?
           ORDER BY created_at DESC LIMIT 1
-        `).get(assignment.id, submission.student_user_id, currentHash, currentRubricHash)
+        `).all(assignment.id, submission.student_user_id, currentRubricHash)
+        const draft = candidates.find((candidate) => {
+          const currentText = candidate.source_type === 'ocr'
+            ? reviewedAssignmentOcr(assignment.id, submission.student_user_id, candidate.source_id)?.text
+            : (submission.content || '')
+          return currentText !== undefined
+            && createHash('sha256').update(currentText).digest('hex') === candidate.submission_sha256
+        })
         return draft
           ? { ...draft, draft: JSON.parse(draft.draft_json) }
           : null
@@ -6425,7 +6648,13 @@ const route = async (req, res) => {
           WHERE id = ? AND assignment_id = ? AND student_user_id = ?
         `).get(aiMarkDraftId, assignment.id, assignmentMarkMatch[2])
         if (!aiDraft || aiDraft.status !== 'pending') throw fail(409, 'The AI marking draft is no longer available for approval.')
-        const currentHash = createHash('sha256').update(submission.content || '').digest('hex')
+        const currentText = aiDraft.source_type === 'ocr'
+          ? reviewedAssignmentOcr(assignment.id, assignmentMarkMatch[2], aiDraft.source_id)?.text
+          : (submission.content || '')
+        if (currentText === undefined || currentText === null) {
+          throw fail(409, 'The reviewed OCR transcript is no longer available. Review it again before applying this draft.')
+        }
+        const currentHash = createHash('sha256').update(currentText).digest('hex')
         if (aiDraft.submission_sha256 !== currentHash) throw fail(409, 'The submitted response changed after this draft was generated. Generate a new draft before applying it.')
         const savedRubric = db.prepare('SELECT criteria_json FROM assignment_rubrics WHERE assignment_id = ?').get(assignment.id)
         const currentRubricHash = savedRubric ? createHash('sha256').update(savedRubric.criteria_json).digest('hex') : ''
