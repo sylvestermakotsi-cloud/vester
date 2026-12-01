@@ -957,7 +957,30 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const verificationStarted = useRef(false)
   const title = mode === 'verify' ? 'Verify your email' : mode === 'reset' ? 'Choose a new password' : 'Reset your password'
+  const verifyEmail = useCallback(async () => {
+    setError('')
+    setMessage('')
+    setLoading(true)
+    try {
+      await API('/auth/verify-email', request('POST', { token }))
+      setMessage('Your email is verified. Full learning access is now active.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'The request could not be completed.')
+    } finally {
+      setLoading(false)
+    }
+  }, [token])
+  useEffect(() => {
+    if (mode !== 'verify' || verificationStarted.current) return
+    verificationStarted.current = true
+    if (!token) {
+      setError('This verification link is missing its token. Request a new email and try again.')
+      return
+    }
+    void verifyEmail()
+  }, [mode, token, verifyEmail])
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
@@ -966,16 +989,17 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
       setError('This verification link is missing its token. Request a new email and try again.')
       return
     }
+    if (mode === 'verify') {
+      await verifyEmail()
+      return
+    }
     if (mode === 'reset' && password !== confirmation) {
       setError('The passwords do not match.')
       return
     }
     setLoading(true)
     try {
-      if (mode === 'verify') {
-        await API('/auth/verify-email', request('POST', { token }))
-        setMessage('Your email is verified. Full learning access is now active.')
-      } else if (mode === 'reset') {
+      if (mode === 'reset') {
         await API('/auth/password-reset/confirm', request('POST', { token, password }))
         setMessage('Your password has been updated. Sign in with your new password.')
       } else {

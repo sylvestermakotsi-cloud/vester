@@ -1324,6 +1324,8 @@ const route = async (req, res) => {
         WHERE id = ? AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP`).run(token.id)
       if (consumed.changes !== 1) throw fail(400, 'This email verification link is invalid or expired.')
       userId = token.user_id
+      db.prepare(`UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
+        WHERE user_id = ? AND token_type = 'email_verification' AND used_at IS NULL`).run(userId)
       db.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(userId)
       const entitlement = subscriptionSnapshot(userId)
       if (entitlement?.state === 'TRIAL_PENDING') {
@@ -2081,16 +2083,6 @@ const route = async (req, res) => {
         .run(verificationTokenHash, user.id)
       console.error('Could not resend the email verification message:', error)
       throw fail(503, 'The verification email could not be sent. Please try again later.')
-    }
-    db.exec('BEGIN IMMEDIATE')
-    try {
-      db.prepare(`UPDATE auth_tokens SET used_at = CURRENT_TIMESTAMP
-        WHERE user_id = ? AND token_type = 'email_verification' AND used_at IS NULL AND token_hash != ?`)
-        .run(user.id, verificationTokenHash)
-      db.exec('COMMIT')
-    } catch (error) {
-      db.exec('ROLLBACK')
-      throw error
     }
     send(res, 200, { sent: true })
     return
