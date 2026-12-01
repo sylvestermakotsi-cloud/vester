@@ -6,6 +6,9 @@ services:
       HOST: 0.0.0.0
       PORT: 3001
       APP_URL: https://${APP_DOMAIN:?Set APP_DOMAIN to the public HTTPS hostname}
+      CHAT_ICE_STUN_URLS: ${CHAT_ICE_STUN_URLS:-stun:stun.l.google.com:19302}
+      CHAT_ICE_TURN_URLS: ${CHAT_ICE_TURN_URLS:-}
+      CHAT_ICE_TURN_SHARED_SECRET: ${CHAT_ICE_TURN_SHARED_SECRET:-}
       DATABASE_PATH: /var/lib/vester/tutor.sqlite
       DOCUMENT_STORAGE_PATH: /var/lib/vester/documents
       DOCUMENT_STORAGE_DRIVER: ${DOCUMENT_STORAGE_DRIVER:-local}

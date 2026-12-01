@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
-  ArrowDown, Brain, Check, FilePlus2, Headphones, MessageCircle, Mic, MicOff, MoreHorizontal,
-  Phone, Plus, Search, Send, Users, Video, VideoOff, X,
+  ArrowDown, Brain, Check, CheckCheck, FilePlus2, Headphones, MessageCircle, Mic, MicOff, MoreHorizontal,
+  Phone, Plus, Search, Send, UserPlus, Users, Video, VideoOff, Volume2, VolumeX, X,
 } from 'lucide-react'
 
 type ChatApi = <T,>(path: string, init?: RequestInit) => Promise<T>
@@ -9,10 +9,12 @@ type ChatPerson = { id: string; display_name: string; role: string; institution_
 type ChatMessage = {
   sequence: number; id: string; sender_id: string; sender_name: string; content: string; created_at: string
   attachment_id?: string; attachment_name?: string; attachment_type?: string; attachment_size?: number
+  read_count?: number; recipient_count?: number
 }
 type ChatParticipant = { id: string; display_name: string; role?: string }
 type ChatRoom = {
   id: string; title: string; room_type: 'direct' | 'group'; ai_enabled?: number; preview?: string; last_message_at?: string
+  last_message_id?: string; last_sender_id?: string; last_sender_name?: string
   unread: number; call_active: number; participants: ChatParticipant[]
 }
 type CallSignal = { id: number; sender_id: string; type: 'offer' | 'answer' | 'candidate' | 'hangup'; payload: RTCSessionDescriptionInit | RTCIceCandidateInit }
@@ -31,9 +33,10 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const [roomFilter, setRoomFilter] = useState<'all' | 'unread'>('all')
   const [error, setError] = useState('')
   const [loadingRooms, setLoadingRooms] = useState(true)
-  const [showNewChat, setShowNewChat] = useState(false)
+  const [chatModalMode, setChatModalMode] = useState<'new' | 'add' | null>(null)
   const [selectedPeople, setSelectedPeople] = useState<string[]>([])
   const [groupTitle, setGroupTitle] = useState('')
+  const [soundEnabled, setSoundEnabled] = useState(true)
   const [sending, setSending] = useState(false)
   const [recording, setRecording] = useState(false)
   const [callRoomId, setCallRoomId] = useState('')
@@ -43,12 +46,15 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const [cameraEnabled, setCameraEnabled] = useState(true)
   const messageEnd = useRef<HTMLDivElement>(null)
   const messageCursor = useRef(0)
-  const initializedMessages = useRef(false)
   const seenMessageIds = useRef(new Set<string>())
+  const initializedRooms = useRef(false)
+  const seenRoomMessageIds = useRef(new Set<string>())
   const messagePollActive = useRef(false)
   const signalCursor = useRef(0)
   const signalPollActive = useRef(false)
   const localStream = useRef<MediaStream | null>(null)
+  const audioContext = useRef<AudioContext | null>(null)
+  const iceConfiguration = useRef<RTCConfiguration>({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] })
   const callRoom = useRef('')
   const peerConnections = useRef(new Map<string, RTCPeerConnection>())
   const pendingCandidates = useRef(new Map<string, RTCIceCandidateInit[]>())
@@ -59,10 +65,78 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const fileInput = useRef<HTMLInputElement>(null)
   const activeRoom = rooms.find((room) => room.id === activeRoomId)
   callRoom.current = callRoomId
+  const playNotificationSound = useCallback(() => {
+    if (!soundEnabled || !window.AudioContext) return
+    try {
+      const context = audioContext.current || new window.AudioContext()
+      audioContext.current = context
+      const play = () => {
+        const oscillator = context.createOscillator()
+        const gain = context.createGain()
+        oscillator.frequency.setValueAtTime(740, context.currentTime)
+        gain.gain.setValueAtTime(0.055, context.currentTime)
+        gain.gain.exponentialRampToValueAtTime(0.001, context.currentTime + 0.12)
+        oscillator.connect(gain)
+        gain.connect(context.destination)
+        oscillator.onended = () => { oscillator.disconnect(); gain.disconnect() }
+        oscillator.start()
+        oscillator.stop(context.currentTime + 0.12)
+      }
+      if (context.state === 'suspended') {
+        void context.resume().then(play).catch(() => onError('Chat notification audio is blocked. Use the sound control to allow it.'))
+      } else {
+        play()
+      }
+    } catch {
+      onError('Chat notification audio could not be started in this browser.')
+    }
+  }, [onError, soundEnabled])
+
+  const toggleChatSound = () => {
+    const enabled = !soundEnabled
+    setSoundEnabled(enabled)
+    if (!enabled || !window.AudioContext) return
+    try {
+      const context = audioContext.current || new window.AudioContext()
+      audioContext.current = context
+      void context.resume().catch(() => onError('Chat notification audio is blocked by this browser.'))
+    } catch {
+      onError('Chat notification audio could not be started in this browser.')
+    }
+  }
+
+  const prepareChatSound = () => {
+    if (!soundEnabled || audioContext.current || !window.AudioContext) return
+    try {
+      const context = new window.AudioContext()
+      audioContext.current = context
+      if (context.state === 'suspended') {
+        void context.resume().catch(() => onError('Chat notification audio is blocked by this browser.'))
+      }
+    } catch {
+      onError('Chat notification audio could not be started in this browser.')
+    }
+  }
 
   const loadRooms = useCallback(async () => {
     try {
       const result = await api<{ rooms: ChatRoom[] }>('/chat/rooms')
+      if (initializedRooms.current) {
+        const incoming = result.rooms.find((room) =>
+          room.last_message_id
+            && !seenRoomMessageIds.current.has(room.last_message_id)
+            && room.last_sender_id !== userId)
+        if (incoming) {
+          playNotificationSound()
+          if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
+            new Notification(incoming.last_sender_name || 'New message', { body: incoming.preview || 'You have a new chat message.' })
+          }
+        }
+      }
+      result.rooms.forEach((room) => {
+        if (room.last_message_id) seenRoomMessageIds.current.add(room.last_message_id)
+      })
+      initializedRooms.current = true
       setRooms(result.rooms)
       setActiveRoomId((current) => current || result.rooms[0]?.id || '')
       setError('')
@@ -71,7 +145,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     } finally {
       setLoadingRooms(false)
     }
-  }, [api])
+  }, [api, playNotificationSound, userId])
 
   useEffect(() => {
     let active = true
@@ -88,6 +162,10 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
           api<{ people: ChatPerson[] }>('/chat/people'),
         ])
         if (!active) return
+        roomResult.rooms.forEach((room) => {
+          if (room.last_message_id) seenRoomMessageIds.current.add(room.last_message_id)
+        })
+        initializedRooms.current = true
         setRooms(roomResult.rooms)
         setActiveRoomId((current) => current || roomResult.rooms[0]?.id || '')
         setPeople(peopleResult.people)
@@ -107,33 +185,33 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     setMessages([])
     messageCursor.current = 0
     seenMessageIds.current.clear()
-    initializedMessages.current = false
     if (!activeRoomId) return
     let active = true
     const poll = async () => {
       if (messagePollActive.current) return
       messagePollActive.current = true
       try {
-        const result = await api<{ messages: ChatMessage[] }>(`/chat/rooms/${activeRoomId}/messages?after=${messageCursor.current}`)
+        const result = await api<{
+          messages: ChatMessage[]
+          receiptUpdates?: { message_id: string; read_count: number; recipient_count: number }[]
+        }>(`/chat/rooms/${activeRoomId}/messages?after=${messageCursor.current}`)
         if (!active) return
+        if (result.receiptUpdates?.length) {
+          const receipts = new Map(result.receiptUpdates.map((receipt) => [receipt.message_id, receipt]))
+          setMessages((current) => current.map((message) => {
+            const receipt = receipts.get(message.id)
+            return receipt ? { ...message, read_count: receipt.read_count, recipient_count: receipt.recipient_count } : message
+          }))
+        }
         if (result.messages.length) {
           messageCursor.current = Math.max(messageCursor.current, ...result.messages.map((message) => message.sequence))
           const additions = result.messages.filter((message) => !seenMessageIds.current.has(message.id))
-          if (initializedMessages.current) {
-            const incoming = additions.find((message) => message.sender_id !== userId)
-            if (incoming && 'Notification' in window && Notification.permission === 'granted' && document.hidden) {
-              new Notification(incoming.sender_name, { body: incoming.content || `Shared ${incoming.attachment_name || 'an attachment'}` })
-            }
-          }
           additions.forEach((message) => seenMessageIds.current.add(message.id))
-          initializedMessages.current = true
           setMessages((current) => {
             const knownIds = new Set(current.map((message) => message.id))
             const unseen = result.messages.filter((message) => !knownIds.has(message.id))
             return unseen.length ? [...current, ...unseen] : current
           })
-        } else {
-          initializedMessages.current = true
         }
       } catch (reason) {
         if (active) setError(reason instanceof Error ? reason.message : 'Could not refresh chat messages.')
@@ -159,7 +237,9 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
         method: 'POST',
         body: JSON.stringify({ content }),
       })
-      setMessages((current) => [...current, result.message])
+      setMessages((current) => current.some((message) => message.id === result.message.id)
+        ? current.map((message) => message.id === result.message.id ? result.message : message)
+        : [...current, result.message])
       if ('aiMessage' in result && result.aiMessage) {
         setMessages((current) => [...current, result.aiMessage as ChatMessage])
       }
@@ -176,6 +256,21 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const sendMessage = (event: FormEvent) => {
     event.preventDefault()
     void submitMessage()
+  }
+
+  const addPeopleToChat = async () => {
+    if (!activeRoomId || !selectedPeople.length || chatModalMode !== 'add') return
+    try {
+      await api(`/chat/rooms/${activeRoomId}/members`, {
+        method: 'POST',
+        body: JSON.stringify({ memberIds: selectedPeople }),
+      })
+      setChatModalMode(null)
+      setSelectedPeople([])
+      await loadRooms()
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : 'Could not add people to this chat.')
+    }
   }
 
   const uploadFile = async (file: File) => {
@@ -204,13 +299,13 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   }
 
   const startNewChat = async () => {
-    if (!selectedPeople.length) return
+    if (!selectedPeople.length || chatModalMode !== 'new') return
     try {
       const result = await api<{ room: ChatRoom }>('/chat/rooms', {
         method: 'POST',
         body: JSON.stringify({ memberIds: selectedPeople, title: groupTitle }),
       })
-      setShowNewChat(false)
+      setChatModalMode(null)
       setSelectedPeople([])
       setGroupTitle('')
       await loadRooms()
@@ -230,7 +325,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const setupPeer = useCallback((roomId: string, peerId: string, offer: boolean) => {
     const existing = peerConnections.current.get(peerId)
     if (existing) return existing
-    const connection = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] })
+    const connection = new RTCPeerConnection(iceConfiguration.current)
     const stream = localStream.current
     stream?.getTracks().forEach((track) => connection.addTrack(track, stream))
     connection.onicecandidate = (event) => {
@@ -330,6 +425,8 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
       if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) {
         throw new Error('Group calling requires a supported browser and a secure connection (HTTPS or localhost).')
       }
+      const ice = await api<{ iceServers: RTCIceServer[] }>('/chat/ice-config')
+      iceConfiguration.current = { iceServers: ice.iceServers }
       localStream.current = await navigator.mediaDevices.getUserMedia({ audio: true, video: true })
       setMicEnabled(true)
       setCameraEnabled(true)
@@ -415,6 +512,10 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     recorderStream.current?.getTracks().forEach((track) => track.stop())
     localStream.current?.getTracks().forEach((track) => track.stop())
     peerConnections.current.forEach((connection) => connection.close())
+    if (audioContext.current) {
+      void audioContext.current.close().catch((reason) => console.error('Could not close chat notification audio:', reason))
+      audioContext.current = null
+    }
     if (callRoom.current) {
       void api(`/chat/rooms/${callRoom.current}/call`, { method: 'DELETE' })
         .catch((reason) => console.error('Could not end the study call during navigation:', reason))
@@ -432,11 +533,15 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
       ? activeRoom.title
       : activeRoom.participants.find((participant) => participant.id !== userId)?.display_name || 'Classmate'
     : 'Your study chats'
-  const eligiblePeople = people.filter((person) => `${person.display_name} ${person.institution_name}`.toLowerCase().includes(filter.toLowerCase()))
+  const existingMemberIds = new Set(activeRoom?.participants.map((participant) => participant.id) || [])
+  const selectionLimit = chatModalMode === 'add' ? Math.min(19, 20 - (activeRoom?.participants.length || 20)) : 19
+  const eligiblePeople = people.filter((person) =>
+    (chatModalMode !== 'add' || !existingMemberIds.has(person.id))
+      && `${person.display_name} ${person.institution_name}`.toLowerCase().includes(filter.toLowerCase()))
 
-  return <section className="chat-workspace">
+  return <section className="chat-workspace" onPointerDownCapture={prepareChatSound}>
     <aside className="chat-sidebar panel">
-      <div className="chat-sidebar-heading"><div><span className="eyebrow">YOUR LEARNING COMMUNITY</span><h2>Class chats</h2></div><button className="chat-new-button" onClick={() => { setFilter(''); setShowNewChat(true) }} aria-label="Start a new chat" title="Start a new chat"><Plus size={18} /></button></div>
+      <div className="chat-sidebar-heading"><div><span className="eyebrow">YOUR LEARNING COMMUNITY</span><h2>Class chats</h2></div><button className="chat-new-button" onClick={() => { setFilter(''); setSelectedPeople([]); setChatModalMode('new') }} aria-label="Start a new chat" title="Start a new chat"><Plus size={18} /></button></div>
       <label className="chat-search"><Search size={16} /><input value={filter} onChange={(event) => setFilter(event.target.value)} placeholder="Search chats or classmates" /></label>
       <div className="chat-filter-tabs"><button className={roomFilter === 'all' ? 'chat-filter-active' : ''} onClick={() => setRoomFilter('all')}>All chats</button><button className={roomFilter === 'unread' ? 'chat-filter-active' : ''} onClick={() => setRoomFilter('unread')}>Unread</button></div>
       <div className="chat-room-list">
@@ -465,6 +570,12 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
             <button className="chat-header-button" onClick={() => setDraft((current) => current.includes('@Vester') ? current : `${current}${current ? ' ' : ''}@Vester `)} title="Invite Vester AI into this chat">
               <Brain size={16} /><span>Ask Vester</span>
             </button>
+            <button className="chat-header-button" onClick={() => { setFilter(''); setSelectedPeople([]); setChatModalMode('add') }} disabled={activeRoom.participants.length >= 20} title="Add classmates or teachers to this chat">
+              <UserPlus size={16} /><span>Add people</span>
+            </button>
+            <button className="chat-icon-button" onClick={toggleChatSound} aria-label={soundEnabled ? 'Mute chat notifications' : 'Turn on chat notifications'} aria-pressed={soundEnabled} title={soundEnabled ? 'Mute chat notifications' : 'Turn on chat notifications'}>
+              {soundEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
+            </button>
             {activeRoom.call_active && !callRoomId && <button className="chat-header-button chat-join-call" onClick={() => void startCall()}><Phone size={16} /> Join call</button>}
             <button className="chat-header-button" onClick={() => void startCall()} disabled={Boolean(callRoomId)} title="Start an in-app group call"><Video size={17} /><span>Group call</span></button>
             <button className="chat-icon-button" onClick={() => onError('Your chats are visible only to members of the same class or institution.')} aria-label="Chat details"><MoreHorizontal size={19} /></button>
@@ -481,7 +592,17 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
                 <div className="chat-bubble">
                   {message.content && <p>{message.content}</p>}
                   {message.attachment_id && <ChatAttachment message={message} />}
-                  <small>{clockTime(message.created_at)} {mine && <Check size={12} />}</small>
+                  <small>{clockTime(message.created_at)} {mine && (() => {
+                    const readCount = message.read_count || 0
+                    const recipientCount = message.recipient_count || 0
+                    const allRead = recipientCount > 0 && readCount >= recipientCount
+                    const receiptLabel = allRead
+                      ? `Read by ${readCount} ${readCount === 1 ? 'recipient' : 'recipients'}`
+                      : recipientCount ? `Read by ${readCount} of ${recipientCount} recipients` : 'Sent'
+                    return <span className={`chat-message-receipt ${allRead ? 'chat-message-read' : ''}`} role="img" aria-label={receiptLabel} title={receiptLabel}>
+                      {allRead ? <CheckCheck size={14} /> : <Check size={12} />}
+                    </span>
+                  })()}</small>
                 </div>
               </div>
             </article>
@@ -505,20 +626,27 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
           <button className="chat-send-button" type="submit" disabled={!draft.trim() || sending} aria-label="Send message"><Send size={17} /></button>
         </form>
         <div className="chat-composer-hint"><span>Enter to send · Shift + Enter for a new line</span><span><Headphones size={13} /> Keep conversations kind and study-focused</span></div>
-      </> : <div className="chat-start-state"><span><MessageCircle size={28} /></span><h2>Your study community</h2><p>Chat one-to-one, share study materials, or start a group call with your classmates and teachers.</p><button className="chat-header-button" onClick={() => setShowNewChat(true)}><Plus size={16} /> Start a chat</button></div>}
+      </> : <div className="chat-start-state"><span><MessageCircle size={28} /></span><h2>Your study community</h2><p>Chat one-to-one, share study materials, or start a group call with your classmates and teachers.</p><button className="chat-header-button" onClick={() => { setFilter(''); setSelectedPeople([]); setChatModalMode('new') }}><Plus size={16} /> Start a chat</button></div>}
     </section>
 
-    {showNewChat && <div className="chat-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setShowNewChat(false) }}>
+    {chatModalMode && <div className="chat-modal-backdrop" role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setChatModalMode(null) }}>
       <section className="chat-new-modal panel" role="dialog" aria-modal="true" aria-labelledby="new-chat-title">
-        <header><span><span className="eyebrow">LEARN TOGETHER</span><h2 id="new-chat-title">Start a conversation</h2></span><button className="chat-icon-button" onClick={() => setShowNewChat(false)} aria-label="Close"><X size={18} /></button></header>
-        {selectedPeople.length > 1 && <label className="chat-group-title">Group name<input value={groupTitle} onChange={(event) => setGroupTitle(event.target.value)} placeholder="e.g. Biology study group" maxLength={80} /></label>}
+        <header><span><span className="eyebrow">{chatModalMode === 'add' ? 'GROW YOUR STUDY GROUP' : 'LEARN TOGETHER'}</span><h2 id="new-chat-title">{chatModalMode === 'add' ? 'Add people to chat' : 'Start a conversation'}</h2></span><button className="chat-icon-button" onClick={() => setChatModalMode(null)} aria-label="Close"><X size={18} /></button></header>
+        {chatModalMode === 'new' && selectedPeople.length > 1 && <label className="chat-group-title">Group name<input value={groupTitle} onChange={(event) => setGroupTitle(event.target.value)} placeholder="e.g. Biology study group" maxLength={80} /></label>}
         <div className="chat-new-people">
-          {eligiblePeople.map((person) => <button key={person.id} className="chat-person-row" onClick={() => setSelectedPeople((current) => current.includes(person.id) ? current.filter((id) => id !== person.id) : [...current, person.id])}>
+          {eligiblePeople.map((person) => <button key={person.id} className="chat-person-row" onClick={() => setSelectedPeople((current) => {
+            if (current.includes(person.id)) return current.filter((id) => id !== person.id)
+            if (current.length >= selectionLimit) {
+              onError(`A study chat can have up to 20 participants.`)
+              return current
+            }
+            return [...current, person.id]
+          })}>
             <span className="chat-avatar">{initials(person.display_name || 'Classmate')}</span><span><strong>{person.display_name || 'Classmate'}</strong><small>{roleName(person.role)} · {person.institution_name}</small></span><span className={`chat-person-check ${selectedPeople.includes(person.id) ? 'chat-person-checked' : ''}`}>{selectedPeople.includes(person.id) ? <Check size={14} /> : null}</span>
           </button>)}
-          {!eligiblePeople.length && <div className="chat-empty">No classmates or teachers found. You can chat with people linked to your class or institution.</div>}
+          {!eligiblePeople.length && <div className="chat-empty">{chatModalMode === 'add' ? 'No additional classmates or teachers are available to add.' : 'No classmates or teachers found. You can chat with people linked to your class or institution.'}</div>}
         </div>
-        <footer><span>{selectedPeople.length ? `${selectedPeople.length} selected` : 'Choose one person or start a group'}</span><button className="chat-send-button chat-create-button" disabled={!selectedPeople.length} onClick={() => void startNewChat()}>{selectedPeople.length > 1 ? 'Create group' : 'Open chat'} <ArrowDown size={15} /></button></footer>
+        <footer><span>{selectedPeople.length ? `${selectedPeople.length} selected` : chatModalMode === 'add' ? 'Choose people to add' : 'Choose one person or start a group'}</span><button className="chat-send-button chat-create-button" disabled={!selectedPeople.length} onClick={() => void (chatModalMode === 'add' ? addPeopleToChat() : startNewChat())}>{chatModalMode === 'add' ? 'Add to chat' : selectedPeople.length > 1 ? 'Create group' : 'Open chat'} <ArrowDown size={15} /></button></footer>
       </section>
     </div>}
   </section>

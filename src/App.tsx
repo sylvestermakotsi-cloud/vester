@@ -36,7 +36,7 @@ type EducationExperience = {
   showInstitutionalUnits: boolean
 }
 type ClassRosterStudent = { student_user_id: string; display_name: string; email: string; academic_level: string }
-type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
+type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_id?: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
 type AttendanceSessionRecord = { id: string; class_id: string; class_name?: string; session_date: string; title: string; created_at: string }
 type AttendanceRecord = { student_user_id: string; status: 'present' | 'absent' | 'late' | 'excused'; evidence_note?: string }
 type AttendanceDraft = { status: '' | AttendanceRecord['status']; note: string }
@@ -293,23 +293,24 @@ const portalRoles: Array<{ value: Role; label: string; description: string }> = 
 
 const navGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
+  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const higherEducationNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Academic dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
+  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Fees & billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const teacherNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }] },
-  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'TEACHER RESOURCES', items: [{ id: 'teacher-shared-resources', label: 'Shared resources', icon: BookOpen }, { id: 'teacher-growth', label: 'Professional growth', icon: TrendingUp }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const parentNavGroups = [
-  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Parent dashboard', icon: LayoutDashboard }] },
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Parent dashboard', icon: LayoutDashboard }, { id: 'parent-messages', label: 'Teacher messages', icon: MessageCircle }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const contentManagerNavGroups = [
@@ -341,6 +342,13 @@ const pageTitles: Record<string, string> = {
   billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
   'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
   attendance: 'Attendance & records',
+  'teacher-parent-messages': 'Parent messages',
+  'parent-messages': 'Teacher messages',
+  'classroom-pulses': 'Classroom check-ins',
+  'teacher-growth': 'Professional growth',
+  'teacher-shared-resources': 'Shared teaching resources',
+  'teacher-lab-assignments': 'Virtual lab assignments',
+  'student-lab-assignments': 'Assigned practicals',
   'teacher-command': 'AI Command Centre', 'teacher-lessons': 'AI Lesson Studio',
   'super-operations': 'Server & database', 'super-institutions': 'Institution oversight',
   'super-schools': 'Schools & school administrators',
@@ -774,9 +782,22 @@ function App() {
           {restrictedAiPage && <AIServiceAccessGate onNavigate={navigate} />}
           {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
           {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
-          {page === 'dashboard' && <DashboardExperienceLinks role={activeRole} memberships={memberships} onNavigate={navigate} />}
+          {page === 'dashboard' && <DashboardExperienceLinks
+            role={activeRole}
+            memberships={memberships}
+            onNavigate={navigate}
+            premiumAccessRestricted={premiumAccessRestricted}
+            studentChatDisabled={studentChatDisabled}
+          />}
           {page === 'teacher-command' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherCommandCentre onNavigate={navigate} />}
           {page === 'teacher-lessons' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLessonStudio onNotify={notify} />}
+          {page === 'teacher-parent-messages' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherParentMessagesPage onNotify={notify} />}
+          {page === 'parent-messages' && activeRole === 'parent' && <GuardianMessagesPage />}
+          {page === 'classroom-pulses' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <ClassroomPulsePage isTeacher={activeRole !== 'student'} onNotify={notify} />}
+          {page === 'teacher-growth' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherGrowthPage onNotify={notify} />}
+          {page === 'teacher-shared-resources' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherSharedResourcesPage onNotify={notify} />}
+          {page === 'teacher-lab-assignments' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLabAssignmentsPage onNotify={notify} />}
+          {page === 'student-lab-assignments' && activeRole === 'student' && <StudentLabAssignmentsPage onNotify={notify} />}
           {activeRole === 'super_admin' && page.startsWith('super-') && <SuperAdminPage section={page.slice('super-'.length)} />}
           {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
@@ -1018,7 +1039,7 @@ function SessionAnimation({ kind, name }: { kind: 'welcome' | 'exit'; name: stri
 function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { role: Role; onNavigate: (page: string) => void; onRoleChange?: (role: Role) => void }) {
   const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
   return <><PageHeading eyebrow="ROLE-BASED DASHBOARD" title={`${role.label} dashboard`} description={`Your workspace is tailored for ${role.description.toLowerCase()}`} action={onRoleChange ? <Button variant="secondary" onClick={() => onRoleChange('super_admin')}>Return to super admin</Button> : undefined} />
-    {activeRole === 'parent' && <GuardianInvitationsPanel />}
+    {activeRole === 'parent' && <><GuardianInvitationsPanel /><section className="panel portal-note"><span className="eyebrow">TEACHER COMMUNICATION</span><h3>Messages about your learners</h3><p>Teachers can send updates to your secure parent inbox after accepting your learner’s invitation.</p><Button variant="secondary" onClick={() => onNavigate('parent-messages')}>Open teacher messages <ArrowRight size={14} /></Button></section></>}
     {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherCommandCentre onNavigate={onNavigate} compact /><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
     {activeRole === 'content_manager' && <><DashboardWelcome eyebrow="CONTENT WORKSPACE" title="Your content workspace." description="Institution-wide curriculum, document, and question-bank review tools are not currently connected to this role. Your dashboard will show them once your institution enables those workflows." icon={<BookOpen size={23} />} />
       <section className="panel portal-note content-manager-notice"><span className="eyebrow">WORKSPACE STATUS</span><h3>No content review queues are assigned</h3><p>This role does not currently have a dedicated content-review API or queue. Contact your institution administrator to confirm the role assignment and enabled modules.</p></section>
@@ -1026,15 +1047,603 @@ function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { rol
   </>
 }
 
-function DashboardExperienceLinks({ role, memberships, onNavigate }: { role: Role; memberships: InstitutionMembership[]; onNavigate: (page: string) => void }) {
+function GuardianMessagesPage() {
+  type ParentMessage = {
+    id: string; subject: string; message: string; sent_at: string; created_at: string
+    student_name: string; class_name: string; teacher_name: string; institution_name: string
+  }
+  const [messages, setMessages] = useState<ParentMessage[]>([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    let active = true
+    API<{ messages: ParentMessage[] }>('/guardian/messages')
+      .then(({ messages: result }) => { if (active) setMessages(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load teacher messages.') })
+      .finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [])
+  return <>
+    <PageHeading eyebrow="FAMILY INBOX" title="Teacher messages" description="Private updates from teachers about learners who have linked and accepted your parent account." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your inbox…</section>
+      : messages.length ? <section className="workflow-list">{messages.map((item) => <article className="panel workflow-card" key={item.id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{item.student_name} · {item.class_name}</span><h2>{item.subject}</h2></div><time dateTime={item.sent_at}>{formattedDate(item.sent_at)}</time></div>
+        <p className="workflow-message">{item.message}</p><small>{item.teacher_name} · {item.institution_name}</small>
+      </article>)}</section>
+        : <section className="panel connection-hint">No teacher messages yet. Updates will appear here after a teacher sends one to your linked parent account.</section>}
+  </>
+}
+
+function TeacherParentMessagesPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type Recipient = { student_user_id: string; student_name: string; guardian_user_id: string; guardian_name: string; guardian_email: string }
+  type MessageItem = { id: string; student_name: string; guardian_name: string; subject: string; message: string; status: 'draft' | 'sent'; created_at: string; sent_at?: string }
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [recipients, setRecipients] = useState<Recipient[]>([])
+  const [messages, setMessages] = useState<MessageItem[]>([])
+  const [recipientKey, setRecipientKey] = useState('')
+  const [subject, setSubject] = useState('')
+  const [message, setMessage] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const loadClassOptions = async () => {
+    try {
+      const { classes: result } = await API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      setClasses(result)
+      setClassId((current) => result.some((item) => item.id === current) ? current : result[0]?.id || '')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load assigned classes.') }
+    finally { setLoading(false) }
+  }
+  const loadClassData = async (targetClassId: string) => {
+    if (!targetClassId) { setRecipients([]); setMessages([]); return }
+    try {
+      const result = await API<{ recipients: Recipient[]; messages: MessageItem[] }>(`/teacher/parent-messages?classId=${encodeURIComponent(targetClassId)}`)
+      setRecipients(result.recipients)
+      setMessages(result.messages)
+      setRecipientKey((current) => result.recipients.some((item) => `${item.student_user_id}:${item.guardian_user_id}` === current)
+        ? current : result.recipients[0] ? `${result.recipients[0].student_user_id}:${result.recipients[0].guardian_user_id}` : '')
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load linked parents.') }
+  }
+  useEffect(() => { void loadClassOptions() }, [])
+  useEffect(() => { void loadClassData(classId) }, [classId])
+  const saveDraft = async (event: FormEvent) => {
+    event.preventDefault()
+    const [studentUserId, guardianUserId] = recipientKey.split(':')
+    if (!classId || !studentUserId || !guardianUserId || !subject.trim() || !message.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/parent-messages', request('POST', { classId, studentUserId, guardianUserId, subject, message }))
+      setSubject('')
+      setMessage('')
+      await loadClassData(classId)
+      onNotify('Parent message saved as a draft. Review it before sending.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this message.') }
+    finally { setSaving(false) }
+  }
+  const sendMessage = async (item: MessageItem) => {
+    if (!window.confirm(`Send “${item.subject}” to the linked parent inbox? This cannot be undone.`)) return
+    try {
+      await API(`/teacher/parent-messages/${item.id}`, request('PATCH', { send: true }))
+      await loadClassData(classId)
+      onNotify('Message sent to the linked parent inbox.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not send this message.') }
+  }
+  return <>
+    <PageHeading eyebrow="FAMILY COMMUNICATION" title="Parent messages" description="Prepare a private update for a guardian with an accepted link to a learner in your assigned class. Sending is a separate, explicit action." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your classes…</section> : <>
+      <section className="panel workflow-panel">
+        <div className="panel-heading"><div><span className="eyebrow">NEW MESSAGE</span><h3>Prepare a parent update</h3></div><MessageCircle size={18} /></div>
+        {!classes.length ? <p className="connection-hint">You need an assigned class before you can message a parent.</p>
+          : <form className="teacher-studio-form workflow-form" onSubmit={(event) => void saveDraft(event)}>
+            <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+            <label>Learner and linked parent<select value={recipientKey} onChange={(event) => setRecipientKey(event.target.value)} required disabled={!recipients.length}>
+              {recipients.length ? recipients.map((item) => <option key={`${item.student_user_id}:${item.guardian_user_id}`} value={`${item.student_user_id}:${item.guardian_user_id}`}>{item.student_name} → {item.guardian_name} ({item.guardian_email})</option>) : <option value="">No accepted parent links in this class</option>}
+            </select></label>
+            <label className="teacher-studio-wide">Subject<input value={subject} onChange={(event) => setSubject(event.target.value)} maxLength={180} required /></label>
+            <label className="teacher-studio-wide">Message<textarea value={message} onChange={(event) => setMessage(event.target.value)} rows={5} maxLength={5000} required /></label>
+            <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !recipients.length}>{saving ? 'Saving…' : 'Save as draft'} <Check size={14} /></Button></div>
+          </form>}
+      </section>
+      <section className="workflow-list">{messages.map((item) => <article className="panel workflow-card" key={item.id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{item.student_name} · {item.guardian_name}</span><h2>{item.subject}</h2></div><span className={`invitation-status ${item.status === 'sent' ? 'invitation-accepted' : ''}`}>{item.status}</span></div>
+        <p className="workflow-message">{item.message}</p>
+        {item.status === 'draft' && <Button onClick={() => void sendMessage(item)}>Review and send <Send size={14} /></Button>}
+      </article>)}</section>
+      {!messages.length && <section className="panel connection-hint">Saved drafts and sent updates for the selected class will appear here.</section>}
+    </>}
+  </>
+}
+
+function ClassroomPulsePage({ isTeacher, onNotify }: { isTeacher: boolean; onNotify: (message: string, kind?: ToastKind) => void }) {
+  type Pulse = { id: string; class_id: string; class_name?: string; prompt: string; options: string[]; counts?: number[]; response_count?: number; learnerCount?: number; has_responded?: number; status: 'open' | 'closed'; created_at: string }
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [pulses, setPulses] = useState<Pulse[]>([])
+  const [prompt, setPrompt] = useState('')
+  const [optionsText, setOptionsText] = useState('I understand\nI need help')
+  const [answer, setAnswer] = useState<Record<string, number>>({})
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const load = async (targetClassId?: string) => {
+    try {
+      if (isTeacher) {
+        const selected = targetClassId || classId
+        if (!selected) { setPulses([]); return }
+        const result = await API<{ pulses: Pulse[]; learnerCount: number }>(`/classroom-pulses?classId=${encodeURIComponent(selected)}`)
+        setPulses(result.pulses.map((item) => ({ ...item, learnerCount: result.learnerCount })))
+      } else {
+        const result = await API<{ pulses: Pulse[] }>('/classroom-pulses/active')
+        setPulses(result.pulses)
+      }
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load classroom check-ins.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => {
+    if (!isTeacher) { void load(); return }
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: result }) => {
+        setClasses(result)
+        const first = result[0]?.id || ''
+        setClassId(first)
+        if (first) void load(first)
+        else setLoading(false)
+      })
+      .catch((reason) => { setError(reason instanceof Error ? reason.message : 'Could not load assigned classes.'); setLoading(false) })
+  }, [isTeacher])
+  useEffect(() => { if (isTeacher && classId) void load(classId) }, [classId, isTeacher])
+  const createPulse = async (event: FormEvent) => {
+    event.preventDefault()
+    const options = optionsText.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+    if (!classId || !prompt.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/classroom-pulses', request('POST', { classId, prompt, options }))
+      setPrompt('')
+      await load(classId)
+      onNotify('Class check-in is open for learners.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not open this check-in.') }
+    finally { setSaving(false) }
+  }
+  const submitAnswer = async (pulse: Pulse, optionIndex: number) => {
+    try {
+      await API(`/classroom-pulses/${pulse.id}/respond`, request('POST', { optionIndex }))
+      setAnswer((current) => ({ ...current, [pulse.id]: optionIndex }))
+      await load()
+      onNotify('Your response was recorded.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not record your response.') }
+  }
+  const closePulse = async (pulse: Pulse) => {
+    try {
+      await API(`/classroom-pulses/${pulse.id}`, request('PATCH', {}))
+      await load(classId)
+      onNotify('Check-in closed.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not close this check-in.') }
+  }
+  return <>
+    <PageHeading eyebrow={isTeacher ? 'CLASSROOM PULSE' : 'YOUR CLASSROOM'} title={isTeacher ? 'Quick class check-ins' : 'Class check-ins'} description={isTeacher ? 'Ask a quick question, see responses from your assigned class, and close the check-in when ready.' : 'Respond to open check-ins from teachers in your current classes.'} />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {isTeacher && <section className="panel workflow-panel">
+      <div className="panel-heading"><div><span className="eyebrow">OPEN A CHECK-IN</span><h3>Ask your class</h3></div><Activity size={18} /></div>
+      <form className="teacher-studio-form workflow-form" onSubmit={(event) => void createPulse(event)}>
+        <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)} required disabled={!classes.length}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+        <label className="teacher-studio-wide">Question<input value={prompt} onChange={(event) => setPrompt(event.target.value)} maxLength={300} required placeholder="How confident do you feel about today’s topic?" /></label>
+        <label className="teacher-studio-wide">Answer options (one per line)<textarea value={optionsText} onChange={(event) => setOptionsText(event.target.value)} rows={4} maxLength={700} required /></label>
+        <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !classId}>{saving ? 'Opening…' : 'Open check-in'} <ArrowRight size={14} /></Button></div>
+      </form>
+    </section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading check-ins…</section>
+      : pulses.length ? <section className="workflow-list">{pulses.map((pulse) => <article className="panel workflow-card" key={pulse.id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{pulse.class_name || classes.find((item) => item.id === pulse.class_id)?.name || 'Class check-in'}</span><h2>{pulse.prompt}</h2></div><span className={`invitation-status ${pulse.status === 'open' ? 'invitation-pending' : 'invitation-accepted'}`}>{pulse.status}</span></div>
+        {isTeacher ? <><div className="workflow-options">{pulse.options.map((option, index) => <div className="workflow-option-row" key={`${pulse.id}-${index}`}><span>{option}</span><strong>{pulse.counts?.[index] || 0}</strong></div>)}</div><small>{pulse.response_count || 0} of {pulse.learnerCount || 0} responses</small>{pulse.status === 'open' && <Button variant="secondary" onClick={() => void closePulse(pulse)}>Close check-in</Button>}</>
+          : pulse.has_responded ? <p className="connection-hint">Your response has been recorded.</p>
+            : <div className="workflow-options">{pulse.options.map((option, index) => <button key={`${pulse.id}-${index}`} className={`workflow-option-button ${answer[pulse.id] === index ? 'workflow-option-selected' : ''}`} onClick={() => void submitAnswer(pulse, index)} disabled={answer[pulse.id] !== undefined}>{option} <ArrowRight size={14} /></button>)}</div>}
+      </article>)}</section>
+        : <section className="panel connection-hint">{isTeacher ? 'No check-ins yet. Open one above to hear from your learners.' : 'There are no open check-ins right now.'}</section>}
+  </>
+}
+
+function TeacherGrowthPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type GrowthEntry = { id: string; institution_id: string; entry_type: 'goal' | 'reflection' | 'evidence'; title: string; content: string; target_date?: string | null; status: 'active' | 'completed' | 'archived'; revision: number; updated_at: string }
+  const [institutions, setInstitutions] = useState<InstitutionMembership[]>([])
+  const [institutionId, setInstitutionId] = useState('')
+  const [entries, setEntries] = useState<GrowthEntry[]>([])
+  const [entryType, setEntryType] = useState<GrowthEntry['entry_type']>('goal')
+  const [title, setTitle] = useState('')
+  const [content, setContent] = useState('')
+  const [targetDate, setTargetDate] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const load = async () => {
+    try {
+      const [access, result] = await Promise.all([
+        API<{ memberships: InstitutionMembership[] }>('/access'),
+        API<{ entries: GrowthEntry[] }>('/teacher/professional-growth'),
+      ])
+      const eligible = access.memberships.filter((item) => ['teacher', 'lecturer', 'tutor'].includes(item.role))
+      setInstitutions(eligible)
+      setInstitutionId((current) => eligible.some((item) => item.institution_id === current) ? current : eligible[0]?.institution_id || '')
+      setEntries(result.entries)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load professional-growth entries.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  const save = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !title.trim() || !content.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/professional-growth', request('POST', { institutionId, entryType, title, content, targetDate: targetDate || null }))
+      setTitle('')
+      setContent('')
+      setTargetDate('')
+      await load()
+      onNotify('Professional-growth entry saved.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this entry.') }
+    finally { setSaving(false) }
+  }
+  const updateStatus = async (entry: GrowthEntry, status: GrowthEntry['status']) => {
+    try {
+      await API(`/teacher/professional-growth/${entry.id}`, request('PATCH', { baseRevision: entry.revision, status }))
+      await load()
+      onNotify(`Entry marked ${status}.`, 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this entry.') }
+  }
+  return <>
+    <PageHeading eyebrow="TEACHER PRACTICE" title="Professional growth" description="Keep private goals, reflections and evidence connected to your institution. Revisions are tracked so concurrent changes are visible." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    <section className="panel workflow-panel">
+      <div className="panel-heading"><div><span className="eyebrow">YOUR PROFESSIONAL RECORD</span><h3>Add an entry</h3></div><TrendingUp size={18} /></div>
+      <form className="teacher-studio-form workflow-form" onSubmit={(event) => void save(event)}>
+        <label>Institution<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)} required disabled={!institutions.length}>{institutions.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>
+        <label>Entry type<select value={entryType} onChange={(event) => setEntryType(event.target.value as GrowthEntry['entry_type'])}><option value="goal">Goal</option><option value="reflection">Reflection</option><option value="evidence">Evidence</option></select></label>
+        <label className="teacher-studio-wide">Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} required /></label>
+        <label className="teacher-studio-wide">Details<textarea value={content} onChange={(event) => setContent(event.target.value)} rows={4} maxLength={10000} required /></label>
+        <label>Target date (optional)<input type="date" value={targetDate} onChange={(event) => setTargetDate(event.target.value)} /></label>
+        <div className="workflow-form-action"><Button type="submit" disabled={saving || !institutionId}>{saving ? 'Saving…' : 'Save entry'} <Check size={14} /></Button></div>
+      </form>
+    </section>
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your record…</section> : entries.length ? <section className="workflow-list">{entries.map((entry) => <article className="panel workflow-card" key={entry.id}>
+      <div className="workflow-card-heading"><div><span className="eyebrow">{entry.entry_type} · revision {entry.revision}</span><h2>{entry.title}</h2></div><span className={`invitation-status ${entry.status === 'completed' ? 'invitation-accepted' : ''}`}>{entry.status}</span></div>
+      <p className="workflow-message">{entry.content}</p>
+      <div className="workflow-card-footer"><small>{institutions.find((item) => item.institution_id === entry.institution_id)?.institution_name || 'Institution'}{entry.target_date ? ` · Target ${entry.target_date}` : ''}</small>
+        {entry.status === 'active' && <Button variant="secondary" onClick={() => void updateStatus(entry, 'completed')}>Mark complete <Check size={14} /></Button>}
+        {entry.status !== 'archived' && <Button variant="quiet" onClick={() => void updateStatus(entry, 'archived')}>Archive</Button>}
+      </div>
+    </article>)}</section> : <section className="panel connection-hint">No entries saved yet. Add a goal, reflection or evidence item above.</section>}
+  </>
+}
+
+function TeacherSharedResourcesPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type SharedResource = { id: string; institution_id: string; title: string; resource_type: 'lesson' | 'worksheet' | 'assessment' | 'practical' | 'other'; description: string; content: string; status: 'draft' | 'published' | 'archived'; version: number; creator_name: string; updated_at: string }
+  const [institutions, setInstitutions] = useState<InstitutionMembership[]>([])
+  const [institutionId, setInstitutionId] = useState('')
+  const [resources, setResources] = useState<SharedResource[]>([])
+  const [resourceType, setResourceType] = useState<SharedResource['resource_type']>('lesson')
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [content, setContent] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const load = async (targetInstitutionId?: string) => {
+    try {
+      const access = await API<{ memberships: InstitutionMembership[] }>('/access')
+      const eligible = access.memberships.filter((item) => ['teacher', 'lecturer', 'tutor'].includes(item.role))
+      setInstitutions(eligible)
+      const selected = targetInstitutionId || institutionId || eligible[0]?.institution_id || ''
+      setInstitutionId(eligible.some((item) => item.institution_id === selected) ? selected : eligible[0]?.institution_id || '')
+      if (selected) {
+        const result = await API<{ resources: SharedResource[] }>(`/teacher/shared-resources?institutionId=${encodeURIComponent(selected)}`)
+        setResources(result.resources)
+      } else setResources([])
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load teaching resources.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  useEffect(() => {
+    if (institutionId) void API<{ resources: SharedResource[] }>(`/teacher/shared-resources?institutionId=${encodeURIComponent(institutionId)}`)
+      .then(({ resources: result }) => { setResources(result); setError('') })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load this resource library.'))
+  }, [institutionId])
+  const saveDraft = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !title.trim() || !content.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/shared-resources', request('POST', { institutionId, title, resourceType, description, content }))
+      setTitle('')
+      setDescription('')
+      setContent('')
+      await load(institutionId)
+      onNotify('Resource saved as a draft.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this resource.') }
+    finally { setSaving(false) }
+  }
+  const publish = async (resource: SharedResource) => {
+    try {
+      await API(`/teacher/shared-resources/${resource.id}/publish`, request('POST'))
+      await load(institutionId)
+      onNotify('Resource published to your institution library.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not publish this resource.') }
+  }
+  return <>
+    <PageHeading eyebrow="TEACHER RESOURCE LIBRARY" title="Shared teaching resources" description="Build institution resources, save drafts and publish reviewed material for colleagues." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    <section className="panel workflow-panel">
+      <div className="panel-heading"><div><span className="eyebrow">RESOURCE LIBRARY</span><h3>Create a resource</h3></div><BookOpen size={18} /></div>
+      <form className="teacher-studio-form workflow-form" onSubmit={(event) => void saveDraft(event)}>
+        <label>Institution<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)} required disabled={!institutions.length}>{institutions.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>
+        <label>Type<select value={resourceType} onChange={(event) => setResourceType(event.target.value as SharedResource['resource_type'])}><option value="lesson">Lesson</option><option value="worksheet">Worksheet</option><option value="assessment">Assessment</option><option value="practical">Practical</option><option value="other">Other</option></select></label>
+        <label className="teacher-studio-wide">Title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} required /></label>
+        <label className="teacher-studio-wide">Description<input value={description} onChange={(event) => setDescription(event.target.value)} maxLength={1000} /></label>
+        <label className="teacher-studio-wide">Resource content<textarea value={content} onChange={(event) => setContent(event.target.value)} rows={6} maxLength={20000} required /></label>
+        <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !institutionId}>{saving ? 'Saving…' : 'Save draft'} <Check size={14} /></Button></div>
+      </form>
+    </section>
+    {loading ? <section className="panel teacher-command-state" role="status">Loading resources…</section> : resources.length ? <section className="workflow-list">{resources.map((resource) => <article className="panel workflow-card" key={resource.id}>
+      <div className="workflow-card-heading"><div><span className="eyebrow">{resource.resource_type} · version {resource.version}</span><h2>{resource.title}</h2></div><span className={`invitation-status ${resource.status === 'published' ? 'invitation-accepted' : ''}`}>{resource.status}</span></div>
+      {resource.description && <p className="workflow-resource-description">{resource.description}</p>}
+      <div className="workflow-resource-content">{resource.content}</div>
+      <div className="workflow-card-footer"><small>{resource.creator_name} · {institutions.find((item) => item.institution_id === resource.institution_id)?.institution_name}</small>{resource.status === 'draft' && <Button onClick={() => void publish(resource)}>Publish resource <ArrowRight size={14} /></Button>}</div>
+    </article>)}</section> : <section className="panel connection-hint">No resources are available for this institution yet.</section>}
+  </>
+}
+
+function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type LabDefinition = { id: string; discipline: string; code: string; title: string; description: string }
+  type LabAssignment = { id: string; class_id: string; title: string; instructions: string; due_at?: string | null; status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [definitions, setDefinitions] = useState<LabDefinition[]>([])
+  const [assignments, setAssignments] = useState<LabAssignment[]>([])
+  const [definitionId, setDefinitionId] = useState('')
+  const [title, setTitle] = useState('')
+  const [instructions, setInstructions] = useState('')
+  const [procedure, setProcedure] = useState('')
+  const [rubric, setRubric] = useState('')
+  const [dueAt, setDueAt] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: result }) => { setClasses(result); setClassId(result[0]?.id || '') })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load assigned classes.'))
+      .finally(() => setLoading(false))
+  }, [])
+  const loadClass = async (targetClassId: string) => {
+    const selected = classes.find((item) => item.id === targetClassId)
+    if (!selected?.institution_id) { setDefinitions([]); setAssignments([]); return }
+    try {
+      const [catalog, assignmentResult] = await Promise.all([
+        API<{ definitions: LabDefinition[] }>(`/teacher/lab-catalog?institutionId=${encodeURIComponent(selected.institution_id)}`),
+        API<{ assignments: LabAssignment[] }>(`/teacher/lab-assignments?classId=${encodeURIComponent(targetClassId)}`),
+      ])
+      setDefinitions(catalog.definitions)
+      setDefinitionId((current) => catalog.definitions.some((item) => item.id === current) ? current : catalog.definitions[0]?.id || '')
+      setAssignments(assignmentResult.assignments)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load the lab catalogue or assignments.') }
+  }
+  useEffect(() => { if (classId) void loadClass(classId) }, [classId, classes])
+  const createAssignment = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !definitionId || !title.trim() || !procedure.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/lab-assignments', request('POST', {
+        classId, laboratoryDefinitionId: definitionId, title, instructions,
+        procedure: procedure.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
+        rubric: rubric.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
+        dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+      }))
+      setTitle('')
+      setInstructions('')
+      setProcedure('')
+      setRubric('')
+      setDueAt('')
+      await loadClass(classId)
+      onNotify('Virtual-lab assignment saved as a draft.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this lab assignment.') }
+    finally { setSaving(false) }
+  }
+  const setStatus = async (assignment: LabAssignment, status: LabAssignment['status']) => {
+    try {
+      await API(`/teacher/lab-assignments/${assignment.id}`, request('PATCH', { status }))
+      await loadClass(classId)
+      onNotify(status === 'published' ? 'Practical published to the class.' : `Practical ${status}.`, 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this practical.') }
+  }
+  return <>
+    <PageHeading eyebrow="VIRTUAL PRACTICALS" title="Virtual lab assignments" description="Create a guided practical for an assigned class. Published steps and submission are saved to each learner’s lab record." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your classes…</section> : <>
+      <section className="panel workflow-panel">
+        <div className="panel-heading"><div><span className="eyebrow">NEW PRACTICAL</span><h3>Assign a lab activity</h3></div><FlaskConical size={18} /></div>
+        {!classes.length ? <p className="connection-hint">An assigned class is required to create a practical.</p>
+          : <form className="teacher-studio-form workflow-form" onSubmit={(event) => void createAssignment(event)}>
+            <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+            <label>Laboratory<select value={definitionId} onChange={(event) => setDefinitionId(event.target.value)} disabled={!definitions.length} required>{definitions.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.discipline}</option>)}</select></label>
+            <label className="teacher-studio-wide">Assignment title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} required /></label>
+            <label className="teacher-studio-wide">Instructions<textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} rows={3} maxLength={4000} /></label>
+            <label className="teacher-studio-wide">Procedure (one step per line)<textarea value={procedure} onChange={(event) => setProcedure(event.target.value)} rows={5} maxLength={10000} required /></label>
+            <label className="teacher-studio-wide">Rubric (one criterion per line, optional)<textarea value={rubric} onChange={(event) => setRubric(event.target.value)} rows={3} maxLength={3600} /></label>
+            <label>Due date (optional)<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
+            <div className="workflow-form-action"><Button type="submit" disabled={saving || !definitionId}>{saving ? 'Saving…' : 'Save draft'} <Check size={14} /></Button></div>
+          </form>}
+      </section>
+      {assignments.length ? <section className="workflow-list">{assignments.map((assignment) => <article className="panel workflow-card" key={assignment.id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.laboratory_title} · {assignment.discipline}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${assignment.status === 'published' ? 'invitation-accepted' : ''}`}>{assignment.status}</span></div>
+        {assignment.instructions && <p className="workflow-resource-description">{assignment.instructions}</p>}
+        <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
+        {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
+        {assignment.status === 'draft' && <Button onClick={() => void setStatus(assignment, 'published')}>Publish to class <ArrowRight size={14} /></Button>}
+        {assignment.status === 'published' && <Button variant="quiet" onClick={() => void setStatus(assignment, 'archived')}>Archive</Button>}
+      </article>)}</section> : <section className="panel connection-hint">No practicals for this class yet.</section>}
+    </>}
+  </>
+}
+
+function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type LabAssignment = { id: string; class_id: string; class_name: string; title: string; instructions: string; due_at?: string | null; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null }
+  const [assignments, setAssignments] = useState<LabAssignment[]>([])
+  const [sessions, setSessions] = useState<StudentSession[]>([])
+  const [reflections, setReflections] = useState<Record<string, string>>({})
+  const [evidenceIds, setEvidenceIds] = useState<Record<string, string>>({})
+  const [savingId, setSavingId] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState('')
+  const load = async () => {
+    try {
+      const [assignmentResult, sessionResult] = await Promise.all([
+        API<{ assignments: LabAssignment[] }>('/laboratories/assignments'),
+        API<{ sessions: StudentSession[] }>('/laboratories/sessions'),
+      ])
+      setAssignments(assignmentResult.assignments)
+      setSessions(sessionResult.sessions)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load your assigned practicals.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [])
+  const sessionFor = (assignmentId: string) => sessions.find((item) => item.teacher_lab_assignment_id === assignmentId && ['in_progress', 'paused'].includes(item.status))
+  const completedFor = (assignmentId: string) => sessions.some((item) => item.teacher_lab_assignment_id === assignmentId && item.status === 'submitted')
+  const start = async (assignment: LabAssignment) => {
+    setSavingId(assignment.id)
+    try {
+      const { session } = await API<{ session: StudentSession }>('/laboratories/sessions', request('POST', { teacherLabAssignmentId: assignment.id }))
+      setSessions((current) => [session, ...current.filter((item) => item.id !== session.id)])
+      onNotify('Practical started. Follow the steps and record your reflection before submitting.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start this practical.') }
+    finally { setSavingId('') }
+  }
+  const saveReflection = async (assignment: LabAssignment, session: StudentSession) => {
+    const observation = reflections[assignment.id]?.trim()
+    if (!observation || savingId) return
+    const clientEntryId = evidenceIds[assignment.id] || crypto.randomUUID()
+    setEvidenceIds((current) => ({ ...current, [assignment.id]: clientEntryId }))
+    setSavingId(assignment.id)
+    try {
+      await API(`/laboratories/sessions/${session.id}/evidence`, request('POST', {
+        clientEntryId, title: assignment.title, observation, conclusion: '',
+      }))
+      await API(`/laboratories/sessions/${session.id}`, request('PATCH', { status: 'submitted' }))
+      setEvidenceIds((current) => { const next = { ...current }; delete next[assignment.id]; return next })
+      await load()
+      onNotify('Reflection saved and practical submitted.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit this practical.') }
+    finally { setSavingId('') }
+  }
+  return <>
+    <PageHeading eyebrow="YOUR CLASSROOM PRACTICALS" title="Assigned practicals" description="Complete the teacher’s procedure, save a reflection to your lab record and submit it for review." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading assigned practicals…</section>
+      : assignments.length ? <section className="workflow-list">{assignments.map((assignment) => {
+        const session = sessionFor(assignment.id)
+        const completed = completedFor(assignment.id)
+        return <article className="panel workflow-card" key={assignment.id}>
+          <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.class_name} · {assignment.laboratory_title}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${completed ? 'invitation-accepted' : ''}`}>{completed ? 'submitted' : session ? 'in progress' : 'assigned'}</span></div>
+          {assignment.instructions && <p className="workflow-resource-description">{assignment.instructions}</p>}
+          <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
+          {assignment.rubric.length > 0 && <div><strong>Review criteria</strong><ul className="workflow-procedure">{assignment.rubric.map((item, index) => <li key={`${assignment.id}-rubric-${index}`}>{item}</li>)}</ul></div>}
+          {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
+          {!completed && !session && <Button onClick={() => void start(assignment)} disabled={savingId === assignment.id}>{savingId === assignment.id ? 'Starting…' : 'Start practical'} <Play size={14} /></Button>}
+          {!completed && session && <div className="workflow-student-submit"><label>Reflection<textarea value={reflections[assignment.id] || ''} onChange={(event) => setReflections((current) => ({ ...current, [assignment.id]: event.target.value }))} rows={4} maxLength={10000} placeholder="Describe what you observed and what you learned from the procedure." required /></label><Button onClick={() => void saveReflection(assignment, session)} disabled={!reflections[assignment.id]?.trim() || savingId === assignment.id}>{savingId === assignment.id ? 'Submitting…' : 'Save reflection and submit'} <Send size={14} /></Button></div>}
+          {completed && <p className="connection-hint">Your practical and reflection have been submitted.</p>}
+        </article>
+      })}</section> : <section className="panel connection-hint">Your teachers have not published a virtual practical for your class yet.</section>}
+  </>
+}
+
+function DashboardExperienceLinks({ role, memberships, onNavigate, premiumAccessRestricted, studentChatDisabled }: {
+  role: Role
+  memberships: InstitutionMembership[]
+  onNavigate: (page: string) => void
+  premiumAccessRestricted: boolean
+  studentChatDisabled: boolean
+}) {
   const canOpenClassroom = ['student', 'teacher', 'lecturer', 'tutor'].includes(role)
   const canManageCollaboration = institutionAdminRoles.includes(role)
     || memberships.some((membership) => institutionAdminRoles.includes(membership.role as Role))
-  if (!canOpenClassroom && !canManageCollaboration) return null
+  const isInstitutionAdmin = institutionAdminRoles.includes(role)
+  const shortcuts: Array<{ page: string; eyebrow: string; title: string; description: string; action: string; icon: ReactNode }> = role === 'student'
+    ? [
+      { page: 'tutor', eyebrow: 'PERSONAL TUTOR', title: 'AI tutor', description: 'Continue a subject conversation and get step-by-step help.', action: 'Open AI tutor', icon: <Brain size={18} /> },
+      { page: 'laboratories', eyebrow: 'PRACTICAL LEARNING', title: 'Virtual laboratories', description: 'Explore interactive simulations and save practical evidence.', action: 'Open laboratories', icon: <FlaskConical size={18} /> },
+      { page: 'student-lab-assignments', eyebrow: 'ASSIGNED PRACTICALS', title: 'Teacher-assigned labs', description: 'Review practical instructions and submit your experiment evidence.', action: 'View assigned practicals', icon: <ClipboardCheck size={18} /> },
+      { page: 'exams', eyebrow: 'ASSESSMENT', title: 'Exams and CATs', description: 'Practise with generated assessments and review your results.', action: 'Open assessments', icon: <Target size={18} /> },
+      { page: 'class-cats', eyebrow: 'CLASS ASSESSMENT', title: 'Timed class CATs', description: 'Open assigned class assessments and review your submissions.', action: 'Open class CATs', icon: <ClipboardCheck size={18} /> },
+      { page: 'library', eyebrow: 'VESTER KNOWLEDGE', title: 'Study library', description: 'Search public book catalogs and open available readers.', action: 'Search the library', icon: <BookOpen size={18} /> },
+      { page: 'planner', eyebrow: 'STUDY ROUTINE', title: 'Study planner', description: 'Organize learning tasks and make time for focused practice.', action: 'Open planner', icon: <CalendarDays size={18} /> },
+      { page: 'progress', eyebrow: 'LEARNING INSIGHTS', title: 'Progress and mastery', description: 'Review assessment results, activity, and topic mastery.', action: 'View progress', icon: <TrendingUp size={18} /> },
+      { page: 'projects', eyebrow: 'CAREER & INNOVATION', title: 'Projects and portfolio', description: 'Record project work, reflections, and evidence of learning.', action: 'Open portfolio', icon: <FileText size={18} /> },
+    ]
+    : ['teacher', 'lecturer', 'tutor'].includes(role)
+      ? [
+        { page: 'teacher-command', eyebrow: 'TEACHING INTELLIGENCE', title: 'AI command centre', description: 'Review class insights and teaching recommendations.', action: 'Open command centre', icon: <Brain size={18} /> },
+        { page: 'teacher-lessons', eyebrow: 'LESSON PLANNING', title: 'AI lesson studio', description: 'Prepare lesson drafts from your assigned curriculum and outcomes.', action: 'Open lesson studio', icon: <BookOpen size={18} /> },
+        { page: 'teacher-lab-assignments', eyebrow: 'PRACTICAL LEARNING', title: 'Virtual lab assignments', description: 'Create and review practical assignments for your classes.', action: 'Manage lab assignments', icon: <FlaskConical size={18} /> },
+        { page: 'class-cats', eyebrow: 'ASSESSMENT', title: 'Timed class CATs', description: 'Set up class assessments and review learner submissions.', action: 'Open class CATs', icon: <ClipboardCheck size={18} /> },
+        { page: 'classroom-pulses', eyebrow: 'LEARNER CHECK-INS', title: 'Classroom check-ins', description: 'Create quick check-ins and see how learners are doing.', action: 'Open check-ins', icon: <Activity size={18} /> },
+        { page: 'teacher-parent-messages', eyebrow: 'FAMILY COMMUNICATION', title: 'Parent messages', description: 'Prepare and send updates to guardians linked to your class.', action: 'Open parent messages', icon: <MessageCircle size={18} /> },
+        { page: 'attendance', eyebrow: 'CLASS RECORDS', title: 'Attendance and records', description: 'Review attendance and learner records for your classes.', action: 'Open attendance', icon: <Users size={18} /> },
+        { page: 'teacher-shared-resources', eyebrow: 'TEACHER RESOURCES', title: 'Shared resources', description: 'Create and publish resources for colleagues at your institution.', action: 'Open resources', icon: <FileText size={18} /> },
+      ]
+      : isInstitutionAdmin
+        ? [
+          { page: 'institutions', eyebrow: 'CAMPUS OPERATIONS', title: 'Institution workspace', description: 'Manage institution members, classes, and learner rosters.', action: 'Open institution workspace', icon: <Building2 size={18} /> },
+          { page: 'finance', eyebrow: 'FINANCE & BILLING', title: 'Finance dashboard', description: 'Review institution finance and payment workflows available to your role.', action: 'Open finance', icon: <CreditCard size={18} /> },
+        ]
+        : role === 'super_admin'
+          ? [
+            { page: 'super-schools', eyebrow: 'SCHOOL NETWORK', title: 'Schools and administrators', description: 'Provision schools and manage school administrator access.', action: 'Manage schools', icon: <Building2 size={18} /> },
+            { page: 'super-institutions', eyebrow: 'INSTITUTION OVERSIGHT', title: 'Institution directory', description: 'Review institution membership, chat policy, and workspace details.', action: 'Open institutions', icon: <Users size={18} /> },
+            { page: 'super-users', eyebrow: 'PLATFORM ACCOUNTS', title: 'Users and permissions', description: 'Manage platform accounts, roles, and account status.', action: 'Manage users', icon: <ShieldCheck size={18} /> },
+            { page: 'super-academic', eyebrow: 'LEARNING INSIGHTS', title: 'Academic oversight', description: 'Review institution-level academic activity and outcomes.', action: 'Open academic oversight', icon: <TrendingUp size={18} /> },
+            { page: 'super-finance', eyebrow: 'PLATFORM FINANCE', title: 'Finance oversight', description: 'Review subscription and payment activity across the platform.', action: 'Open finance oversight', icon: <CreditCard size={18} /> },
+            { page: 'super-audit', eyebrow: 'GOVERNANCE', title: 'Audit trails', description: 'Review recorded platform and institutional actions.', action: 'Open audit trails', icon: <FileText size={18} /> },
+            { page: 'super-operations', eyebrow: 'SERVICE HEALTH', title: 'Server and database', description: 'Inspect the active server process, database, and document queue.', action: 'Open operations', icon: <Activity size={18} /> },
+            { page: 'super-config', eyebrow: 'PLATFORM SETTINGS', title: 'Platform configuration', description: 'Review platform-wide policy and service configuration.', action: 'Open configuration', icon: <Settings2 size={18} /> },
+          ]
+          : []
+  if (!canOpenClassroom && !canManageCollaboration && shortcuts.length === 0) return null
 
   return <section className="dashboard-experiences">
-    <div className="dashboard-experiences-heading"><div><span className="eyebrow">LEARN TOGETHER</span><h2>Classrooms & collaboration</h2></div></div>
+    <div className="dashboard-experiences-heading"><div>
+      <span className="eyebrow">{role === 'student' ? 'YOUR LEARNING TOOLS' : ['teacher', 'lecturer', 'tutor'].includes(role) ? 'TEACHING WORKSPACE' : role === 'super_admin' ? 'PLATFORM WORKSPACE' : isInstitutionAdmin ? 'INSTITUTION WORKSPACE' : 'LEARN TOGETHER'}</span>
+      <h2>{role === 'student' ? 'Continue learning' : ['teacher', 'lecturer', 'tutor'].includes(role) ? 'Your teaching tools' : role === 'super_admin' ? 'Platform operations' : isInstitutionAdmin ? 'Institution services' : 'Classrooms & collaboration'}</h2>
+    </div></div>
     <div className="dashboard-experiences-grid">
+      {shortcuts.map((shortcut) => {
+        const requiresPlan = role === 'student' && premiumAccessRestricted && aiGeneratedServicePages.has(shortcut.page)
+        return <article className="panel dashboard-experience-card" key={shortcut.page}>
+          <span className="dashboard-experience-icon">{shortcut.icon}</span>
+          <div>
+            <span className="eyebrow">{shortcut.eyebrow}</span>
+            <h3>{shortcut.title}</h3>
+            <p>{shortcut.description}</p>
+            {requiresPlan && <small className="config-footnote">AI access is paused until you choose a plan.</small>}
+          </div>
+          <Button
+            variant="secondary"
+            onClick={() => onNavigate(requiresPlan ? 'payments' : shortcut.page)}
+          >
+            {requiresPlan ? 'Choose a plan' : shortcut.action}
+            <ArrowRight size={14} />
+          </Button>
+        </article>
+      })}
       {canOpenClassroom && <DashboardClassroomCard onNavigate={onNavigate} />}
       {canOpenClassroom && <article className="panel dashboard-experience-card">
         <span className="dashboard-experience-icon"><CalendarDays size={18} /></span>
@@ -1043,8 +1652,11 @@ function DashboardExperienceLinks({ role, memberships, onNavigate }: { role: Rol
       </article>}
       {canOpenClassroom && <article className="panel dashboard-experience-card">
         <span className="dashboard-experience-icon"><MessageCircle size={18} /></span>
-        <div><span className="eyebrow">CLASS COMMUNITY</span><h3>Class chats with Vester AI</h3><p>Open your class chat to ask Vester directly or mention @Vester in a conversation.</p></div>
-        <Button variant="secondary" onClick={() => onNavigate('chats')}>Open class chats <ArrowRight size={14} /></Button>
+        <div><span className="eyebrow">CLASS COMMUNITY</span><h3>Class chats with Vester AI</h3><p>{role === 'student' && studentChatDisabled ? 'Student chat is disabled by your institution. Ask an administrator to restore access.' : 'Open your class chat to ask Vester directly or mention @Vester in a conversation.'}</p></div>
+        <Button variant="secondary" disabled={role === 'student' && studentChatDisabled} onClick={() => onNavigate(role === 'student' && premiumAccessRestricted ? 'payments' : 'chats')}>
+          {role === 'student' && studentChatDisabled ? 'Disabled by institution' : role === 'student' && premiumAccessRestricted ? 'Choose a plan' : 'Open class chats'}
+          {!(role === 'student' && studentChatDisabled) && <ArrowRight size={14} />}
+        </Button>
       </article>}
       {canManageCollaboration && <article className="panel dashboard-experience-card">
         <span className="dashboard-experience-icon"><Building2 size={18} /></span>

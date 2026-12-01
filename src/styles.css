@@ -1243,6 +1243,8 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .chat-bubble p { margin: 0 0 3px; overflow-wrap: anywhere; font-size: 12px; line-height: 1.55; white-space: pre-wrap; }
 .chat-bubble > small { display: flex; align-items: center; justify-content: flex-end; gap: 3px; color: var(--muted); font-size: 8px; }
 .chat-message-mine .chat-bubble > small svg { color: #5e59cb; }
+.chat-message-receipt { display: inline-flex; align-items: center; }
+.chat-message-mine .chat-message-read svg { color: #1688e0; }
 .chat-welcome, .chat-empty, .chat-start-state { display: flex; align-items: center; flex-direction: column; justify-content: center; color: var(--muted); text-align: center; }
 .chat-welcome { min-height: 100%; }
 .chat-welcome > span, .chat-start-state > span, .chat-empty-icon { display: grid; place-items: center; width: 48px; height: 48px; border-radius: 15px; color: var(--purple-deep); background: var(--purple-soft); }
@@ -4806,6 +4808,36 @@ body {
 .lab-simulator input,
 .lab-range {
   accent-color: var(--accent-orange);
+}
+.workflow-panel { margin-bottom: 16px; padding: 18px; }
+.workflow-panel .panel-heading { margin-bottom: 14px; }
+.workflow-form { margin-top: 12px; }
+.workflow-form-action { display: flex; align-items: end; }
+.workflow-list { display: grid; gap: 12px; }
+.workflow-card { display: grid; gap: 12px; padding: 18px; }
+.workflow-card-heading,
+.workflow-card-footer { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.workflow-card-heading h2 { margin: 5px 0 0; color: var(--text-strong); font: 700 17px 'Manrope', sans-serif; }
+.workflow-card-heading time,
+.workflow-card > small,
+.workflow-card-footer small { color: var(--muted); font-size: 11px; }
+.workflow-message,
+.workflow-resource-description { margin: 0; color: var(--text); line-height: 1.65; white-space: pre-wrap; }
+.workflow-resource-content { max-height: 360px; overflow: auto; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); color: var(--text); font-size: 13px; line-height: 1.65; white-space: pre-wrap; }
+.workflow-procedure { display: grid; gap: 8px; margin: 0; padding-left: 22px; color: var(--text); font-size: 13px; line-height: 1.55; }
+.workflow-options { display: grid; gap: 8px; }
+.workflow-option-row { display: flex; justify-content: space-between; gap: 12px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); }
+.workflow-option-button { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 42px; padding: 9px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
+.workflow-option-button:hover:not(:disabled),
+.workflow-option-selected { border-color: var(--purple); background: var(--purple-soft); }
+.workflow-option-button:disabled { cursor: default; }
+.workflow-student-submit { display: grid; gap: 10px; }
+.workflow-student-submit label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.workflow-student-submit textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); padding: 10px 11px; font: inherit; resize: vertical; }
+.workflow-student-submit textarea:focus { outline: 2px solid var(--purple); outline-offset: 1px; }
+@media (max-width: 720px) {
+  .workflow-card-heading,
+  .workflow-card-footer { flex-direction: column; }
 }
 
 .chat-tutor-avatar,

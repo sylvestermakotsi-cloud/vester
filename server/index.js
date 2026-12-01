@@ -168,7 +168,7 @@ const responseHeaders = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; connect-src 'self' stun:; img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://covers.openlibrary.org https://archive.org; frame-src 'self' https://www.youtube.com https://archive.org https://www.gutenberg.org https://openlibrary.org https://www.tinkercad.com https://tinkercad.com https://phet.colorado.edu; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'",
+  'Content-Security-Policy': "default-src 'self'; connect-src 'self' stun: stuns: turn: turns:; img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://covers.openlibrary.org https://archive.org; frame-src 'self' https://www.youtube.com https://archive.org https://www.gutenberg.org https://openlibrary.org https://www.tinkercad.com https://tinkercad.com https://phet.colorado.edu; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'",
   'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=(), payment=()',
 }
 const supportedRoles = [
@@ -437,7 +437,7 @@ const schoolLearningAccess = (user) => {
 const requireSchoolTeacherLink = (user, method, path) => {
   const access = schoolLearningAccess(user)
   if (!access.teacherLinkRequired || access.teacherLinked) return
-  const allowed = (method === 'GET' && ['/api/me', '/api/access', '/api/school/link-status', '/api/guardian/invitations'].includes(path))
+  const allowed = (method === 'GET' && ['/api/me', '/api/access', '/api/school/link-status', '/api/guardian/invitations', '/api/rewards/student'].includes(path))
     || (method === 'PATCH' && path === '/api/profile')
     || (method === 'POST' && path === '/api/auth/password/change')
     || (method === 'POST' && path === '/api/auth/verify-email/resend')
@@ -794,7 +794,6 @@ const aiAccessMode = () => {
   return 'testing'
 }
 const aiActivityRequest = (path) => path.startsWith('/api/chat/')
-  || path.startsWith('/api/rewards/')
   || path === '/api/teacher/class-cats'
   || path === '/api/student/class-cats'
   || path.startsWith('/api/class-cats/')
@@ -1220,9 +1219,11 @@ const createChatMessage = ({ roomId, senderId, content = '' }) => {
   db.prepare("UPDATE chat_rooms SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?").run(roomId)
   const sender = db.prepare('SELECT display_name FROM users WHERE id = ?').get(senderId)
   const recipients = db.prepare('SELECT user_id FROM chat_room_members WHERE room_id = ? AND user_id != ?').all(roomId, senderId)
+  const insertReceipt = db.prepare('INSERT INTO chat_message_receipts (message_id, user_id) VALUES (?, ?)')
   const preview = content || 'Shared an attachment'
   const insertNotification = db.prepare('INSERT INTO notifications (id, user_id, type, title, body, resource_id) VALUES (?, ?, ?, ?, ?, ?)')
   for (const recipient of recipients) {
+    insertReceipt.run(id, recipient.user_id)
     insertNotification.run(randomUUID(), recipient.user_id, 'chat_message', sender.display_name || 'New message', preview.slice(0, 180), roomId)
   }
   return id
@@ -1622,6 +1623,28 @@ const route = async (req, res) => {
     const userRoles = membershipsFor(user.id).map((membership) => membership.role)
     if (!userRoles.some((role) => chatRoles.has(role))) throw fail(403, 'Student and teaching accounts can use class chat.')
     requireStudentChatEnabled(user.id)
+    if (method === 'GET' && path === '/api/chat/ice-config') {
+      const readIceUrls = (value, fallback = []) => {
+        const urls = value === undefined ? fallback : value.split(',').map((url) => url.trim()).filter(Boolean)
+        if (urls.some((url) => !/^(stuns?|turns?):/i.test(url))) {
+          throw fail(500, 'Chat ICE server URLs must use stun:, stuns:, turn:, or turns:.')
+        }
+        return urls
+      }
+      const stunUrls = readIceUrls(process.env.CHAT_ICE_STUN_URLS, ['stun:stun.l.google.com:19302'])
+      const turnUrls = readIceUrls(process.env.CHAT_ICE_TURN_URLS)
+      const iceServers = []
+      if (stunUrls.length) iceServers.push({ urls: stunUrls })
+      if (turnUrls.length) {
+        const sharedSecret = process.env.CHAT_ICE_TURN_SHARED_SECRET
+        if (!sharedSecret) throw fail(503, 'Group calls need CHAT_ICE_TURN_SHARED_SECRET configured for the TURN relay.')
+        const username = `${Math.floor(Date.now() / 1000) + 3600}:${user.id}`
+        const credential = createHmac('sha1', sharedSecret).update(username).digest('base64')
+        iceServers.push({ urls: turnUrls, username, credential })
+      }
+      send(res, 200, { iceServers })
+      return
+    }
     if (method === 'GET' && path === '/api/chat/people') {
       send(res, 200, { people: chatPeopleFor(user.id) })
       return
@@ -1653,6 +1676,16 @@ const route = async (req, res) => {
           SELECT message.created_at FROM chat_messages message
           WHERE message.room_id = room.id ORDER BY message.rowid DESC LIMIT 1
         ) AS last_message_at, (
+          SELECT message.id FROM chat_messages message
+          WHERE message.room_id = room.id ORDER BY message.rowid DESC LIMIT 1
+        ) AS last_message_id, (
+          SELECT message.sender_id FROM chat_messages message
+          WHERE message.room_id = room.id ORDER BY message.rowid DESC LIMIT 1
+        ) AS last_sender_id, (
+          SELECT sender.display_name FROM chat_messages message
+          JOIN users sender ON sender.id = message.sender_id
+          WHERE message.room_id = room.id ORDER BY message.rowid DESC LIMIT 1
+        ) AS last_sender_name, (
           SELECT COUNT(*) FROM chat_messages message
           JOIN chat_room_members member ON member.room_id = message.room_id
           WHERE member.room_id = room.id AND member.user_id = ?
@@ -1727,28 +1760,97 @@ const route = async (req, res) => {
       send(res, 201, { room: db.prepare('SELECT * FROM chat_rooms WHERE id = ?').get(roomId) })
       return
     }
-    const chatRoomMatch = path.match(/^\/api\/chat\/rooms\/([^/]+)(?:\/(messages|attachments|call|signals))?$/)
+    const chatRoomMatch = path.match(/^\/api\/chat\/rooms\/([^/]+)(?:\/(messages|attachments|call|signals|members))?$/)
     if (chatRoomMatch) {
       const roomId = chatRoomMatch[1]
       const action = chatRoomMatch[2] || ''
       const room = chatRoomFor(roomId, user.id)
       if (!room) throw fail(404, 'Chat not found.')
+      if (method === 'POST' && action === 'members') {
+        if (!consumeRateLimit('chat_room_members', user.id, 20, 10 * 60_000)) throw fail(429, 'You have added people to chats too quickly. Please try again later.')
+        const body = await readBody(req)
+        const requestedIds = Array.isArray(body.memberIds)
+          ? [...new Set(body.memberIds.filter((id) => typeof id === 'string' && id !== user.id))]
+          : []
+        if (!requestedIds.length || requestedIds.length > 19) throw fail(400, 'Choose between 1 and 19 classmates or teachers.')
+        const bodyTitle = typeof body.title === 'string' ? cleanString(body.title, 80).trim() : ''
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          const currentRoom = db.prepare('SELECT * FROM chat_rooms WHERE id = ?').get(roomId)
+          const currentIds = new Set(db.prepare('SELECT user_id FROM chat_room_members WHERE room_id = ?').all(roomId).map((member) => member.user_id))
+          const newIds = requestedIds.filter((id) => !currentIds.has(id))
+          if (!newIds.length) throw fail(400, 'Choose at least one person who is not already in this chat.')
+          if (currentIds.size + newIds.length > 20) throw fail(400, 'A study chat can have up to 20 participants.')
+          for (const peerId of newIds) {
+            if (!canChatWith(user.id, peerId)) throw fail(403, 'A selected person is not in one of your classes or institution workspaces.')
+          }
+          const title = currentRoom.room_type === 'direct' ? (bodyTitle || 'Study group') : (bodyTitle || currentRoom.title)
+          const callActive = Boolean(db.prepare('SELECT 1 FROM chat_active_calls WHERE room_id = ?').get(roomId))
+          if (currentRoom.room_type === 'direct') {
+            db.prepare("UPDATE chat_rooms SET room_type = 'group', title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?").run(title, roomId)
+          } else if (bodyTitle) {
+            db.prepare('UPDATE chat_rooms SET title = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?').run(title, roomId)
+          }
+          const addMember = db.prepare('INSERT INTO chat_room_members (room_id, user_id) VALUES (?, ?)')
+          const insertNotification = db.prepare('INSERT INTO notifications (id, user_id, type, title, body, resource_id) VALUES (?, ?, ?, ?, ?, ?)')
+          for (const peerId of newIds) {
+            addMember.run(roomId, peerId)
+            insertNotification.run(
+              randomUUID(),
+              peerId,
+              callActive ? 'chat_call' : 'chat_group',
+              callActive ? 'A study group call is in progress' : 'Added to a study group',
+              callActive ? 'Open this study chat to join the call.' : title,
+              roomId,
+            )
+          }
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+        send(res, 200, { room: db.prepare('SELECT * FROM chat_rooms WHERE id = ?').get(roomId) })
+        return
+      }
       if (method === 'GET' && action === 'messages') {
         const after = chatCursor(url.searchParams.get('after'))
         const messages = db.prepare(`
           SELECT message.rowid AS sequence, message.id, message.sender_id, sender.display_name AS sender_name,
             message.content, message.created_at, attachment.id AS attachment_id,
             attachment.original_name AS attachment_name, attachment.media_type AS attachment_type,
-            attachment.byte_size AS attachment_size
+            attachment.byte_size AS attachment_size,
+            (SELECT COUNT(*) FROM chat_message_receipts receipt
+              WHERE receipt.message_id = message.id AND receipt.read_at IS NOT NULL) AS read_count,
+            (SELECT COUNT(*) FROM chat_message_receipts receipt
+              WHERE receipt.message_id = message.id) AS recipient_count
           FROM chat_messages message
           JOIN users sender ON sender.id = message.sender_id
           LEFT JOIN chat_attachments attachment ON attachment.message_id = message.id
           WHERE message.room_id = ? AND message.rowid > ?
           ORDER BY message.rowid LIMIT 100
         `).all(roomId, after)
+        const markMessageRead = db.prepare(`
+          UPDATE chat_message_receipts
+          SET delivered_at = COALESCE(delivered_at, CURRENT_TIMESTAMP),
+              read_at = COALESCE(read_at, CURRENT_TIMESTAMP)
+          WHERE message_id = ? AND user_id = ?
+        `)
+        for (const message of messages) {
+          if (message.sender_id !== user.id) markMessageRead.run(message.id, user.id)
+        }
         db.prepare("UPDATE chat_room_members SET last_read_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE room_id = ? AND user_id = ?").run(roomId, user.id)
         db.prepare("UPDATE notifications SET read_at = CURRENT_TIMESTAMP WHERE user_id = ? AND resource_id = ? AND type IN ('chat_group', 'chat_call', 'chat_message') AND read_at IS NULL").run(user.id, roomId)
-        send(res, 200, { messages })
+        const receiptUpdates = db.prepare(`
+          SELECT message.id AS message_id,
+            COUNT(receipt.read_at) AS read_count,
+            COUNT(*) AS recipient_count
+          FROM chat_messages message
+          JOIN chat_message_receipts receipt ON receipt.message_id = message.id
+          WHERE message.room_id = ? AND message.sender_id = ?
+          GROUP BY message.id
+          ORDER BY message.rowid DESC LIMIT 100
+        `).all(roomId, user.id)
+        send(res, 200, { messages, receiptUpdates })
         return
       }
       if (method === 'POST' && action === 'messages') {
@@ -1759,7 +1861,11 @@ const route = async (req, res) => {
         const messageId = createChatMessage({ roomId, senderId: user.id, content })
         const message = db.prepare(`
           SELECT message.rowid AS sequence, message.id, message.sender_id, sender.display_name AS sender_name,
-            message.content, message.created_at
+            message.content, message.created_at,
+            (SELECT COUNT(*) FROM chat_message_receipts receipt
+              WHERE receipt.message_id = message.id AND receipt.read_at IS NOT NULL) AS read_count,
+            (SELECT COUNT(*) FROM chat_message_receipts receipt
+              WHERE receipt.message_id = message.id) AS recipient_count
           FROM chat_messages message JOIN users sender ON sender.id = message.sender_id
           WHERE message.id = ?
         `).get(messageId)
@@ -2842,20 +2948,32 @@ const route = async (req, res) => {
   if (method === 'POST' && path === '/api/laboratories/sessions') {
     const body = await readBody(req)
     const experience = resolveLearnerExperience(user)
-    const definitionId = cleanString(body.laboratoryDefinitionId, 180)
+    let teacherAssignment = null
+    let definitionId = cleanOptionalString(body.laboratoryDefinitionId, 180) || ''
+    if (body.teacherLabAssignmentId) {
+      teacherAssignment = db.prepare(`SELECT assignment.* FROM teacher_lab_assignments assignment
+        JOIN institution_classes class ON class.id = assignment.class_id
+        WHERE assignment.id = ? AND assignment.status = 'published'`).get(cleanString(body.teacherLabAssignmentId, 180))
+      if (!teacherAssignment || !studentIsInClass(user.id, teacherAssignment.class_id)) {
+        throw fail(404, 'Published virtual-lab assignment not found for your class.')
+      }
+      definitionId = teacherAssignment.laboratory_definition_id
+    }
+    if (!definitionId) throw fail(400, 'Choose an active laboratory or published class assignment.')
     const definition = db.prepare('SELECT * FROM laboratory_definitions WHERE id = ? AND status = ?').get(definitionId, 'active')
       || db.prepare("SELECT * FROM laboratory_definitions WHERE code = ? AND status = 'active' ORDER BY version DESC LIMIT 1").get(definitionId)
     if (!definition) throw fail(404, 'Laboratory definition not found.')
     const id = randomUUID()
     db.prepare(`
       INSERT INTO laboratory_sessions
-        (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(id, experience.institutionId, user.id, definition.id,
+        (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json,teacher_lab_assignment_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, teacherAssignment ? db.prepare('SELECT institution_id FROM institution_classes WHERE id = ?').get(teacherAssignment.class_id).institution_id : experience.institutionId,
+      user.id, definition.id,
       typeof body.unitOfferingId === 'string' ? cleanOptionalString(body.unitOfferingId,180) || null : null,
       typeof body.outcomeId === 'string' ? cleanOptionalString(body.outcomeId,180) || null : null,
-      JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}))
-    recordAudit(user.id,'laboratory.session_started','laboratory_session',id,{ laboratoryDefinitionId:definition.id })
+      JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}), teacherAssignment?.id || null)
+    recordAudit(user.id,'laboratory.session_started','laboratory_session',id,{ laboratoryDefinitionId:definition.id, teacherLabAssignmentId:teacherAssignment?.id || null })
     send(res,201,{ session:db.prepare('SELECT * FROM laboratory_sessions WHERE id=?').get(id) })
     return
   }
@@ -3828,6 +3946,248 @@ const route = async (req, res) => {
     })
     return
   }
+  if (method === 'GET' && path === '/api/teacher/professional-growth') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const entries = db.prepare(`SELECT * FROM teacher_growth_entries
+      WHERE teacher_user_id = ? ORDER BY updated_at DESC LIMIT 200`).all(user.id)
+    send(res, 200, { entries })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/professional-growth') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    const id = cleanOptionalString(body.id, 180) || randomUUID()
+    const entryType = body.entryType
+    const title = cleanString(body.title, 180)
+    const content = cleanString(body.content, 10000)
+    const targetDate = body.targetDate === null || body.targetDate === '' ? null : cleanOptionalString(body.targetDate, 20)
+    if (!institutionId || !['goal', 'reflection', 'evidence'].includes(entryType) || !title || !content) {
+      throw fail(400, 'Choose an institution, entry type, title, and professional-growth details.')
+    }
+    if (targetDate && (!/^\d{4}-\d{2}-\d{2}$/.test(targetDate) || !Number.isFinite(Date.parse(`${targetDate}T00:00:00Z`)))) {
+      throw fail(400, 'Enter a valid professional-growth target date.')
+    }
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    const existing = db.prepare('SELECT * FROM teacher_growth_entries WHERE id = ?').get(id)
+    if (existing) {
+      if (existing.teacher_user_id !== user.id) throw fail(409, 'This offline draft ID is already in use.')
+      if (body.baseRevision !== existing.revision) throw fail(409, 'This professional-growth entry changed on another device. Keep your local draft and review the current server version.')
+      db.prepare(`UPDATE teacher_growth_entries SET entry_type = ?, title = ?, content = ?,
+        target_date = ?, status = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND teacher_user_id = ?`).run(entryType, title, content, targetDate,
+        ['active', 'completed', 'archived'].includes(body.status) ? body.status : existing.status, id, user.id)
+    } else {
+      db.prepare(`INSERT INTO teacher_growth_entries
+        (id, teacher_user_id, institution_id, entry_type, title, content, target_date, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, 'active')`).run(id, user.id, institutionId, entryType, title, content, targetDate)
+    }
+    recordAudit(user.id, 'teacher.growth_entry_saved', 'teacher_growth_entry', id, { entryType })
+    send(res, existing ? 200 : 201, { entry: db.prepare('SELECT * FROM teacher_growth_entries WHERE id = ?').get(id) })
+    return
+  }
+  const teacherGrowthEntryMatch = path.match(/^\/api\/teacher\/professional-growth\/([^/]+)$/)
+  if (teacherGrowthEntryMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const existing = db.prepare('SELECT * FROM teacher_growth_entries WHERE id = ? AND teacher_user_id = ?').get(teacherGrowthEntryMatch[1], user.id)
+    if (!existing) throw fail(404, 'Professional-growth entry not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], existing.institution_id)
+    const body = await readBody(req)
+    if (body.baseRevision !== existing.revision) throw fail(409, 'This professional-growth entry changed on another device. Keep your local draft and review the current server version.')
+    const status = body.status === undefined ? existing.status : body.status
+    if (!['active', 'completed', 'archived'].includes(status)) throw fail(400, 'Choose an active, completed, or archived status.')
+    db.prepare(`UPDATE teacher_growth_entries SET status = ?, revision = revision + 1,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(status, existing.id)
+    recordAudit(user.id, 'teacher.growth_entry_updated', 'teacher_growth_entry', existing.id, { status })
+    send(res, 200, { entry: db.prepare('SELECT * FROM teacher_growth_entries WHERE id = ?').get(existing.id) })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/shared-resources') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const institutionId = cleanString(url.searchParams.get('institutionId'), 180)
+    if (!institutionId) throw fail(400, 'Choose an institution resource library.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    const search = cleanOptionalString(url.searchParams.get('q'), 100)
+    const resources = db.prepare(`
+      SELECT resource.id, resource.institution_id, resource.created_by, resource.title,
+        resource.resource_type, resource.description, resource.content, resource.status,
+        resource.version, resource.created_at, resource.updated_at,
+        creator.display_name AS creator_name
+      FROM teacher_shared_resources resource
+      JOIN users creator ON creator.id = resource.created_by
+      WHERE resource.institution_id = ?
+        AND (resource.status = 'published' OR resource.created_by = ?)
+        AND (? IS NULL OR resource.title LIKE '%' || ? || '%' OR resource.description LIKE '%' || ? || '%')
+      ORDER BY CASE WHEN resource.status = 'published' THEN 0 ELSE 1 END,
+        resource.updated_at DESC LIMIT 100
+    `).all(institutionId, user.id, search, search, search)
+    send(res, 200, { resources })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/shared-resources') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    const id = cleanOptionalString(body.id, 180) || randomUUID()
+    const title = cleanString(body.title, 180)
+    const resourceType = body.resourceType
+    const description = typeof body.description === 'string' ? cleanString(body.description, 1000) : ''
+    const content = cleanString(body.content, 20000)
+    if (!institutionId || !title || !['lesson', 'worksheet', 'assessment', 'practical', 'other'].includes(resourceType) || !content) {
+      throw fail(400, 'Choose an institution, resource type, title, and resource content.')
+    }
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    const existing = db.prepare('SELECT * FROM teacher_shared_resources WHERE id = ?').get(id)
+    if (existing) {
+      if (existing.created_by !== user.id || existing.institution_id !== institutionId) throw fail(409, 'This offline draft ID is already in use.')
+      if (body.baseVersion !== existing.version) throw fail(409, 'This shared resource changed on another device. Keep your local draft and review the current server version.')
+      if (existing.status !== 'draft') throw fail(409, 'Only resource drafts can be synchronized.')
+      const version = existing.version + 1
+      db.prepare(`UPDATE teacher_shared_resources SET title = ?, resource_type = ?, description = ?,
+        content = ?, version = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .run(title, resourceType, description, content, version, id)
+      db.prepare(`INSERT INTO teacher_shared_resource_versions
+        (id, resource_id, version, created_by, snapshot_json) VALUES (?, ?, ?, ?, ?)`)
+        .run(randomUUID(), id, version, user.id, JSON.stringify({ title, resourceType, description, content, status: 'draft' }))
+    } else {
+      db.prepare(`INSERT INTO teacher_shared_resources
+        (id, institution_id, created_by, title, resource_type, description, content)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, institutionId, user.id, title, resourceType, description, content)
+      db.prepare(`INSERT INTO teacher_shared_resource_versions
+        (id, resource_id, version, created_by, snapshot_json) VALUES (?, ?, 1, ?, ?)`)
+        .run(randomUUID(), id, user.id, JSON.stringify({ title, resourceType, description, content, status: 'draft' }))
+    }
+    recordAudit(user.id, 'teacher.shared_resource_saved', 'teacher_shared_resource', id, { institutionId, resourceType })
+    send(res, existing ? 200 : 201, { resource: db.prepare('SELECT * FROM teacher_shared_resources WHERE id = ?').get(id) })
+    return
+  }
+  const teacherSharedResourceMatch = path.match(/^\/api\/teacher\/shared-resources\/([^/]+)(?:\/(publish|versions))?$/)
+  if (teacherSharedResourceMatch && teacherSharedResourceMatch[2] === 'versions' && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const resource = db.prepare('SELECT * FROM teacher_shared_resources WHERE id = ?').get(teacherSharedResourceMatch[1])
+    if (!resource) throw fail(404, 'Shared teaching resource not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], resource.institution_id)
+    if (resource.status !== 'published' && resource.created_by !== user.id) throw fail(404, 'Shared teaching resource not found.')
+    const versions = db.prepare(`SELECT version.version, version.snapshot_json, version.created_at,
+      creator.display_name AS creator_name FROM teacher_shared_resource_versions version
+      JOIN users creator ON creator.id = version.created_by
+      WHERE version.resource_id = ? ORDER BY version.version DESC LIMIT 50`).all(resource.id)
+    send(res, 200, { versions: versions.map(({ snapshot_json, ...version }) => ({ ...version, snapshot: JSON.parse(snapshot_json) })) })
+    return
+  }
+  if (teacherSharedResourceMatch && teacherSharedResourceMatch[2] === 'publish' && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const resource = db.prepare('SELECT * FROM teacher_shared_resources WHERE id = ? AND created_by = ?').get(teacherSharedResourceMatch[1], user.id)
+    if (!resource) throw fail(404, 'Your teaching-resource draft was not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], resource.institution_id)
+    if (resource.status !== 'draft') throw fail(409, 'This resource is no longer a draft.')
+    db.prepare(`UPDATE teacher_shared_resources SET status = 'published', version = version + 1,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(resource.id)
+    const published = db.prepare('SELECT * FROM teacher_shared_resources WHERE id = ?').get(resource.id)
+    db.prepare(`INSERT INTO teacher_shared_resource_versions
+      (id, resource_id, version, created_by, snapshot_json) VALUES (?, ?, ?, ?, ?)`)
+      .run(randomUUID(), resource.id, published.version, user.id, JSON.stringify({
+        title: published.title, resourceType: published.resource_type, description: published.description,
+        content: published.content, status: published.status,
+      }))
+    recordAudit(user.id, 'teacher.shared_resource_published', 'teacher_shared_resource', resource.id, { institutionId: resource.institution_id })
+    send(res, 200, { resource: published })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/lab-catalog') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const institutionId = cleanString(url.searchParams.get('institutionId'), 180)
+    if (!institutionId) throw fail(400, 'Choose an institution lab catalog.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    const definitions = db.prepare(`SELECT id, institution_id, discipline, code, title, description, engine_key, version
+      FROM laboratory_definitions WHERE status = 'active' AND (institution_id IS NULL OR institution_id = ?)
+      ORDER BY discipline, title`).all(institutionId)
+    send(res, 200, { definitions })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/lab-assignments') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const assignments = db.prepare(`SELECT assignment.*, definition.code AS laboratory_code,
+      definition.title AS laboratory_title, definition.discipline FROM teacher_lab_assignments assignment
+      JOIN laboratory_definitions definition ON definition.id = assignment.laboratory_definition_id
+      WHERE assignment.class_id = ? ORDER BY assignment.created_at DESC`).all(classRow.id)
+      .map(({ procedure_json, rubric_json, ...assignment }) => ({
+        ...assignment, procedure: JSON.parse(procedure_json), rubric: JSON.parse(rubric_json),
+      }))
+    send(res, 200, { assignments })
+    return
+  }
+  if (method === 'GET' && path === '/api/laboratories/assignments') {
+    requireRole(user.id, ['student'])
+    const assignments = db.prepare(`SELECT assignment.id, assignment.class_id, assignment.title,
+      assignment.instructions, assignment.procedure_json, assignment.rubric_json, assignment.due_at,
+      definition.code AS laboratory_code, definition.title AS laboratory_title, definition.discipline,
+      class.name AS class_name
+      FROM teacher_lab_assignments assignment
+      JOIN institution_classes class ON class.id = assignment.class_id
+      JOIN institution_class_students roster ON roster.class_id = class.id AND roster.student_user_id = ?
+      JOIN institution_memberships membership
+        ON membership.institution_id = class.institution_id AND membership.user_id = roster.student_user_id
+        AND membership.role = 'student'
+      JOIN laboratory_definitions definition ON definition.id = assignment.laboratory_definition_id
+      WHERE assignment.status = 'published'
+      ORDER BY CASE WHEN assignment.due_at IS NULL THEN 1 ELSE 0 END, assignment.due_at, assignment.created_at DESC
+    `).all(user.id).map(({ procedure_json, rubric_json, ...assignment }) => ({
+      ...assignment, procedure: JSON.parse(procedure_json), rubric: JSON.parse(rubric_json),
+    }))
+    send(res, 200, { assignments })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/lab-assignments') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const definitionId = cleanOptionalString(body.laboratoryDefinitionId, 180)
+    const title = cleanString(body.title, 180)
+    const instructions = typeof body.instructions === 'string' ? cleanString(body.instructions, 4000) : ''
+    const procedure = Array.isArray(body.procedure)
+      ? body.procedure.map((step) => typeof step === 'string' ? cleanString(step, 500) : '').filter(Boolean)
+      : []
+    const rubric = Array.isArray(body.rubric)
+      ? body.rubric.map((criterion) => typeof criterion === 'string' ? cleanString(criterion, 300) : '').filter(Boolean)
+      : []
+    if (!classId || !definitionId || !title || !procedure.length || procedure.length > 20 || rubric.length > 12) {
+      throw fail(400, 'Choose a class, active lab, title, and one to twenty procedure steps.')
+    }
+    const classRow = assignedTeacherClass(user.id, classId)
+    const definition = db.prepare(`SELECT id FROM laboratory_definitions WHERE id = ? AND status = 'active'
+      AND (institution_id IS NULL OR institution_id = ?)`).get(definitionId, classRow.institution_id)
+    if (!definition) throw fail(404, 'The selected active lab is not available to this class.')
+    const dueAt = body.dueAt ? cleanOptionalString(body.dueAt, 40) : null
+    if (dueAt && !Number.isFinite(Date.parse(dueAt))) throw fail(400, 'Enter a valid practical due date.')
+    const id = randomUUID()
+    db.prepare(`INSERT INTO teacher_lab_assignments
+      (id, class_id, teacher_user_id, laboratory_definition_id, title, instructions, procedure_json, rubric_json, due_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
+      JSON.stringify(procedure), JSON.stringify(rubric), dueAt)
+    recordAudit(user.id, 'teacher.lab_assignment_drafted', 'teacher_lab_assignment', id, { classId: classRow.id, definitionId })
+    send(res, 201, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(id) })
+    return
+  }
+  const teacherLabAssignmentMatch = path.match(/^\/api\/teacher\/lab-assignments\/([^/]+)$/)
+  if (teacherLabAssignmentMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const assignment = db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ? AND teacher_user_id = ?').get(teacherLabAssignmentMatch[1], user.id)
+    if (!assignment) throw fail(404, 'Virtual-lab assignment not found.')
+    assignedTeacherClass(user.id, assignment.class_id)
+    const body = await readBody(req)
+    const status = body.status === undefined ? assignment.status : body.status
+    if (!['draft', 'published', 'archived'].includes(status)) throw fail(400, 'Choose draft, published, or archived status.')
+    const result = db.prepare(`UPDATE teacher_lab_assignments SET status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND teacher_user_id = ?`).run(status, assignment.id, user.id)
+    if (!result.changes) throw fail(409, 'Virtual-lab assignment changed while saving.')
+    recordAudit(user.id, `teacher.lab_assignment_${status}`, 'teacher_lab_assignment', assignment.id)
+    send(res, 200, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(assignment.id) })
+    return
+  }
   if (method === 'POST' && path === '/api/teacher/curricula/assignment') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
     const body = await readBody(req)
@@ -4716,6 +5076,235 @@ const route = async (req, res) => {
     `).get(user.id, guardianStudentProgressMatch[1])
     if (!linked) throw fail(403, 'You can only view progress for learners who have linked and accepted your parent account.')
     send(res, 200, learnerProgressFor(guardianStudentProgressMatch[1]))
+    return
+  }
+  if (method === 'GET' && path === '/api/guardian/messages') {
+    requireRole(user.id, ['parent'])
+    const messages = db.prepare(`
+      SELECT message.id, message.subject, message.message, message.sent_at,
+        message.created_at, learner.display_name AS student_name,
+        class.name AS class_name, teacher.display_name AS teacher_name,
+        institution.name AS institution_name
+      FROM teacher_parent_messages message
+      JOIN student_guardians link
+        ON link.institution_id = message.institution_id
+        AND link.student_user_id = message.student_user_id
+        AND link.guardian_user_id = message.guardian_user_id
+      JOIN guardian_link_invitations invitation
+        ON invitation.id = link.invitation_id
+        AND invitation.status = 'accepted'
+        AND invitation.guardian_user_id = link.guardian_user_id
+      JOIN institution_memberships parent_membership
+        ON parent_membership.institution_id = message.institution_id
+        AND parent_membership.user_id = message.guardian_user_id
+        AND parent_membership.role = 'parent'
+      JOIN users learner ON learner.id = message.student_user_id
+      JOIN users teacher ON teacher.id = message.teacher_user_id
+      JOIN institution_classes class ON class.id = message.class_id
+      JOIN institutions institution ON institution.id = message.institution_id
+      WHERE message.guardian_user_id = ? AND message.status = 'sent'
+      ORDER BY message.sent_at DESC, message.id DESC
+      LIMIT 100
+    `).all(user.id)
+    send(res, 200, { messages })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/parent-messages') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const recipients = db.prepare(`
+      SELECT learner.id AS student_user_id, learner.display_name AS student_name,
+        guardian.id AS guardian_user_id, guardian.display_name AS guardian_name,
+        guardian.email AS guardian_email
+      FROM institution_class_students roster
+      JOIN institution_memberships student_membership
+        ON student_membership.institution_id = ? AND student_membership.user_id = roster.student_user_id
+        AND student_membership.role = 'student'
+      JOIN users learner ON learner.id = roster.student_user_id
+      JOIN student_guardians link
+        ON link.institution_id = ? AND link.student_user_id = roster.student_user_id
+      JOIN guardian_link_invitations invitation
+        ON invitation.id = link.invitation_id AND invitation.status = 'accepted'
+        AND invitation.guardian_user_id = link.guardian_user_id
+      JOIN institution_memberships parent_membership
+        ON parent_membership.institution_id = link.institution_id
+        AND parent_membership.user_id = link.guardian_user_id AND parent_membership.role = 'parent'
+      JOIN users guardian ON guardian.id = link.guardian_user_id
+      WHERE roster.class_id = ?
+      ORDER BY learner.display_name, guardian.display_name
+    `).all(classRow.institution_id, classRow.institution_id, classRow.id)
+    const messages = db.prepare(`
+      SELECT message.*, learner.display_name AS student_name,
+        guardian.display_name AS guardian_name, guardian.email AS guardian_email
+      FROM teacher_parent_messages message
+      JOIN users learner ON learner.id = message.student_user_id
+      JOIN users guardian ON guardian.id = message.guardian_user_id
+      WHERE message.teacher_user_id = ? AND message.class_id = ?
+      ORDER BY message.created_at DESC LIMIT 100
+    `).all(user.id, classRow.id)
+    send(res, 200, { recipients, messages })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/parent-messages') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const studentId = cleanOptionalString(body.studentUserId, 180)
+    const guardianId = cleanOptionalString(body.guardianUserId, 180)
+    const subject = cleanString(body.subject, 180)
+    const message = cleanString(body.message, 5000)
+    if (!classId || !studentId || !guardianId || !subject || !message) {
+      throw fail(400, 'Choose a class, linked parent, subject, and message.')
+    }
+    const classRow = assignedTeacherClass(user.id, classId)
+    if (!studentIsInClass(studentId, classRow.id)) throw fail(403, 'The learner is not on this assigned class roster.')
+    const linked = db.prepare(`
+      SELECT 1 FROM student_guardians link
+      JOIN guardian_link_invitations invitation
+        ON invitation.id = link.invitation_id AND invitation.status = 'accepted'
+        AND invitation.guardian_user_id = link.guardian_user_id
+      JOIN institution_memberships membership
+        ON membership.institution_id = link.institution_id
+        AND membership.user_id = link.guardian_user_id AND membership.role = 'parent'
+      WHERE link.institution_id = ? AND link.student_user_id = ? AND link.guardian_user_id = ?
+    `).get(classRow.institution_id, studentId, guardianId)
+    if (!linked) throw fail(403, 'Messages can only be prepared for an accepted parent link.')
+    const id = randomUUID()
+    db.prepare(`
+      INSERT INTO teacher_parent_messages
+        (id, institution_id, class_id, student_user_id, guardian_user_id, teacher_user_id, subject, message)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, classRow.institution_id, classRow.id, studentId, guardianId, user.id, subject, message)
+    recordAudit(user.id, 'teacher.parent_message_drafted', 'teacher_parent_message', id, { classId: classRow.id })
+    send(res, 201, { message: db.prepare('SELECT * FROM teacher_parent_messages WHERE id = ?').get(id) })
+    return
+  }
+  const teacherParentMessageMatch = path.match(/^\/api\/teacher\/parent-messages\/([^/]+)$/)
+  if (teacherParentMessageMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const draft = db.prepare('SELECT * FROM teacher_parent_messages WHERE id = ? AND teacher_user_id = ?').get(teacherParentMessageMatch[1], user.id)
+    if (!draft) throw fail(404, 'Parent communication draft not found.')
+    if (draft.status !== 'draft') throw fail(409, 'Sent parent messages cannot be changed.')
+    const classRow = assignedTeacherClass(user.id, draft.class_id)
+    const body = await readBody(req)
+    if (body.send !== true) throw fail(400, 'Explicitly confirm sending this message to the linked parent inbox.')
+    const linked = db.prepare(`
+      SELECT 1 FROM student_guardians link
+      JOIN guardian_link_invitations invitation
+        ON invitation.id = link.invitation_id AND invitation.status = 'accepted'
+        AND invitation.guardian_user_id = link.guardian_user_id
+      JOIN institution_memberships membership
+        ON membership.institution_id = link.institution_id
+        AND membership.user_id = link.guardian_user_id AND membership.role = 'parent'
+      WHERE link.institution_id = ? AND link.student_user_id = ? AND link.guardian_user_id = ?
+    `).get(classRow.institution_id, draft.student_user_id, draft.guardian_user_id)
+    if (!linked) throw fail(403, 'The accepted parent link is no longer active.')
+    db.prepare(`UPDATE teacher_parent_messages SET status = 'sent', sent_at = CURRENT_TIMESTAMP,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'`).run(draft.id)
+    recordAudit(user.id, 'teacher.parent_message_sent', 'teacher_parent_message', draft.id, { classId: classRow.id })
+    send(res, 200, { message: db.prepare('SELECT * FROM teacher_parent_messages WHERE id = ?').get(draft.id) })
+    return
+  }
+  if (method === 'GET' && path === '/api/classroom-pulses/active') {
+    requireRole(user.id, ['student'])
+    const pulses = db.prepare(`
+      SELECT pulse.id, pulse.class_id, pulse.prompt, pulse.options_json, pulse.created_at,
+        class.name AS class_name,
+        EXISTS(SELECT 1 FROM classroom_pulse_responses response
+          WHERE response.pulse_id = pulse.id AND response.student_user_id = ?) AS has_responded
+      FROM classroom_pulses pulse
+      JOIN institution_classes class ON class.id = pulse.class_id
+      JOIN institution_class_students roster ON roster.class_id = class.id AND roster.student_user_id = ?
+      JOIN institution_memberships membership
+        ON membership.institution_id = class.institution_id
+        AND membership.user_id = roster.student_user_id AND membership.role = 'student'
+      WHERE pulse.status = 'open'
+      ORDER BY pulse.created_at DESC
+    `).all(user.id, user.id).map(({ options_json, ...pulse }) => ({
+      ...pulse,
+      options: JSON.parse(options_json),
+    }))
+    send(res, 200, { pulses })
+    return
+  }
+  if (method === 'GET' && path === '/api/classroom-pulses') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const pulses = db.prepare(`
+      SELECT pulse.*,
+        (SELECT COUNT(*) FROM classroom_pulse_responses response WHERE response.pulse_id = pulse.id) AS response_count
+      FROM classroom_pulses pulse
+      WHERE pulse.class_id = ? ORDER BY pulse.created_at DESC LIMIT 50
+    `).all(classRow.id).map(({ options_json, ...pulse }) => {
+      const options = JSON.parse(options_json)
+      const counts = options.map((_, optionIndex) => db.prepare(`
+        SELECT COUNT(*) AS count FROM classroom_pulse_responses
+        WHERE pulse_id = ? AND option_index = ?
+      `).get(pulse.id, optionIndex).count)
+      return { ...pulse, options, counts }
+    })
+    const learnerCount = db.prepare(`
+      SELECT COUNT(DISTINCT roster.student_user_id) AS count
+      FROM institution_class_students roster
+      JOIN institution_memberships membership
+        ON membership.institution_id = ? AND membership.user_id = roster.student_user_id
+        AND membership.role = 'student'
+      WHERE roster.class_id = ?
+    `).get(classRow.institution_id, classRow.id).count
+    send(res, 200, { pulses, learnerCount })
+    return
+  }
+  if (method === 'POST' && path === '/api/classroom-pulses') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const prompt = cleanString(body.prompt, 300)
+    const options = Array.isArray(body.options)
+      ? body.options.map((option) => typeof option === 'string' ? cleanString(option, 120) : '').filter(Boolean)
+      : []
+    if (!classId || !prompt || options.length < 2 || options.length > 5 || new Set(options.map((option) => option.toLowerCase())).size !== options.length) {
+      throw fail(400, 'Provide a class, one clear question, and two to five different answer options.')
+    }
+    const classRow = assignedTeacherClass(user.id, classId)
+    const id = randomUUID()
+    db.prepare(`INSERT INTO classroom_pulses (id, class_id, teacher_user_id, prompt, options_json)
+      VALUES (?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, prompt, JSON.stringify(options))
+    recordAudit(user.id, 'teacher.classroom_pulse_opened', 'classroom_pulse', id, { classId: classRow.id })
+    send(res, 201, { pulse: db.prepare('SELECT * FROM classroom_pulses WHERE id = ?').get(id) })
+    return
+  }
+  const classroomPulseMatch = path.match(/^\/api\/classroom-pulses\/([^/]+)(?:\/respond)?$/)
+  if (classroomPulseMatch && method === 'POST' && path.endsWith('/respond')) {
+    requireRole(user.id, ['student'])
+    const pulse = db.prepare("SELECT * FROM classroom_pulses WHERE id = ? AND status = 'open'").get(classroomPulseMatch[1])
+    if (!pulse) throw fail(404, 'This classroom check-in is no longer open.')
+    if (!studentIsInClass(user.id, pulse.class_id)) throw fail(403, 'This check-in is only for learners in the assigned class.')
+    const body = await readBody(req)
+    const options = JSON.parse(pulse.options_json)
+    const optionIndex = Number(body.optionIndex)
+    if (!Number.isInteger(optionIndex) || optionIndex < 0 || optionIndex >= options.length) throw fail(400, 'Choose one of the listed responses.')
+    const id = randomUUID()
+    const inserted = db.prepare(`INSERT OR IGNORE INTO classroom_pulse_responses (id, pulse_id, student_user_id, option_index)
+      VALUES (?, ?, ?, ?)`).run(id, pulse.id, user.id, optionIndex)
+    if (!inserted.changes) throw fail(409, 'Your response has already been recorded.')
+    recordAudit(user.id, 'student.classroom_pulse_answered', 'classroom_pulse', pulse.id)
+    send(res, 201, { submitted: true })
+    return
+  }
+  if (classroomPulseMatch && method === 'PATCH' && !path.endsWith('/respond')) {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const pulse = db.prepare('SELECT * FROM classroom_pulses WHERE id = ? AND teacher_user_id = ?').get(classroomPulseMatch[1], user.id)
+    if (!pulse) throw fail(404, 'Classroom check-in not found.')
+    assignedTeacherClass(user.id, pulse.class_id)
+    if (pulse.status === 'closed') throw fail(409, 'This check-in is already closed.')
+    db.prepare(`UPDATE classroom_pulses SET status = 'closed', closed_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND status = 'open'`).run(pulse.id)
+    recordAudit(user.id, 'teacher.classroom_pulse_closed', 'classroom_pulse', pulse.id)
+    send(res, 200, { closed: true })
     return
   }
   if (method === 'GET' && path === '/api/institutions') {

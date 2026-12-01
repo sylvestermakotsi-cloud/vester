@@ -7,7 +7,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 
 async function availablePort() {
   const probe = createServer()
@@ -68,6 +68,8 @@ test('auth routes, video search, and SPA links work without optional providers',
       DOCUMENT_STORAGE_PATH: join(directory, 'documents'),
       OPENAI_API_KEY: '',
       RESEND_API_KEY: '',
+      CHAT_ICE_TURN_URLS: 'turns:turn.example.test:5349',
+      CHAT_ICE_TURN_SHARED_SECRET: 'test-turn-shared-secret',
       OCR_API_URL: `http://127.0.0.1:${ocrPort}/extract`,
       TIMED_CAT_MAINTENANCE_INTERVAL_MS: '50',
       ACTIVITY_ANALYSIS_WORKER_INTERVAL_MS: '300000',
@@ -444,7 +446,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '038')
+    assert.equal(superAdminOverview.operations.schemaVersion, '040')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -943,11 +945,26 @@ test('auth routes, video search, and SPA links work without optional providers',
     const directRoomResponse = await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [teacher.user.id] })
     assert.equal(directRoomResponse.status, 201)
     const directRoom = (await directRoomResponse.json()).room
+    const iceConfigResponse = await apiRequest('/chat/ice-config', sessionCookie)
+    assert.equal(iceConfigResponse.status, 200)
+    const iceConfig = await iceConfigResponse.json()
+    assert.equal(iceConfig.iceServers[0].urls[0], 'stun:stun.l.google.com:19302')
+    assert.equal(iceConfig.iceServers[1].urls[0], 'turns:turn.example.test:5349')
+    const [turnExpiry] = iceConfig.iceServers[1].username.split(':')
+    assert.ok(Number(turnExpiry) > Math.floor(Date.now() / 1000))
+    assert.equal(
+      iceConfig.iceServers[1].credential,
+      createHmac('sha1', 'test-turn-shared-secret').update(iceConfig.iceServers[1].username).digest('base64'),
+    )
+    assert.equal((await apiRequest('/chat/ice-config', parent.cookie)).status, 403)
     const duplicateDirectRoom = await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [teacher.user.id] })
     assert.equal((await duplicateDirectRoom.json()).room.id, directRoom.id)
     assert.equal((await apiRequest('/chat/rooms', sessionCookie, 'POST', { memberIds: [unlinkedStudent.user.id] })).status, 403)
     const sentChatMessage = await apiRequest(`/chat/rooms/${directRoom.id}/messages`, sessionCookie, 'POST', { content: 'Could you explain this topic?' })
     assert.equal(sentChatMessage.status, 201)
+    const sentChatMessagePayload = await sentChatMessage.json()
+    assert.equal(sentChatMessagePayload.message.read_count, 0)
+    assert.equal(sentChatMessagePayload.message.recipient_count, 1)
     const teacherChatRooms = await apiRequest('/chat/rooms', teacher.cookie)
     assert.equal((await teacherChatRooms.json()).rooms[0].id, directRoom.id)
     assert.equal((await apiRequest('/chat/unread', teacher.cookie).then((response) => response.json())).unread, 1)
@@ -962,6 +979,9 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(uploadedChatFile.status, 201, await uploadedChatFile.text())
     const studentChatMessages = await apiRequest(`/chat/rooms/${directRoom.id}/messages?after=0`, sessionCookie)
     const studentChatMessagesPayload = await studentChatMessages.json()
+    const readReceipt = studentChatMessagesPayload.receiptUpdates.find((receipt) => receipt.message_id === sentChatMessagePayload.message.id)
+    assert.equal(readReceipt.read_count, 1)
+    assert.equal(readReceipt.recipient_count, 1)
     const attachmentMessage = studentChatMessagesPayload.messages.find((message) => message.attachment_name === 'study-notes.pdf')
     assert.ok(attachmentMessage, JSON.stringify(studentChatMessagesPayload))
     const sharedFile = await apiRequest(`/chat/attachments/${attachmentMessage.attachment_id}`, teacher.cookie)
@@ -977,10 +997,23 @@ test('auth routes, video search, and SPA links work without optional providers',
     const groupRoomsForStudent = await apiRequest('/chat/rooms', sessionCookie)
     assert.ok((await groupRoomsForStudent.json()).rooms.some((room) => room.id === groupRoom.id && room.title === 'Math study group'))
     assert.equal((await apiRequest(`/chat/rooms/${groupRoom.id}/messages`, parent.cookie)).status, 403)
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/members`, sessionCookie, 'POST', {
+      memberIds: [unlinkedStudent.user.id],
+    })).status, 403)
+    const addedChatMembers = await apiRequest(`/chat/rooms/${directRoom.id}/members`, sessionCookie, 'POST', {
+      memberIds: [classmate.user.id],
+    })
+    assert.equal(addedChatMembers.status, 200)
+    assert.equal((await addedChatMembers.json()).room.room_type, 'group')
+    assert.ok((await apiRequest('/chat/rooms', classmate.cookie).then((response) => response.json())).rooms.some((room) => room.id === directRoom.id))
+    const unchangedOriginalRecipients = await apiRequest(`/chat/rooms/${directRoom.id}/messages?after=0`, sessionCookie)
+    assert.equal((await unchangedOriginalRecipients.json()).messages.find((message) => message.id === sentChatMessagePayload.message.id).recipient_count, 1)
     const startedCall = await apiRequest(`/chat/rooms/${directRoom.id}/call`, teacher.cookie, 'POST', {})
     assert.equal(startedCall.status, 200)
     const studentCall = await apiRequest(`/chat/rooms/${directRoom.id}/call`, sessionCookie, 'POST', {})
     assert.ok((await studentCall.json()).participants.some((participant) => participant.id === teacher.user.id))
+    const classmateCall = await apiRequest(`/chat/rooms/${directRoom.id}/call`, classmate.cookie, 'POST', {})
+    assert.equal((await classmateCall.json()).participants.length, 3)
     const callOffer = await apiRequest(`/chat/rooms/${directRoom.id}/signals`, teacher.cookie, 'POST', {
       targetId: account.user.id,
       type: 'offer',
@@ -1264,6 +1297,88 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(guardianReport.learner.id, account.user.id)
     assert.equal(guardianReport.metrics.averageScore, 91)
     assert.equal((await apiRequest(`/guardian/students/${unlinkedStudent.user.id}/progress`, parent.cookie)).status, 403)
+
+    const parentRecipients = await apiRequest(`/teacher/parent-messages?classId=${classId}`, teacher.cookie)
+    assert.equal(parentRecipients.status, 200)
+    const recipient = (await parentRecipients.json()).recipients.find((item) => item.student_user_id === account.user.id && item.guardian_user_id === parent.user.id)
+    assert.ok(recipient)
+    const parentMessageDraft = await apiRequest('/teacher/parent-messages', teacher.cookie, 'POST', {
+      classId,
+      studentUserId: account.user.id,
+      guardianUserId: parent.user.id,
+      subject: 'Progress update',
+      message: 'A short update for the family.',
+    })
+    assert.equal(parentMessageDraft.status, 201)
+    const parentMessageId = (await parentMessageDraft.json()).message.id
+    assert.equal((await apiRequest(`/teacher/parent-messages/${parentMessageId}`, teacher.cookie, 'PATCH', {})).status, 400)
+    assert.equal((await apiRequest(`/teacher/parent-messages/${parentMessageId}`, teacher.cookie, 'PATCH', { send: true })).status, 200)
+    const parentInbox = await apiRequest('/guardian/messages', parent.cookie)
+    assert.equal(parentInbox.status, 200)
+    assert.ok((await parentInbox.json()).messages.some((item) => item.id === parentMessageId))
+    assert.equal((await apiRequest('/guardian/messages', teacher.cookie)).status, 403)
+
+    const pulseResponse = await apiRequest('/classroom-pulses', teacher.cookie, 'POST', {
+      classId, prompt: 'How confident are you?', options: ['Confident', 'Need help'],
+    })
+    assert.equal(pulseResponse.status, 201)
+    const pulseId = (await pulseResponse.json()).pulse.id
+    const activePulses = await apiRequest('/classroom-pulses/active', sessionCookie)
+    assert.equal(activePulses.status, 200)
+    assert.ok((await activePulses.json()).pulses.some((item) => item.id === pulseId))
+    assert.equal((await apiRequest(`/classroom-pulses/${pulseId}/respond`, sessionCookie, 'POST', { optionIndex: 1 })).status, 201)
+    assert.equal((await apiRequest(`/classroom-pulses/${pulseId}/respond`, sessionCookie, 'POST', { optionIndex: 1 })).status, 409)
+    const teacherPulseList = await apiRequest(`/classroom-pulses?classId=${classId}`, teacher.cookie)
+    assert.equal((await teacherPulseList.json()).pulses.find((item) => item.id === pulseId).counts[1], 1)
+    assert.equal((await apiRequest(`/classroom-pulses/${pulseId}`, teacher.cookie, 'PATCH', {})).status, 200)
+
+    const growthEntryResponse = await apiRequest('/teacher/professional-growth', teacher.cookie, 'POST', {
+      institutionId, entryType: 'goal', title: 'Reflective teaching', content: 'Review learner feedback monthly.',
+    })
+    assert.equal(growthEntryResponse.status, 201)
+    const growthEntry = (await growthEntryResponse.json()).entry
+    const growthEntries = await apiRequest('/teacher/professional-growth', teacher.cookie)
+    assert.ok((await growthEntries.json()).entries.some((item) => item.id === growthEntry.id))
+    const completedGrowthEntry = await apiRequest(`/teacher/professional-growth/${growthEntry.id}`, teacher.cookie, 'PATCH', {
+      baseRevision: growthEntry.revision, status: 'completed',
+    })
+    assert.equal((await completedGrowthEntry.json()).entry.status, 'completed')
+
+    const resourceResponse = await apiRequest('/teacher/shared-resources', teacher.cookie, 'POST', {
+      institutionId, title: 'Fractions worksheet', resourceType: 'worksheet',
+      description: 'Practice equivalent fractions.', content: '1. Compare 1/2 and 2/4.',
+    })
+    assert.equal(resourceResponse.status, 201)
+    const resourceId = (await resourceResponse.json()).resource.id
+    assert.equal((await apiRequest(`/teacher/shared-resources?institutionId=${institutionId}`, teacher.cookie)).status, 200)
+    assert.equal((await apiRequest(`/teacher/shared-resources/${resourceId}/publish`, teacher.cookie, 'POST')).status, 200)
+    const resourceVersions = await apiRequest(`/teacher/shared-resources/${resourceId}/versions`, teacher.cookie)
+    assert.equal((await resourceVersions.json()).versions.length, 2)
+
+    const labCatalog = await apiRequest(`/teacher/lab-catalog?institutionId=${institutionId}`, teacher.cookie)
+    assert.equal(labCatalog.status, 200)
+    const labDefinition = (await labCatalog.json()).definitions[0]
+    assert.ok(labDefinition)
+    const labAssignmentResponse = await apiRequest('/teacher/lab-assignments', teacher.cookie, 'POST', {
+      classId, laboratoryDefinitionId: labDefinition.id, title: 'Guided practical',
+      instructions: 'Record one observation.', procedure: ['Run the virtual experiment.', 'Write down what changed.'],
+      rubric: ['Observation is clear.'],
+    })
+    assert.equal(labAssignmentResponse.status, 201)
+    const labAssignmentId = (await labAssignmentResponse.json()).assignment.id
+    assert.equal((await apiRequest(`/teacher/lab-assignments/${labAssignmentId}`, teacher.cookie, 'PATCH', { status: 'published' })).status, 200)
+    const studentLabAssignments = await apiRequest('/laboratories/assignments', sessionCookie)
+    assert.ok((await studentLabAssignments.json()).assignments.some((item) => item.id === labAssignmentId))
+    const assignedLabSession = await apiRequest('/laboratories/sessions', sessionCookie, 'POST', { teacherLabAssignmentId: labAssignmentId })
+    assert.equal(assignedLabSession.status, 201, await assignedLabSession.clone().text())
+    const assignedSessionId = (await assignedLabSession.json()).session.id
+    const labReflection = await apiRequest(`/laboratories/sessions/${assignedSessionId}/evidence`, sessionCookie, 'POST', {
+      clientEntryId: '4a01a26d-7f28-48bd-8709-4051a7ef62b9',
+      title: 'Guided practical', observation: 'The result changed after the adjustment.', conclusion: '',
+    })
+    assert.equal(labReflection.status, 201)
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, sessionCookie, 'PATCH', { status: 'submitted' })).status, 200)
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, classmate.cookie)).status, 404)
 
     const invalidVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=a`, {
       headers: { Cookie: sessionCookie },

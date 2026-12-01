@@ -14,6 +14,12 @@ Vercel's static Vite deployment does not run `server/index.js`. Without a backen
    - `DOCUMENT_STORAGE_PATH=/var/lib/vester/documents`
    - `JWT_SECRET` to a long, unique random secret
 4. Generate a public HTTPS domain for the Railway service. Wait until `https://<railway-domain>/api/health` returns a healthy response.
+5. For calls across restrictive firewalls and NATs, configure a publicly reachable coturn-compatible relay in Railway:
+   - `CHAT_ICE_TURN_URLS=turn:turn.example.org:3478,turns:turn.example.org:5349`
+   - `CHAT_ICE_TURN_SHARED_SECRET` to the relay's REST-auth shared secret
+   - Optionally set `CHAT_ICE_STUN_URLS`; by default the app uses Google's public STUN endpoint.
+
+The app issues short-lived TURN credentials to signed-in chat users; the shared secret stays on the backend. STUN alone can connect many networks but cannot relay media when peer-to-peer paths are blocked. Text messages and call signaling use the public Vester API; clients must use the deployed HTTPS app rather than `localhost` to communicate across the internet.
 
 ## Connect Vercel
 
