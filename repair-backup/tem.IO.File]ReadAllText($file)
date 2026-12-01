@@ -1,0 +1,55 @@
+[1mdiff --git a/server/index.js b/server/index.js[m
+[1mindex a20733d..2a0e037 100644[m
+[1m--- a/server/index.js[m
+[1m+++ b/server/index.js[m
+[36m@@ -1811,8 +1811,25 @@[m [mconst route = async (req, res) => {[m
+     send(res, 200, { sent: true })[m
+     return[m
+   }[m
+[32m+[m
+   const superAdminPath = path.startsWith('/api/super-admin/')[m
+   if (superAdminPath) requireSuperAdmin(user.id)[m
+[32m+[m
+[32m+[m[32m  if (method === 'GET' && path === '/api/super-admin/database-backup') {[m
+[32m+[m[32m    const backupFile = await readFile('/var/lib/vester/tutor-browser-copy.sqlite')[m
+[32m+[m
+[32m+[m[32m    res.writeHead(200, {[m
+[32m+[m[32m      ...responseHeaders,[m
+[32m+[m[32m      'Content-Type': 'application/vnd.sqlite3',[m
+[32m+[m[32m      'Content-Disposition': 'attachment; filename="vester-database-backup.sqlite"',[m
+[32m+[m[32m      'Content-Length': backupFile.length,[m
+[32m+[m[32m      'Cache-Control': 'no-store'[m
+[32m+[m[32m    })[m
+[32m+[m
+[32m+[m[32m    res.end(backupFile)[m
+[32m+[m[32m    return[m
+[32m+[m[32m  }[m
+[32m+[m
+   if (method === 'GET' && path === '/api/billing/overview') {[m
+     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')[m
+     const membership = membershipsFor(user.id).find((item) =>[m
+[36m@@ -1828,6 +1845,24 @@[m [mconst route = async (req, res) => {[m
+     send(res, 200, { institution: membership, accounts, payments, totalOutstandingMinor: accounts.reduce((sum, account) => sum + Math.max(0, account.assessed_minor - account.paid_minor), 0) })[m
+     return[m
+   }[m
+[32m+[m
+[32m+[m
+[32m+[m
+[32m+[m[32m    if (method === 'GET' && path === '/api/super-admin/database-backup') {[m
+[32m+[m[32m    const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')[m
+[32m+[m[32m    const membership = membershipsFor(user.id).find((item) =>[m
+[32m+[m[32m      (item.role === 'student' || item.role === 'parent') && (!requestedInstitutionId || item.institution_id === requestedInstitutionId))[m
+[32m+[m[32m    if (!membership) throw fail(403, 'No student institution membership found.')[m
+[32m+[m[32m    const studentId = membership.role === 'parent' ? user.id : user.id[m
+[32m+[m[32m    const accounts = db.prepare(`[m
+[32m+[m[32m      SELECT a.*, c.name AS category_name, c.description, c.minimum_payment_minor, c.maximum_payment_minor[m
+[32m+[m[32m      FROM student_fee_accounts a JOIN fee_categories c ON c.id = a.fee_category_id[m
+[32m+[m[32m      WHERE a.student_id = ? AND a.institution_id = ? ORDER BY c.name[m
+[32m+[m[32m    `).all(studentId, membership.institution_id)[m
+[32m+[m[32m    const payments = db.prepare('SELECT p.*, c.name AS category_name, r.receipt_number FROM billing_payments p JOIN fee_categories c ON c.id = p.fee_category_id LEFT JOIN billing_receipts r ON r.payment_id = p.id WHERE p.student_id = ? AND p.institution_id = ? ORDER BY p.created_at DESC LIMIT 50').all(studentId, membership.institution_id)[m
+[32m+[m[32m    send(res, 200, { institution: membership, accounts, payments, totalOutstandingMinor: accounts.reduce((sum, account) => sum + Math.max(0, account.assessed_minor - account.paid_minor), 0) })[m
+[32m+[m[32m    return[m
+[32m+[m[32m  }[m
+   if (method === 'POST' && path === '/api/billing/payments') {[m
+     const body = await readBody(req)[m
+     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')[m

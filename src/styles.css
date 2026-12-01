@@ -476,7 +476,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .institution-member-tabs button.active { border-color: #aaa6e8; background: var(--purple-soft); color: var(--purple-deep); }
 .institution-member-tabs button span { min-width: 20px; border-radius: 999px; background: var(--surface); padding: 2px 5px; font-size: 10px; }
 .institution-member-table { border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
-.institution-member-table-head, .institution-member-row { display: grid; grid-template-columns: minmax(220px, 1fr) 170px 140px; align-items: center; gap: 12px; }
+.institution-member-table-head, .institution-member-row { display: grid; grid-template-columns: minmax(220px, 1fr) 170px minmax(190px, auto); align-items: center; gap: 12px; }
 .institution-member-table-head { min-height: 38px; background: var(--surface-soft); color: var(--muted); font-size: 10px; font-weight: 700; padding: 0 12px; }
 .institution-member-row { min-height: 58px; border-top: 1px solid var(--line); padding: 8px 12px; }
 .institution-member-row select { min-height: 34px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--text); padding: 0 8px; }
@@ -485,6 +485,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .institution-member-name strong, .institution-member-name small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .institution-member-name small { color: var(--muted); }
 .institution-member-status { color: var(--muted); font-size: 11px; }
+.institution-member-actions { display: flex; align-items: center; justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
 
 /* Role dashboard spacing and visual hierarchy */
 .dashboard-role-metrics, .admin-metrics, .super-admin-metrics { gap: 16px; }
@@ -5484,12 +5485,14 @@ body {
 }
 
 :root:not([data-theme='dark']) {
-  --app: #f2f4f7;
-  --surface: #f2f4f7;
-  --surface-soft: #f2f4f7;
-  --surface-raised: #f2f4f7;
-  --line: #e0e4eb;
-  --line-strong: #c8ceda;
+  --app: #f7f8fc;
+  --surface: #fff;
+  --surface-soft: #f7f8fc;
+  --surface-raised: #fff;
+  --line: #e5e9f2;
+  --line-strong: #cbd5e1;
+  --shadow: 0 16px 40px rgba(17, 29, 74, .075);
+  --shadow-sm: 0 3px 14px rgba(17, 29, 74, .055);
   --purple: #2f27ce;
   --purple-deep: #111d4a;
   --purple-soft: #e9eaf4;
@@ -5507,6 +5510,30 @@ body {
 }
 
 body, .app-shell, .main-panel { background: var(--app); }
+.page-scroll {
+  scroll-behavior: smooth;
+  scroll-padding-block: 18px;
+  scrollbar-gutter: stable;
+}
+.page-content { animation: page-content-enter .28s cubic-bezier(.2, .75, .3, 1) both; }
+@keyframes page-content-enter {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.lazy-page-fallback {
+  display: flex;
+  min-height: 104px;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 20px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  color: var(--muted);
+  font-size: 13px;
+}
 .sidebar, .workspace-picker, .workspace-role-switcher button, .study-tip,
 .dashboard-role-icon, .chemistry-lab-instructions, .portal-note,
 .tutor-workspace, .tutor-workspace .chat-section,
@@ -5687,4 +5714,104 @@ body, .app-shell, .main-panel { background: var(--app); }
 [data-theme='dark'] .story-eyebrow .live-dot {
   background: var(--accent-plum);
   box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-plum) 18%, transparent);
+}
+@media (hover: hover) {
+  .metric-card:hover,
+  .course-card:hover,
+  .assessment-card:hover,
+  .plan-card:hover,
+  .dashboard-experience-card:hover {
+    transform: translateY(-2px);
+    border-color: color-mix(in srgb, #2f27ce 24%, var(--line));
+    box-shadow: 0 12px 28px rgba(17, 29, 74, .11);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .metric-card:hover,
+  .course-card:hover,
+  .assessment-card:hover,
+  .plan-card:hover,
+  .dashboard-experience-card:hover { transform: none; }
+}
+
+:root:not([data-theme='dark']) {
+  --app: #fff;
+  --surface: #fff;
+  --surface-soft: #fff;
+  --surface-raised: #fff;
+  --shadow: 0 12px 32px rgba(17, 29, 74, .10);
+  --shadow-sm: 0 4px 14px rgba(17, 29, 74, .09);
+}
+:root:not([data-theme='dark']) body,
+:root:not([data-theme='dark']) .app-shell,
+:root:not([data-theme='dark']) .main-panel,
+:root:not([data-theme='dark']) .page-scroll {
+  background: #fff;
+}
+:root:not([data-theme='dark']) .panel,
+:root:not([data-theme='dark']) .metric-card,
+:root:not([data-theme='dark']) .course-card,
+:root:not([data-theme='dark']) .assessment-card,
+:root:not([data-theme='dark']) .plan-card,
+:root:not([data-theme='dark']) .quiz-card,
+:root:not([data-theme='dark']) .result-card,
+:root:not([data-theme='dark']) .study-tip,
+:root:not([data-theme='dark']) .tutor-card,
+:root:not([data-theme='dark']) .quote-card,
+:root:not([data-theme='dark']) .settings-aside-card,
+:root:not([data-theme='dark']) .subscription-status-card,
+:root:not([data-theme='dark']) .welcome-card,
+:root:not([data-theme='dark']) .session-card,
+:root:not([data-theme='dark']) .teacher-class-card,
+:root:not([data-theme='dark']) .dashboard-experience-card,
+:root:not([data-theme='dark']) .reward-period-row,
+:root:not([data-theme='dark']) .dashboard-role-banner,
+:root:not([data-theme='dark']) .welcome-banner {
+  background: #fff;
+  box-shadow: var(--shadow-sm);
+}
+:root:not([data-theme='dark']) .button-primary {
+  border-color: #111;
+  background: #111;
+  color: #fff;
+  box-shadow: 0 3px 9px rgba(17, 29, 74, .20);
+}
+:root:not([data-theme='dark']) .button-primary:hover:not(:disabled) {
+  border-color: #333;
+  background: #333;
+  color: #fff;
+  box-shadow: 0 5px 13px rgba(17, 29, 74, .24);
+}
+:root:not([data-theme='dark']) .button-secondary {
+  border-color: #d6d6d6;
+  background: #f0f0f0;
+  color: #222;
+  box-shadow: 0 2px 7px rgba(17, 29, 74, .12);
+}
+:root:not([data-theme='dark']) .button-secondary:hover:not(:disabled) {
+  border-color: #c8c8c8;
+  background: #e5e5e5;
+  color: #111;
+  box-shadow: 0 4px 10px rgba(17, 29, 74, .16);
+}
+:root:not([data-theme='dark']) .welcome-banner h1,
+:root:not([data-theme='dark']) .welcome-banner p { color: var(--text-strong); }
+:root:not([data-theme='dark']) .welcome-banner .light-eyebrow { color: var(--muted); }
+:root:not([data-theme='dark']) .sidebar .nav-link.nav-active {
+  border-color: transparent;
+  background: #f2f2f2;
+  color: #111;
+}
+:root:not([data-theme='dark']) .sidebar .nav-link.nav-active::before {
+  background: #bdbdbd;
+}
+.sidebar .nav-link:hover,
+[data-theme='dark'] .sidebar .nav-link:hover {
+  border-color: #111d4a;
+  background: #111d4a;
+  color: #fff;
+}
+.sidebar .nav-link:hover::before,
+[data-theme='dark'] .sidebar .nav-link:hover::before {
+  background: #fff;
 }

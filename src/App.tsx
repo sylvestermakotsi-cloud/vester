@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
   Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
@@ -9,9 +9,16 @@ import {
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
-import { ChatPage } from './ChatPage'
-import Chemistry3DLab from './laboratory/chemistry/Chemistry3DLab'
-import { VirtualWhiteboard } from './VirtualWhiteboard'
+
+const ChatPage = lazy(async () => {
+  const module = await import('./ChatPage')
+  return { default: module.ChatPage }
+})
+const Chemistry3DLab = lazy(() => import('./laboratory/chemistry/Chemistry3DLab'))
+const VirtualWhiteboard = lazy(async () => {
+  const module = await import('./VirtualWhiteboard')
+  return { default: module.VirtualWhiteboard }
+})
 
 type User = {
   id: string; email: string; displayName: string; university: string; programme: string
@@ -371,6 +378,7 @@ function App() {
   const [authScreen, setAuthScreen] = useState<'welcome' | 'login' | 'register'>('login')
   const [authError, setAuthError] = useState('')
   const [page, setPage] = useState('dashboard')
+  const pageScrollRef = useRef<HTMLDivElement>(null)
   const [mobileNav, setMobileNav] = useState(false)
   const [darkMode, setDarkMode] = useState(localStorage.getItem('tutor-theme') === 'dark')
   const [toast, setToast] = useState<ToastNotice | null>(null)
@@ -405,6 +413,13 @@ function App() {
   const sessionAnimationTimer = useRef<number | null>(null)
   const toastTimer = useRef<number | null>(null)
   const toastSequence = useRef(0)
+
+  useEffect(() => {
+    pageScrollRef.current?.scrollTo({
+      top: 0,
+      behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
+    })
+  }, [page, activeRole])
 
   useEffect(() => {
     if (!user || !['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole)
@@ -778,7 +793,7 @@ function App() {
           <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
           <div className="topbar-actions">{!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="searchbox"><Search size={16} /><input placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Need a hand? Try the AI tutor or update your preferences in Settings.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
         </header>
-        <div className="page-scroll"><div className="page-content" key={page}>
+        <div className="page-scroll" ref={pageScrollRef}><div className="page-content" key={page}>
           {restrictedAiPage && <AIServiceAccessGate onNavigate={navigate} />}
           {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
           {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
@@ -802,7 +817,7 @@ function App() {
           {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
           {page === 'tutor' && !institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && !restrictedAiPage && <TutorPage user={user} conversations={conversations} subjects={subjects} onRefresh={refreshData} onError={notify} />}
-          {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <ChatPage api={API} userId={user.id} onError={notify} />)}
+          {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <Suspense fallback={<LazyPageFallback label="Loading class chats…" />}><ChatPage api={API} userId={user.id} onError={notify} /></Suspense>)}
           {page === 'subjects' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <SubjectsPage subjects={subjects} onAdd={() => setModal('subject')} onDelete={async (id) => { try { await API(`/subjects/${id}`, request('DELETE')); await refreshData(); notify('Subject removed.', 'success') } catch (e) { notify((e as Error).message, 'error') } }} />)}
           {page === 'exams' && !restrictedAiPage && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : activeRole === 'student' && <ExamsPage subjects={subjects} assessments={assessments} onGenerate={() => setModal('exam')} onRefresh={refreshData} onError={notify} />)}
           {page === 'notes' && (activeRole === 'super_admin' ? <SuperAdminPage section="audit" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <NotesPage notes={notes} documents={documents} search={search} onCreate={() => setModal('note')} onRefresh={refreshData} onError={notify} />)}
@@ -2235,12 +2250,14 @@ function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNoti
               {joined && <><a className="button-secondary online-class-join" href={session.meeting_url} target="_blank" rel="noopener noreferrer">Open meeting <ArrowUpRight size={14} /></a><Button variant="quiet" disabled={busySessionId === session.id} onClick={() => void leaveTracking(session)}>Leave class</Button></>}
             </div>}
           </div>
-          {classHasStarted && session.virtual_classroom_id && <VirtualWhiteboard
-            api={API}
-            classroomId={session.virtual_classroom_id}
-            readOnly={!isTeacher}
-            onNotify={onNotify}
-          />}
+          {classHasStarted && session.virtual_classroom_id && <Suspense fallback={<LazyPageFallback label="Opening the classroom whiteboard…" />}>
+            <VirtualWhiteboard
+              api={API}
+              classroomId={session.virtual_classroom_id}
+              readOnly={!isTeacher}
+              onNotify={onNotify}
+            />
+          </Suspense>}
           {isTeacher && classHasEnded && openReports[session.id] && report && <div className="online-class-report">
             <div className="online-class-report-summary"><span><strong>{report.summary.fully_attended}</strong> fully attended</span><span><strong>{report.summary.partially_attended}</strong> partially attended</span><span><strong>{report.summary.did_not_attend}</strong> did not attend</span><span><strong>{formatAttendanceTime(report.session.teacher_seconds)}</strong> taught</span></div>
             <div className="online-class-report-filters"><label>Search students<input value={reportSearch} onChange={(event) => setReportSearch(event.target.value)} placeholder="Name, email, or class level" /></label><label>Attendance<select value={reportFilter} onChange={(event) => setReportFilter(event.target.value)}><option value="all">Everyone</option><option value="fully_attended">Fully attended</option><option value="partially_attended">Partially attended</option><option value="did_not_attend">Did not attend</option></select></label></div>
@@ -2663,7 +2680,7 @@ function GuardianInvitationsPanel() {
 
 type AdminMember = { user_id: string; email: string; display_name: string; role: Role; created_at: string }
 
-function InstitutionAiAccessPanel({ institutionId }: { institutionId: string }) {
+function SuperAdminAiAccessPanel({ institutionId }: { institutionId: string }) {
   const [students, setStudents] = useState<Array<{ user_id: string; email: string; display_name: string; grant_active: number; expires_at?: string; revoked_at?: string | null }>>([])
   const [days, setDays] = useState(30)
   const [reason, setReason] = useState('')
@@ -2672,7 +2689,7 @@ function InstitutionAiAccessPanel({ institutionId }: { institutionId: string }) 
   const load = async () => {
     if (!institutionId) { setStudents([]); return }
     try {
-      const result = await API<{ students: typeof students }>(`/admin/ai-access?institutionId=${encodeURIComponent(institutionId)}`)
+      const result = await API<{ students: typeof students }>(`/super-admin/ai-access?institutionId=${encodeURIComponent(institutionId)}`)
       setStudents(result.students)
       setError('')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load AI access grants.') }
@@ -2681,7 +2698,7 @@ function InstitutionAiAccessPanel({ institutionId }: { institutionId: string }) 
   const grant = async (studentId: string) => {
     setBusyUserId(studentId)
     try {
-      await API('/admin/ai-access', request('POST', { institutionId, userId: studentId, days, reason }))
+      await API('/super-admin/ai-access', request('POST', { institutionId, userId: studentId, days, reason }))
       await load()
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not extend AI access.') }
     finally { setBusyUserId('') }
@@ -2689,18 +2706,18 @@ function InstitutionAiAccessPanel({ institutionId }: { institutionId: string }) 
   const revoke = async (studentId: string) => {
     setBusyUserId(studentId)
     try {
-      await API(`/admin/ai-access/${studentId}?institutionId=${encodeURIComponent(institutionId)}`, { method: 'DELETE' })
+      await API(`/super-admin/ai-access/${studentId}?institutionId=${encodeURIComponent(institutionId)}`, { method: 'DELETE' })
       await load()
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not revoke AI access.') }
     finally { setBusyUserId('') }
   }
   return <section className="panel institution-ai-access-panel">
-    <div className="panel-heading"><div><span className="eyebrow">INDIVIDUAL AI ACCESS</span><h3>Permit or extend tutor access</h3></div><Brain size={18} /></div>
-    <p>Grant named students temporary access when their normal subscription or trial is inactive. Existing plan quotas still apply; every grant is recorded and expires automatically.</p>
+    <div className="panel-heading"><div><span className="eyebrow">PLATFORM-APPROVED AI ACCESS</span><h3>Extend learner tutor access</h3></div><Brain size={18} /></div>
+    <p>Only platform super administrators can grant temporary access when a learner’s subscription or trial is inactive. Existing plan quotas still apply; every grant is recorded and expires automatically.</p>
     {error && <div className="form-alert" role="alert">{error}</div>}
     <div className="institution-ai-access-controls"><label>Extend by (days)<input type="number" min={1} max={365} value={days} onChange={(event) => setDays(Number(event.target.value))} /></label><label>Reason (optional)<input maxLength={300} value={reason} onChange={(event) => setReason(event.target.value)} placeholder="e.g. approved scholarship" /></label></div>
-    {students.map((student) => <article className="institution-ai-access-row" key={student.user_id}><span><strong>{student.display_name || student.email}</strong><small>{student.email} · {student.grant_active ? `Access until ${formattedDate(student.expires_at || '')}` : 'No active access grant'}</small></span><Button variant="secondary" disabled={busyUserId === student.user_id} onClick={() => void grant(student.user_id)}>{busyUserId === student.user_id ? 'Saving…' : student.grant_active ? 'Extend access' : 'Grant access'} <ArrowRight size={13} /></Button>{Boolean(student.grant_active) && <Button variant="quiet" disabled={busyUserId === student.user_id} onClick={() => void revoke(student.user_id)}>Revoke</Button>}</article>)}
-    {!students.length && !error && <div className="connection-hint">Students in this institution will appear here.</div>}
+    {students.map((student) => <article className="institution-ai-access-row" key={student.user_id}><span><strong>{student.display_name || student.email}</strong><small>{student.email} · {student.grant_active ? `Access until ${formattedDate(student.expires_at || '')}` : 'No active access grant'}</small></span><Button variant="secondary" disabled={!institutionId || days < 1 || days > 365 || busyUserId === student.user_id} onClick={() => void grant(student.user_id)}>{busyUserId === student.user_id ? 'Saving…' : student.grant_active ? 'Extend access' : 'Grant access'} <ArrowRight size={13} /></Button>{Boolean(student.grant_active) && <Button variant="quiet" disabled={busyUserId === student.user_id} onClick={() => void revoke(student.user_id)}>Revoke</Button>}</article>)}
+    {!students.length && !error && <div className="connection-hint">{institutionId ? 'Students in this institution will appear here.' : 'Select an institution in the platform scope above to manage approved access.'}</div>}
   </section>
 }
 
@@ -2771,6 +2788,15 @@ function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNa
       await loadInstitution(institutionId)
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not update the member role.')
+    }
+  }
+  const removeInstitutionMember = async (member: AdminMember) => {
+    if (!institutionId || !window.confirm(`Remove ${member.display_name || member.email} from this institution? Their account and learning history will remain.`)) return
+    try {
+      await API(`/institutions/${institutionId}/members/${encodeURIComponent(member.user_id)}`, { method: 'DELETE' })
+      await loadInstitution(institutionId)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not remove this institution member.')
     }
   }
   const createClass = async (event: FormEvent) => {
@@ -2864,7 +2890,6 @@ function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNa
   return <><PageHeading eyebrow="INSTITUTION OPERATIONS" title={`${role.label} dashboard`} description={role.description} />
     <div className="admin-workspace-bar panel"><div><span className="eyebrow">ACTIVE INSTITUTION</span><strong>{activeInstitution?.institution_name || 'No institution selected'}</strong></div><select value={institutionId} onChange={(event) => { setInstitutionId(event.target.value); void loadInstitution(event.target.value) }} aria-label="Active institution">{memberships.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></div>
     {error && <div className="form-alert" role="alert">{error}</div>}
-    {activeRole === 'administrator' && <InstitutionAiAccessPanel institutionId={institutionId} />}
     <div className="portal-metrics admin-metrics"><MetricCard className="admin-metric-learners" icon={<GraduationCap size={17} />} label="Learners" value={counts.learners} note="Enrolled accounts" tint="violet" /><MetricCard className="admin-metric-educators" icon={<BookOpen size={17} />} label="Educators" value={counts.educators} note="Teaching team" tint="mint" /><MetricCard className="admin-metric-classes" icon={<Activity size={17} />} label="Classes" value={classes.length} note="Teacher-led learning" tint="amber" /><MetricCard className="admin-metric-members" icon={<Users size={17} />} label="Total members" value={members.length} note="Institution directory" tint="rose" /></div>
     <div className="admin-overview-grid">
       <section className="panel admin-class-chart">
@@ -2894,7 +2919,29 @@ function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNa
     </section>
     <section className="panel institution-member-card"><div className="institution-member-head"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>People and access</h3></div><form className="institution-add-member" onSubmit={addInstitutionMember}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value as Role)} aria-label="Member role"><option value="student">Student</option><option value="teacher">Teacher</option><option value="lecturer">Lecturer</option><option value="tutor">Tutor</option><option value="parent">Parent / guardian</option></select><Button type="submit" disabled={!institutionId || !memberEmail.trim()}>Add member <Plus size={14} /></Button></form></div>
       <div className="institution-member-tools"><label className="institution-member-search"><Search size={15} /><input type="search" value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} placeholder="Search students or teachers" /></label><div className="institution-member-tabs" aria-label="Member list"><button className={activeMemberTable === 'students' ? 'active' : ''} onClick={() => setActiveMemberTable('students')}>Students <span>{filteredStudents.length}</span></button><button className={activeMemberTable === 'teachers' ? 'active' : ''} onClick={() => setActiveMemberTable('teachers')}>Teachers <span>{filteredTeachers.length}</span></button></div></div>
-      {activeMemberTable === 'students' ? <div className="institution-member-table"><div className="institution-member-table-head"><span>Student</span><span>Role</span><span>Actions</span></div>{filteredStudents.map((member) => <div className="institution-member-row" key={member.user_id}><span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span><select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select><Button variant="quiet" onClick={() => void loadStudentProgress(member.user_id)}>View progress <ArrowRight size={13} /></Button></div>)}{!filteredStudents.length && <div className="connection-hint">No students match this search.</div>}</div> : <div className="institution-member-table"><div className="institution-member-table-head"><span>Teacher</span><span>Role</span><span>Actions</span></div>{filteredTeachers.map((member) => <div className="institution-member-row" key={member.user_id}><span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span><select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select><span className="institution-member-status">Educator</span></div>)}{!filteredTeachers.length && <div className="connection-hint">No teachers match this search.</div>}</div>}
+      {activeMemberTable === 'students' ? <div className="institution-member-table">
+        <div className="institution-member-table-head"><span>Student</span><span>Role</span><span>Actions</span></div>
+        {filteredStudents.map((member) => <div className="institution-member-row" key={member.user_id}>
+          <span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span>
+          <select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select>
+          <span className="institution-member-actions">
+            <Button variant="quiet" onClick={() => void loadStudentProgress(member.user_id)}>View progress <ArrowRight size={13} /></Button>
+            {activeRole === 'administrator' && !['administrator', 'super_admin'].includes(member.role) && <Button variant="quiet" className="button-danger" onClick={() => void removeInstitutionMember(member)}>Remove</Button>}
+          </span>
+        </div>)}
+        {!filteredStudents.length && <div className="connection-hint">No students match this search.</div>}
+      </div> : <div className="institution-member-table">
+        <div className="institution-member-table-head"><span>Teacher</span><span>Role</span><span>Actions</span></div>
+        {filteredTeachers.map((member) => <div className="institution-member-row" key={member.user_id}>
+          <span className="institution-member-name"><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span></span>
+          <select value={member.role} onChange={(event) => void updateRole(member, event.target.value as Role)} aria-label={`Role for ${member.email}`}>{institutionRoles.map((item) => <option key={item} value={item}>{portalRoles.find((entry) => entry.value === item)?.label || item}</option>)}</select>
+          <span className="institution-member-actions">
+            <span className="institution-member-status">Educator</span>
+            {activeRole === 'administrator' && <Button variant="quiet" className="button-danger" onClick={() => void removeInstitutionMember(member)}>Remove</Button>}
+          </span>
+        </div>)}
+        {!filteredTeachers.length && <div className="connection-hint">No teachers match this search.</div>}
+      </div>}
     </section>
     <div className="admin-progress-grid">{selectedStudentId && studentProgress ? <LearnerProgressPanel progress={studentProgress} /> : <section className="panel admin-progress-placeholder"><span className="eyebrow">SCHOOL-WIDE PROGRESS</span><h3>Review learner progress</h3><p>Select a student from a class roster or student table to view assessment results, recent practice, and topic mastery.</p></section>}<section className="panel portal-note admin-permissions"><span className="eyebrow">ROLE RESPONSIBILITIES</span><h3>{role.label}</h3><p>{activeRole === 'finance_officer' ? 'Monitor billing activity, subscriptions and payment follow-up for this institution.' : activeRole === 'safeguarding_officer' ? 'Keep learner support workflows private, documented and ready for authorised follow-up.' : activeRole === 'admissions_officer' ? 'Coordinate applicant onboarding and connect new learners to the right programme.' : activeRole === 'registrar' ? 'Maintain accurate enrolment, programme and academic records.' : 'Coordinate institution users, class assignments, progress reports and student chat access.'}</p><Button variant="quiet" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button></section></div>
   </>
@@ -3037,6 +3084,22 @@ function SuperAdminPage({ section }: { section: string }) {
       await API(`/super-admin/users/${id}`, request('PATCH', { accountStatus: value }))
       await load()
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update account status.') }
+  }
+  const deleteAccount = async (account: SuperAdminData['users'][number]) => {
+    const confirmation = window.prompt(`Permanently delete ${account.email} and its account data? Type DELETE ${account.email} to continue.`)
+    if (confirmation !== `DELETE ${account.email}`) return
+    setSaving(true)
+    setError('')
+    setSuccess('')
+    try {
+      const result = await API<{ storageCleanupIncomplete: boolean }>(`/super-admin/users/${encodeURIComponent(account.id)}`, { method: 'DELETE' })
+      await load()
+      await loadAccounts()
+      setSuccess(result.storageCleanupIncomplete
+        ? `${account.email} was deleted, but some stored files need platform support cleanup.`
+        : `${account.email} and its account data were permanently deleted.`)
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not permanently delete this account.') }
+    finally { setSaving(false) }
   }
   const createAccount = async (event: FormEvent) => {
     event.preventDefault()
@@ -3294,10 +3357,49 @@ function SuperAdminPage({ section }: { section: string }) {
         {monthlyBills.length ? <div className="monthly-bill-list">{monthlyBills.map((bill) => <article className="monthly-bill-row" key={bill.id}><div className="monthly-bill-row-copy"><strong>{bill.title} · {bill.billing_month}</strong><span>{bill.description || bill.institution_name} · Due {formattedDate(bill.due_at)}</span><small>{bill.student_count} students · {bill.paid_count} fully paid · {money(bill.outstanding_minor)} outstanding</small></div><div className="monthly-bill-row-actions"><span className={`payment-status status-${bill.status}`}>{bill.status}</span>{bill.status === 'draft' && <Button onClick={() => void postMonthlyBill(bill)} disabled={saving || bill.student_count === 0}>Post to students <ArrowRight size={14} /></Button>}</div></article>)}</div> : <div className="empty-state">No monthly bills have been drafted for this institution.</div>}
       </section>
     </>}
-    {section === 'users' && <div className="super-admin-grid">
+    {section === 'users' && <>
+      {success && <div className="form-alert auth-success" role="status">{success}</div>}
+      <SuperAdminAiAccessPanel institutionId={institutionId} />
+      <div className="super-admin-grid">
       <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h3>Create a platform account</h3></div><UserPlus size={19} /></div><form className="admin-create-form" onSubmit={createAccount}><input required type="email" placeholder="Email address" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} /><input placeholder="Display name" value={newName} onChange={(event) => setNewName(event.target.value)} /><input required minLength={10} type="password" placeholder="Temporary password (10+ characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /><select value={newRole} onChange={(event) => setNewRole(event.target.value as Role)} aria-label="New account role">{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create account'} <Plus size={14} /></Button></form></section>
-      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT DIRECTORY</span><h3>Search and manage users</h3></div><ShieldCheck size={19} /></div><form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); void loadAccounts() }}><input type="search" placeholder="Search name or email" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} /><select value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value)} aria-label="Filter by role"><option value="">All roles</option>{roleOptions.map((value) => <option key={value} value={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><select value={userStatusFilter} onChange={(event) => setUserStatusFilter(event.target.value)} aria-label="Filter by account status"><option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option></select><Button type="submit" variant="secondary">Search <Search size={14} /></Button></form><div className="super-admin-table">{accounts.map((account) => <article className="super-admin-account" key={account.id}><div className="admin-row"><span><strong>{account.display_name || account.email}</strong><small>{account.email} · {account.roles.join(', ') || 'No assigned role'} · {account.email_verified ? 'Verified' : 'Unverified'}</small></span><select value={account.account_status} onChange={(event) => void updateStatus(account.id, event.target.value)} aria-label={`Status for ${account.email}`}><option value="active">Active</option><option value="suspended">Suspended</option></select></div><div className="super-admin-account-controls"><select value={accountRoleDrafts[account.id] || account.roles[0] || 'student'} onChange={(event) => setAccountRoleDrafts((current) => ({ ...current, [account.id]: event.target.value as Role }))} aria-label={`New role for ${account.email}`}>{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><select value={accountInstitutionDrafts[account.id] || institutionId || data.institutions[0]?.id || ''} onChange={(event) => setAccountInstitutionDrafts((current) => ({ ...current, [account.id]: event.target.value }))} aria-label={`Institution for ${account.email}`}>{data.institutions.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><Button variant="quiet" onClick={() => void updateAccount(account)}>Save assignment</Button></div></article>)}</div>{accountCursor && <Button variant="secondary" onClick={() => void loadAccounts(true, accountCursor)}>Load more accounts <ArrowDown size={14} /></Button>}{!accounts.length && <div className="empty-state">No accounts match those filters.</div>}</section>
-    </div>}
+      <section className="panel super-admin-panel">
+        <div className="panel-heading"><div><span className="eyebrow">ACCOUNT DIRECTORY</span><h3>Search and manage users</h3></div><ShieldCheck size={19} /></div>
+        <form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); void loadAccounts() }}>
+          <input type="search" placeholder="Search name or email" value={userQuery} onChange={(event) => setUserQuery(event.target.value)} />
+          <select value={userRoleFilter} onChange={(event) => setUserRoleFilter(event.target.value)} aria-label="Filter by role">
+            <option value="">All roles</option>
+            {roleOptions.map((value) => <option key={value} value={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}
+          </select>
+          <select value={userStatusFilter} onChange={(event) => setUserStatusFilter(event.target.value)} aria-label="Filter by account status">
+            <option value="">All statuses</option><option value="active">Active</option><option value="suspended">Suspended</option>
+          </select>
+          <Button type="submit" variant="secondary">Search <Search size={14} /></Button>
+        </form>
+        <div className="super-admin-table">
+          {accounts.map((account) => <article className="super-admin-account" key={account.id}>
+            <div className="admin-row">
+              <span><strong>{account.display_name || account.email}</strong><small>{account.email} · {account.roles.join(', ') || 'No assigned role'} · {account.email_verified ? 'Verified' : 'Unverified'}</small></span>
+              <select value={account.account_status} onChange={(event) => void updateStatus(account.id, event.target.value)} aria-label={`Status for ${account.email}`}>
+                <option value="active">Active</option><option value="suspended">Suspended</option>
+              </select>
+            </div>
+            <div className="super-admin-account-controls">
+              <select value={accountRoleDrafts[account.id] || account.roles[0] || 'student'} onChange={(event) => setAccountRoleDrafts((current) => ({ ...current, [account.id]: event.target.value as Role }))} aria-label={`New role for ${account.email}`}>
+                {roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}
+              </select>
+              <select value={accountInstitutionDrafts[account.id] || institutionId || data.institutions[0]?.id || ''} onChange={(event) => setAccountInstitutionDrafts((current) => ({ ...current, [account.id]: event.target.value }))} aria-label={`Institution for ${account.email}`}>
+                {data.institutions.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}
+              </select>
+              <Button variant="quiet" onClick={() => void updateAccount(account)}>Save assignment</Button>
+              <Button variant="quiet" className="button-danger" disabled={saving} onClick={() => void deleteAccount(account)}>Delete permanently <Trash2 size={14} /></Button>
+            </div>
+          </article>)}
+        </div>
+        {accountCursor && <Button variant="secondary" onClick={() => void loadAccounts(true, accountCursor)}>Load more accounts <ArrowDown size={14} /></Button>}
+        {!accounts.length && <div className="empty-state">No accounts match those filters.</div>}
+      </section>
+      </div>
+    </>}
     {section === 'academic' && <><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">LEARNING ACTIVITY</span><h3>Learning events · last 7 days</h3></div><TrendingUp size={19} /></div><div className="super-admin-chart"><ResponsiveContainer width="100%" height={240}><AreaChart data={data.activity}><CartesianGrid strokeDasharray="3 3" stroke="var(--line)" /><XAxis dataKey="day" tickFormatter={(value: string) => value.slice(5)} /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="events" stroke="#6366f1" fill="#818cf833" /></AreaChart></ResponsiveContainer></div></section><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ASSESSMENT OUTCOMES</span><h3>Institution score and participation</h3></div><ClipboardCheck size={19} /></div><div className="super-admin-table">{data.academic.map((item) => <div className="admin-row" key={item.id}><span><strong>{item.name}</strong><small>{item.students} students · {item.assessments} submitted assessments</small></span><em>{item.average_score}% weighted average</em></div>)}</div></section></>}
     {section === 'finance' && finance && <><div className="super-admin-metrics">{[['Collected', money(finance.summary.collected_minor), 'Verified institution fee payments'], ['Pending', money(finance.summary.pending_minor), 'Payments being processed'], ['Outstanding', money(finance.outstanding.outstanding_minor), 'Unpaid institution fees'], ['Subscriptions', money(finance.summary.subscription_revenue_minor), 'Subscription revenue']].map(([label, value, note]) => <article className="metric-card" key={String(label)}><span className="metric-label">{label}</span><strong className="metric-value">{value}</strong><small>{note}</small></article>)}</div><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">RECENT TRANSACTIONS</span><h3>Institution fee payments</h3></div><CreditCard size={19} /></div><div className="super-admin-table">{finance.recent.map((payment) => <div className="admin-row" key={payment.id}><span><strong>{payment.display_name} · {payment.category_name}</strong><small>{payment.payment_reference}</small></span><em>{payment.currency} {(payment.amount_minor / 100).toLocaleString()} · {payment.status}</em></div>)}</div>{!finance.recent.length && <div className="empty-state">No institution fee transactions recorded yet.</div>}</section></>}
     {section === 'rewards' && <><section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION COIN POLICY</span><h3>Reward conversion rate</h3></div><Target size={18} /></div>{error && <div className="form-alert" role="alert">{error}</div>}{success && <div className="form-alert auth-success" role="status">{success}</div>}<form className="admin-config-form" onSubmit={saveRewardSettings}><label>Institution<select value={institutionId} onChange={(event) => { setInstitutionId(event.target.value); const setting = rewardSettings.find((item) => item.institution_id === event.target.value); setRewardCoinRate(setting?.ksh_per_coin_minor ? String(setting.ksh_per_coin_minor) : '') }}><option value="">Select institution</option>{data.institutions.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label><label>KSh minor units per 1 coin<input type="number" min="1" step="1" value={rewardCoinRate} onChange={(event) => setRewardCoinRate(event.target.value)} placeholder="For example 100 for KES 1 per coin" /></label><Button type="submit" disabled={saving || !institutionId || !rewardCoinRate}>Save coin rate <Check size={14} /></Button></form><div className="reward-admin-settings">{rewardSettings.map((setting) => <div key={setting.institution_id}><strong>{setting.institution_name}</strong><small>{setting.ksh_per_coin_minor ? `${setting.ksh_per_coin_minor} KSh minor units per coin` : 'Conversion not configured'}</small><em>{setting.reward_account_count} class reward accounts</em></div>)}</div><p className="billing-help">Class funds are credited only after a confirmed M-PESA payment. Avoid manually crediting coins for real-money awards.</p></section><RewardFinancePanel /></>}
@@ -3411,6 +3513,15 @@ export function InstitutionPage({ onError }: { onError: (message: string) => voi
       onError(`Role assigned to ${member.email}.`)
     } catch (error) { onError(error instanceof Error ? error.message : 'Could not assign this role.') }
   }
+  const removeMember = async (member: { user_id: string; email: string; display_name: string }) => {
+    const name = member.display_name || member.email
+    if (!selectedId || !window.confirm(`Remove ${name} from this institution? Their account and existing learning records will remain.`)) return
+    try {
+      await API(`/institutions/${selectedId}/members/${encodeURIComponent(member.user_id)}`, { method: 'DELETE' })
+      await load(selectedId)
+      onError(`${name} was removed from this institution. Their account remains active.`)
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not remove this institution member.') }
+  }
   const createClass = async (event: FormEvent) => {
     event.preventDefault()
     try {
@@ -3477,7 +3588,7 @@ export function InstitutionPage({ onError }: { onError: (message: string) => voi
         <form className="inline-create institution-create-form" onSubmit={create}><input required value={name} onChange={(event) => setName(event.target.value)} placeholder="New institution name" aria-label="New institution name" /><select value={educationSector} onChange={(event) => setEducationSector(event.target.value)} aria-label="Institution education level">{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select><Button type="submit">Create workspace <Plus size={14} /></Button></form>
       </section>
       <section className="panel platform-panel"><div className="panel-heading"><div><span className="eyebrow">ROLE-BASED ACCESS</span><h3>{selected ? `${selected.institution_name} members` : 'Member directory'}</h3></div><UsersIcon /></div>
-        {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) ? <><form className="institution-config-form" onSubmit={updateInstitutionSector}><label>Education level<select value={selectedEducationSector} onChange={(event) => setSelectedEducationSector(event.target.value)}>{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><Button type="submit">Save institution level <Check size={14} /></Button></form><div className="member-list">{members.map((member) => <div className="member-row" key={member.user_id}><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><select value={member.role} onChange={(event) => setMembers((current) => current.map((item) => item.user_id === member.user_id ? { ...item, role: event.target.value } : item))} aria-label={`Role for ${member.email}`}>{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button variant="secondary" onClick={() => void assignRole(member)}>Save role</Button></div>)}</div><form className="inline-create" onSubmit={invite}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value)} aria-label="Institution role">{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button type="submit">Add member <Plus size={14} /></Button></form>
+        {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) ? <><form className="institution-config-form" onSubmit={updateInstitutionSector}><label>Education level<select value={selectedEducationSector} onChange={(event) => setSelectedEducationSector(event.target.value)}>{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><Button type="submit">Save institution level <Check size={14} /></Button></form><div className="member-list">{members.map((member) => <div className="member-row" key={member.user_id}><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><select value={member.role} onChange={(event) => setMembers((current) => current.map((item) => item.user_id === member.user_id ? { ...item, role: event.target.value } : item))} aria-label={`Role for ${member.email}`}>{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button variant="secondary" onClick={() => void assignRole(member)}>Save role</Button>{selected.role === 'administrator' && !['administrator', 'super_admin'].includes(member.role) && <Button variant="quiet" className="button-danger" onClick={() => void removeMember(member)}>Remove</Button>}</div>)}</div><form className="inline-create" onSubmit={invite}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value)} aria-label="Institution role">{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button type="submit">Add member <Plus size={14} /></Button></form>
           <div className="class-roster-manager"><div className="panel-heading"><div><span className="eyebrow">CLASS ROSTERS</span><h3>Teacher-led classes</h3></div><GraduationCap size={18} /></div>
             <form className="inline-create" onSubmit={createClass}><input required value={className} onChange={(event) => setClassName(event.target.value)} placeholder="Class name" aria-label="Class name" /><input value={classLevel} onChange={(event) => setClassLevel(event.target.value)} placeholder="Level (optional)" aria-label="Academic level" /><select required value={classTeacherId} onChange={(event) => setClassTeacherId(event.target.value)} aria-label="Class teacher"><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select><Button type="submit" disabled={!teachers.length}>Create class <Plus size={14} /></Button></form>
             {classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.teacher_name || item.teacher_email} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span></div>)}
@@ -3575,6 +3686,12 @@ function PageHeading({ eyebrow, title, description, action }: { eyebrow: string;
 }
 function Button({ children, onClick, variant = 'primary', type = 'button', disabled = false, className = '' }: { children: ReactNode; onClick?: () => void; variant?: 'primary' | 'secondary' | 'quiet'; type?: 'button' | 'submit'; disabled?: boolean; className?: string }) {
   return <button type={type} onClick={onClick} disabled={disabled} className={`button-${variant} ${className}`} aria-disabled={disabled}>{children}</button>
+}
+function LazyPageFallback({ label }: { label: string }) {
+  return <div className="lazy-page-fallback" role="status" aria-live="polite">
+    <span className="button-spinner" aria-hidden="true" />
+    <span>{label}</span>
+  </div>
 }
 
 function DashboardPage({ user, data, tasks, attempts, mastery, onNavigate, onCreateSubject, onOpenVideos, onToggleTask }: { user: User; data: Dashboard | null; tasks: Task[]; attempts: Attempt[]; mastery: Mastery[]; onNavigate: (page: string) => void; onCreateSubject: () => void; onOpenVideos: (topic: string) => void; onToggleTask: (task: Task) => void }) {
@@ -4636,10 +4753,12 @@ function LaboratoriesPage({ userId }: { userId: string }) {
       {lab === 'programming' && <ProgrammingLaboratory />}
       {lab === 'statistics' && <StatisticsLaboratory />}
       {lab === 'chemistry' && <>
-        <Chemistry3DLab userId={userId} onRecordResult={async (entry) => {
-          saveLabNotebookEntry(userId, 'chemistry', entry)
-          await persistLabEntry('chemistry', entry)
-        }} />
+        <Suspense fallback={<LazyPageFallback label="Preparing the chemistry laboratory…" />}>
+          <Chemistry3DLab userId={userId} onRecordResult={async (entry) => {
+            saveLabNotebookEntry(userId, 'chemistry', entry)
+            await persistLabEntry('chemistry', entry)
+          }} />
+        </Suspense>
         <ChemistryLaboratory />
       </>}
       {lab === 'biology' && <BiologyLaboratory />}

@@ -410,7 +410,8 @@ test('auth routes, video search, and SPA links work without optional providers',
       studentUserId: account.user.id,
     })
     assert.equal(grantClassRoster.status, 201)
-    assert.equal((await apiRequest('/admin/ai-access', schoolAdminCookie)).status, 400)
+    assert.equal((await apiRequest('/admin/ai-access', schoolAdminCookie)).status, 403)
+    assert.equal((await apiRequest(`/super-admin/ai-access?institutionId=${createdSchool.institution.id}`, schoolAdminCookie)).status, 403)
     const hostedForGrant = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'hosted' })
     assert.equal(hostedForGrant.status, 200)
     const grantSubjectDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
@@ -421,18 +422,26 @@ test('auth routes, video search, and SPA links work without optional providers',
       topic: 'Unit testing',
     })
     assert.equal((await aiGenerationRequest()).status, 402)
-    const aiGrant = await apiRequest('/admin/ai-access', schoolAdminCookie, 'POST', {
+    const institutionAdminGrant = await apiRequest('/super-admin/ai-access', schoolAdminCookie, 'POST', {
+      institutionId: createdSchool.institution.id,
+      userId: account.user.id,
+      days: 14,
+      reason: 'Approved learning support',
+    })
+    assert.equal(institutionAdminGrant.status, 403)
+    const aiGrant = await apiRequest('/super-admin/ai-access', platformAdmin.cookie, 'POST', {
       institutionId: createdSchool.institution.id,
       userId: account.user.id,
       days: 14,
       reason: 'Approved learning support',
     })
     assert.equal(aiGrant.status, 200)
-    const grantedAccess = await apiRequest(`/admin/ai-access?institutionId=${createdSchool.institution.id}`, schoolAdminCookie)
+    const grantedAccess = await apiRequest(`/super-admin/ai-access?institutionId=${createdSchool.institution.id}`, platformAdmin.cookie)
     assert.equal(grantedAccess.status, 200)
     assert.equal((await grantedAccess.json()).students.find((student) => student.user_id === account.user.id).grant_active, 1)
     assert.equal((await aiGenerationRequest()).status, 503)
-    const revokedGrant = await apiRequest(`/admin/ai-access/${account.user.id}?institutionId=${createdSchool.institution.id}`, schoolAdminCookie, 'DELETE')
+    assert.equal((await apiRequest(`/super-admin/ai-access/${account.user.id}?institutionId=${createdSchool.institution.id}`, schoolAdminCookie, 'DELETE')).status, 403)
+    const revokedGrant = await apiRequest(`/super-admin/ai-access/${account.user.id}?institutionId=${createdSchool.institution.id}`, platformAdmin.cookie, 'DELETE')
     assert.equal(revokedGrant.status, 200)
     assert.equal((await aiGenerationRequest()).status, 402)
     const restoreTestingMode = await apiRequest('/super-admin/config', platformAdmin.cookie, 'PATCH', { ai_access_mode: 'testing' })
@@ -454,6 +463,13 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(searchedAccountsResponse.status, 200)
     assert.equal((await searchedAccountsResponse.json()).users[0].email, 'managed-teacher@example.test')
     assert.equal((await apiRequest('/super-admin/users?q=managed-teacher%40example.test', managedTeacherCookie)).status, 403)
+    const deletableAccount = await registerUser('permanent-delete@example.test', 'student')
+    assert.equal((await apiRequest(`/super-admin/users/${deletableAccount.user.id}`, schoolAdminCookie, 'DELETE')).status, 403)
+    assert.equal((await apiRequest(`/super-admin/users/${platformAdmin.user.id}`, platformAdmin.cookie, 'DELETE')).status, 400)
+    const deletedAccount = await apiRequest(`/super-admin/users/${deletableAccount.user.id}`, platformAdmin.cookie, 'DELETE')
+    assert.equal(deletedAccount.status, 200)
+    assert.deepEqual(await deletedAccount.json(), { ok: true, storageCleanupIncomplete: false })
+    assert.equal((await apiRequest('/me', deletableAccount.cookie)).status, 401)
 
     const institutionResponse = await apiRequest('/institutions', administrator.cookie, 'POST', {
       name: 'Test Primary School',
@@ -475,6 +491,21 @@ test('auth routes, video search, and SPA links work without optional providers',
       role: 'not-a-role',
     })
     assert.equal(invalidMembershipRole.status, 400)
+    const authRateLimitDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    authRateLimitDatabase.prepare("DELETE FROM rate_limits WHERE bucket = 'auth'").run()
+    authRateLimitDatabase.close()
+    const removableMember = await registerUser('school-removable@example.test', 'student')
+    const addedRemovableMember = await apiRequest(`/institutions/${institutionId}/members`, administrator.cookie, 'POST', {
+      email: removableMember.user.email,
+      role: 'student',
+    })
+    assert.equal(addedRemovableMember.status, 201)
+    assert.equal((await apiRequest(`/institutions/${institutionId}/members/${administrator.user.id}`, administrator.cookie, 'DELETE')).status, 400)
+    assert.equal((await apiRequest(`/institutions/${institutionId}/members/${removableMember.user.id}`, parent.cookie, 'DELETE')).status, 403)
+    const removedInstitutionMember = await apiRequest(`/institutions/${institutionId}/members/${removableMember.user.id}`, administrator.cookie, 'DELETE')
+    assert.equal(removedInstitutionMember.status, 200)
+    assert.equal((await apiRequest('/access', removableMember.cookie).then((response) => response.json())).memberships
+      .some((membership) => membership.institution_id === institutionId), false)
     const blockedLearning = await apiRequest('/dashboard', sessionCookie)
     assert.equal(blockedLearning.status, 403)
     assert.match((await blockedLearning.json()).error, /teacher access is required/i)
