@@ -363,7 +363,7 @@ const rolePageOptions: Array<{ label: string; roles: Role[]; icon: typeof BookOp
   { label: 'Teacher page', roles: ['teacher', 'lecturer', 'tutor'], icon: Users },
   { label: 'Parent page', roles: ['parent'], icon: UserPlus },
 ]
-const subjectColors = ['#5b59d6', '#1d9973', '#d07a35', '#c45174', '#3f79c7', '#8661b3']
+const subjectColors = ['#5b59d6', '#1d9973', '#35155d', '#c45174', '#3f79c7', '#8661b3']
 
 function App() {
   const [user, setUser] = useState<User | null>(null)
@@ -5502,7 +5502,7 @@ function TutorRobot({ small = false }: { small?: boolean }) {
   return <svg className={`robot-art ${small ? 'robot-art-small' : ''}`} viewBox="0 0 120 132" role="img" aria-label="Friendly robot tutor">
     <ellipse cx="60" cy="123" rx="35" ry="6" fill="currentColor" opacity=".12" />
     <path d="M60 13v9" stroke="#8887e9" strokeWidth="4" strokeLinecap="round" />
-    <circle cx="60" cy="10" r="5" fill="#ffb766" />
+    <circle cx="60" cy="10" r="5" fill="#2f27ce" />
     <rect x="25" y="23" width="70" height="58" rx="22" fill="#f7f6ff" stroke="#7775df" strokeWidth="4" />
     <path d="M25 47h-7a8 8 0 0 0 0 16h7m70-16h7a8 8 0 0 1 0 16h-7" fill="#deddff" stroke="#7775df" strokeWidth="4" />
     <rect x="36" y="39" width="48" height="25" rx="12" fill="#252849" />
@@ -5511,7 +5511,7 @@ function TutorRobot({ small = false }: { small?: boolean }) {
     <path d="M53 59q7 6 14 0" fill="none" stroke="#8df3d0" strokeWidth="2" strokeLinecap="round" />
     <path d="M42 84h36l13 31H29z" fill="#a5a2ff" stroke="#7775df" strokeWidth="4" strokeLinejoin="round" />
     <path d="M48 85v17m24-17v17" stroke="#7775df" strokeWidth="4" strokeLinecap="round" />
-    <circle cx="60" cy="101" r="5" fill="#ffd28c" />
+    <circle cx="60" cy="101" r="5" fill="#35155d" />
     <path d="M34 94l-9 12m61-12 9 12" stroke="#7775df" strokeWidth="5" strokeLinecap="round" />
     <circle cx="24" cy="108" r="6" fill="#8df3d0" />
     <circle cx="96" cy="108" r="6" fill="#8df3d0" />
@@ -6171,7 +6171,7 @@ function AcademicRewardsTeacher() {
           <Tooltip contentStyle={{ background: 'var(--surface)', border: '1px solid var(--line)', borderRadius: 12, color: 'var(--text)', boxShadow: 'var(--shadow)' }} formatter={(value) => [`${value}%`]} />
           <Legend wrapperStyle={{ fontSize: 11, paddingTop: 10 }} />
           <Bar dataKey="actual" name="Actual" fill="#30b995" radius={[5, 5, 0, 0]} maxBarSize={24} />
-          <Bar dataKey="target" name="Target" fill="#f3b84e" radius={[5, 5, 0, 0]} maxBarSize={24} />
+          <Bar dataKey="target" name="Target" fill="#111d4a" radius={[5, 5, 0, 0]} maxBarSize={24} />
         </BarChart></ResponsiveContainer></div> : <div className="reward-chart-empty"><Target size={22} /><strong>No target results yet</strong><span>Results appear after the first period is calculated.</span></div>}
       </section>
     </div>

@@ -96,16 +96,16 @@
 .chemistry-lab-heading p { max-width: 670px; color: #586879; line-height: 1.55; }
 .chemistry-mode-toggle { display: flex; flex: 0 0 auto; gap: 4px; padding: 4px; border: 1px solid #d7e1e7; border-radius: 11px; background: #edf2f5; }
 .chemistry-mode-toggle button { display: inline-flex; min-height: 36px; align-items: center; justify-content: center; gap: 6px; padding: 7px 10px; border: 0; border-radius: 8px; background: transparent; color: #546372; font-size: 11px; font-weight: 700; cursor: pointer; }
-.chemistry-mode-toggle button.active { background: #fff; color: #5549ae; box-shadow: 0 1px 5px #1f293714; }
+.chemistry-mode-toggle button.active { background: #f2f4f7; color: #111d4a; box-shadow: 0 1px 5px #1f293714; }
 .chemistry-learning-objectives { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
 .chemistry-learning-objectives strong { margin-right: 4px; color: #475569; font-size: 10px; }
-.chemistry-learning-objectives span { padding: 5px 8px; border: 1px solid #dbe5e8; border-radius: 15px; background: #fff; color: #536271; font-size: 9px; }
+.chemistry-learning-objectives span { padding: 5px 8px; border: 1px solid #dbe5e8; border-radius: 15px; background: #f2f4f7; color: #536271; font-size: 9px; }
 .chemistry-lab-safety { display: flex; align-items: flex-start; gap: 10px; padding: 11px 13px; border: 1px solid #eed39b; border-radius: 10px; background: #fff8e9; color: #7e5c25; }
 .chemistry-lab-safety svg { flex: 0 0 auto; margin-top: 1px; }
 .chemistry-lab-safety strong { display: block; font-size: 11px; }
 .chemistry-lab-safety p { margin: 4px 0 0; font-size: 10px; line-height: 1.55; }
 .chemistry-lab-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(300px, .85fr); align-items: start; gap: 12px; }
-.chemistry-scene-column { min-width: 0; overflow: hidden; border: 1px solid #d5e0e5; border-radius: 13px; background: #fff; }
+.chemistry-scene-column { min-width: 0; overflow: hidden; border: 1px solid #d5e0e5; border-radius: 13px; background: #f2f4f7; }
 .chemistry-lab-scene { position: relative; width: 100%; height: clamp(340px, 43vw, 500px); min-height: 310px; overflow: hidden; border: 0; border-radius: 0; background: #dce8ed; touch-action: pan-y; }
 .chemistry-lab-scene canvas { display: block; width: 100%; height: 100%; touch-action: none; }
 .chemistry-scene-badge, .chemistry-scene-help { position: absolute; z-index: 1; padding: 6px 9px; border: 1px solid #d7e1e5; border-radius: 16px; background: #ffffffdf; color: #3e515f; font-size: 9px; font-weight: 700; pointer-events: none; }
@@ -114,7 +114,7 @@
 .chemistry-scene-help { right: 10px; bottom: 10px; }
 .chemistry-equipment-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px; border-top: 1px solid #e4eaed; }
 .chemistry-equipment-toolbar strong { flex-basis: 100%; color: #657280; font-size: 9px; }
-.chemistry-equipment-toolbar button, .chemistry-position-controls > button, .chemistry-position-controls > div button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 4px; padding: 5px 8px; border: 1px solid #dbe3e7; border-radius: 7px; background: #fff; color: #536271; font-size: 9px; cursor: pointer; }
+.chemistry-equipment-toolbar button, .chemistry-position-controls > button, .chemistry-position-controls > div button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 4px; padding: 5px 8px; border: 1px solid #dbe3e7; border-radius: 7px; background: #f2f4f7; color: #536271; font-size: 9px; cursor: pointer; }
 .chemistry-equipment-toolbar button.selected { border-color: #9e95ee; background: #f0efff; color: #5248a4; font-weight: 750; }
 .chemistry-position-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; padding: 0 10px 10px; }
 .chemistry-position-controls > span:first-child { margin-right: 5px; color: #667586; font-size: 9px; }
@@ -124,7 +124,7 @@
 .chemistry-position-controls > span.aligned { color: #317454; }
 .chemistry-position-controls > span.misaligned { color: #ae4c45; }
 .chemistry-control-panel { display: grid; min-width: 0; gap: 9px; }
-.chemistry-control-panel > section, .chemistry-calculation-card, .chemistry-notebook-records { min-width: 0; padding: 13px; border: 1px solid #d9e2e7; border-radius: 11px; background: #fff; }
+.chemistry-control-panel > section, .chemistry-calculation-card, .chemistry-notebook-records { min-width: 0; padding: 13px; border: 1px solid #d9e2e7; border-radius: 11px; background: #f2f4f7; }
 .chemistry-card-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .chemistry-card-heading h3 { margin: 4px 0 0; color: #263648; font: 750 14px/1.35 'Manrope', 'Segoe UI', sans-serif; }
 .chemistry-card-heading > svg { flex: 0 0 auto; color: #7064ca; }
@@ -141,7 +141,7 @@
 .chemistry-hint { display: flex; gap: 6px; padding: 8px; border-radius: 7px; background: #fff9e9; color: #7b602b !important; }
 .chemistry-hint svg { flex: 0 0 auto; }
 .chemistry-sample-card > label { display: grid; gap: 5px; color: #647282; font-size: 9px; }
-.chemistry-sample-card select { width: 100%; min-height: 36px; border: 1px solid #d9e1e7; border-radius: 7px; padding: 7px 9px; background: #fff; color: #263648; font-size: 10px; }
+.chemistry-sample-card select { width: 100%; min-height: 36px; border: 1px solid #d9e1e7; border-radius: 7px; padding: 7px 9px; background: #f2f4f7; color: #263648; font-size: 10px; }
 .chemistry-known-reagent { display: flex; align-items: center; gap: 8px; margin-top: 9px; padding: 8px; border-radius: 8px; background: #f3f8fa; color: #46849a; }
 .chemistry-known-reagent span { display: grid; gap: 3px; }
 .chemistry-known-reagent strong { color: #435666; font-size: 9px; }
@@ -209,7 +209,7 @@
 .chemistry-notebook-records article { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 3px 8px; padding: 8px; border: 1px solid #e5eaed; border-radius: 7px; }
 .chemistry-notebook-records article span, .chemistry-notebook-records article small { color: #71808e; font-size: 8px; }
 .chemistry-notebook-records article strong { grid-column: 2; grid-row: 1 / span 2; align-self: center; color: #287452; font-size: 11px; }
-.chemistry-fallback { padding: 9px 11px; border: 1px solid #dce5e9; border-radius: 9px; background: #fff; }
+.chemistry-fallback { padding: 9px 11px; border: 1px solid #dce5e9; border-radius: 9px; background: #f2f4f7; }
 .chemistry-fallback summary { display: flex; align-items: center; gap: 6px; color: #516272; font-size: 10px; font-weight: 700; cursor: pointer; list-style: none; }
 .chemistry-fallback summary::-webkit-details-marker { display: none; }
 .chemistry-fallback p, .chemistry-fallback small { display: block; color: #74818d; font-size: 9px; line-height: 1.5; }
@@ -220,7 +220,7 @@
 .chemistry-equipment-label, .chemistry-tap-label, .chemistry-burette-mark { display: inline-block; padding: 3px 5px; border: 1px solid #d7e2e5; border-radius: 5px; background: #ffffffdf; color: #415563; font: 700 8px 'DM Sans', sans-serif; white-space: nowrap; }
 .chemistry-tap-label { color: #25724d; }
 .chemistry-burette-mark { padding: 1px 2px; border: 0; background: #ffffffb8; color: #526674; font-size: 7px; }
-.chemistry-loading { padding: 9px 12px; border-radius: 8px; background: #fff; color: #475569; font: 600 12px 'DM Sans', sans-serif; }
+.chemistry-loading { padding: 9px 12px; border-radius: 8px; background: #f2f4f7; color: #475569; font: 600 12px 'DM Sans', sans-serif; }
 [data-theme='dark'] .chemistry-3d-lab { border-color: #343747; background: #1b1c25; color: #e7e8ef; }
 [data-theme='dark'] .chemistry-mode-toggle { border-color: #414354; background: #242632; }
 [data-theme='dark'] .chemistry-mode-toggle button { color: #aeb3c1; }
@@ -278,7 +278,7 @@
 .chemistry-lab-eyebrow, .chemistry-step-kicker, .chemistry-card-heading > svg { color: #444; }
 .chemistry-mode-toggle { border-color: #e1e1e1; background: #eee; }
 .chemistry-mode-toggle button { color: #555; }
-.chemistry-mode-toggle button.active { background: #fff; color: #222; box-shadow: none; }
+.chemistry-mode-toggle button.active { background: #f2f4f7; color: #111d4a; box-shadow: none; }
 .chemistry-learning-objectives span { border-color: #e5e5e5; color: #555; }
 .chemistry-lab-scene { background: #eee; }
 .chemistry-equipment-toolbar button.selected,
