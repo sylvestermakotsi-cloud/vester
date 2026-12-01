@@ -249,6 +249,7 @@ const createReceiptPdf = (receipt, payment, account, category) => {
   return Buffer.from(pdf)
 }
 const passwordHash = (password, salt) => scryptSync(password, salt, 64).toString('hex')
+const minimumPasswordLength = 12
 const sessionLifetimeSeconds = 60 * 60 * 24 * 7
 const signToken = (userId) => {
   const header = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url')
@@ -1258,7 +1259,7 @@ const route = async (req, res) => {
     const password = cleanString(body.password, 200)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw fail(400, 'Enter a valid email address.')
     if (path.endsWith('register')) {
-      if (password.length < 10) throw fail(400, 'Use a password with at least 10 characters.')
+      if (password.length < minimumPasswordLength) throw fail(400, `Use a password with at least ${minimumPasswordLength} characters.`)
       const salt = randomBytes(16).toString('hex')
       const id = randomUUID()
       const role = body.role === undefined ? 'student' : body.role
@@ -1360,7 +1361,7 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const rawToken = cleanString(body.token, 200)
     const password = cleanString(body.password, 200)
-    if (password.length < 10) throw fail(400, 'Use a password with at least 10 characters.')
+    if (password.length < minimumPasswordLength) throw fail(400, `Use a password with at least ${minimumPasswordLength} characters.`)
     const token = db.prepare("SELECT * FROM auth_tokens WHERE token_hash = ? AND token_type = 'password_reset' AND used_at IS NULL AND expires_at > CURRENT_TIMESTAMP").get(createHash('sha256').update(rawToken).digest('hex'))
     if (!token) throw fail(400, 'This password reset link is invalid or expired.')
     const salt = randomBytes(16).toString('hex')
@@ -1598,7 +1599,7 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const currentPassword = cleanString(body.currentPassword, 200)
     const newPassword = cleanString(body.newPassword, 200)
-    if (newPassword.length < 10) throw fail(400, 'Use a new password with at least 10 characters.')
+    if (newPassword.length < minimumPasswordLength) throw fail(400, `Use a new password with at least ${minimumPasswordLength} characters.`)
     const [salt, stored] = user.password_hash.split(':')
     const calculated = passwordHash(currentPassword, salt)
     if (stored.length !== calculated.length || !timingSafeEqual(Buffer.from(stored), Buffer.from(calculated))) {
@@ -2506,7 +2507,7 @@ const route = async (req, res) => {
     const adminPassword = cleanString(body.adminPassword, 200)
     if (!name) throw fail(400, 'Enter a school name.')
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(adminEmail)) throw fail(400, 'Enter a valid school administrator email.')
-    if (adminPassword.length < 10) throw fail(400, 'The school administrator password needs at least 10 characters.')
+    if (adminPassword.length < minimumPasswordLength) throw fail(400, `The school administrator password needs at least ${minimumPasswordLength} characters.`)
     const institutionId = randomUUID()
     const adminId = randomUUID()
     const salt = randomBytes(16).toString('hex')
@@ -2718,7 +2719,7 @@ const route = async (req, res) => {
     const email = cleanString(body.email, 254).toLowerCase()
     const password = cleanString(body.password, 200)
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw fail(400, 'Enter a valid email address.')
-    if (password.length < 10) throw fail(400, 'Use a password with at least 10 characters.')
+    if (password.length < minimumPasswordLength) throw fail(400, `Use a password with at least ${minimumPasswordLength} characters.`)
     const id = randomUUID()
     const salt = randomBytes(16).toString('hex')
     const role = body.role === undefined ? 'student' : body.role

@@ -10,6 +10,8 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 
+const MIN_PASSWORD_LENGTH = 12
+
 const ChatPage = lazy(async () => {
   const module = await import('./ChatPage')
   return { default: module.ChatPage }
@@ -929,7 +931,7 @@ function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: '
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setLocalError('')
-    if (screen === 'register' && password.length < 10) { setLocalError('Your password needs at least 10 characters.'); return }
+    if (screen === 'register' && password.length < MIN_PASSWORD_LENGTH) { setLocalError(`Your password needs at least ${MIN_PASSWORD_LENGTH} characters.`); return }
     await onSubmit(email, password, screen === 'register' ? 'register' : 'login', name, role)
   }
   return <div className="auth-page auth-main-page">
@@ -957,7 +959,7 @@ function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: '
       </section>
       <section className="auth-card-wrap">
         {screen === 'welcome' ? <div className="welcome-card"><div className="welcome-icon"><BookOpen size={22} /></div><span className="eyebrow">A BETTER WAY TO LEARN</span><h2>Make room for<br />that “aha” moment.</h2><p>Set up your personal learning space and meet a tutor who gets how you learn.</p><div className="feature-preview"><div><FileText size={15} /><span><strong>Notes library</strong><small>Upload and search your study materials</small></span></div><div><Target size={15} /><span><strong>Exams & CATs</strong><small>Practise with timed assessments</small></span></div><div><TrendingUp size={15} /><span><strong>Adaptive progress</strong><small>See mastery and your next focus</small></span></div></div><button className="button-primary button-full" onClick={() => setScreen('register')}>Create your free account <ArrowRight size={17} /></button><button className="button-quiet button-full" onClick={() => setScreen('login')}>I already have an account <ArrowUpRight size={15} /></button><div className="welcome-divider"><span />No credit card needed<span /></div><div className="security-note"><ShieldCheck size={14} /> Your account and learning data stay private</div></div> :
-          <form className="welcome-card auth-form" onSubmit={submit}><button type="button" className="back-link" onClick={() => setScreen('welcome')}><ArrowLeft size={14} /> Back</button><div className="welcome-icon"><GraduationCap size={22} /></div><span className="eyebrow">{screen === 'register' ? 'YOUR NEXT CHAPTER STARTS HERE' : 'GOOD TO HAVE YOU BACK'}</span><h2>{screen === 'register' ? <>Your learning space<br />starts right here.</> : <>Pick up where<br />you left off.</>}</h2><p>{screen === 'register' ? 'Create an account to make your own personal tutor experience.' : 'Sign in to continue your learning journey.'}</p>{(localError || error) && <div className="form-alert" role="alert">{localError || error}</div>}{screen === 'register' && <><label>Your name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="How should we call you?" autoComplete="name" /></label><label>What is your role?<select value={role} onChange={(e) => setRole(e.target.value)}><option value="student">Student</option><option value="teacher">Teacher / lecturer</option><option value="parent">Parent / guardian</option></select></label></>}<label>Email address<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@university.edu" autoComplete="email" /></label><label>Password<input type="password" required minLength={screen === 'register' ? 10 : 1} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={screen === 'register' ? 'At least 10 characters' : 'Your password'} autoComplete={screen === 'register' ? 'new-password' : 'current-password'} /></label><button className="button-primary button-full" type="submit" disabled={loading}>{loading ? <span className="button-spinner" /> : <>{screen === 'register' ? 'Create your account' : 'Sign in'} <ArrowRight size={17} /></>}</button><p className="switch-auth">{screen === 'register' ? 'Already have an account?' : 'New to Tutor AI?'} <button type="button" onClick={() => setScreen(screen === 'register' ? 'login' : 'register')}>{screen === 'register' ? 'Sign in' : 'Create one'}</button></p><span className="security-note"><ShieldCheck size={14} /> Your details stay private and secure</span></form>}
+          <form className="welcome-card auth-form" onSubmit={submit}><button type="button" className="back-link" onClick={() => setScreen('welcome')}><ArrowLeft size={14} /> Back</button><div className="welcome-icon"><GraduationCap size={22} /></div><span className="eyebrow">{screen === 'register' ? 'YOUR NEXT CHAPTER STARTS HERE' : 'GOOD TO HAVE YOU BACK'}</span><h2>{screen === 'register' ? <>Your learning space<br />starts right here.</> : <>Pick up where<br />you left off.</>}</h2><p>{screen === 'register' ? 'Create an account to make your own personal tutor experience.' : 'Sign in to continue your learning journey.'}</p>{(localError || error) && <div className="form-alert" role="alert">{localError || error}</div>}{screen === 'register' && <><label>Your name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="How should we call you?" autoComplete="name" /></label><label>What is your role?<select value={role} onChange={(e) => setRole(e.target.value)}><option value="student">Student</option><option value="teacher">Teacher / lecturer</option><option value="parent">Parent / guardian</option></select></label></>}<label>Email address<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@university.edu" autoComplete="email" /></label><label>Password<input type="password" required minLength={screen === 'register' ? MIN_PASSWORD_LENGTH : 1} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={screen === 'register' ? 'At least 12 characters' : 'Your password'} autoComplete={screen === 'register' ? 'new-password' : 'current-password'} /></label><button className="button-primary button-full" type="submit" disabled={loading}>{loading ? <span className="button-spinner" /> : <>{screen === 'register' ? 'Create your account' : 'Sign in'} <ArrowRight size={17} /></>}</button><p className="switch-auth">{screen === 'register' ? 'Already have an account?' : 'New to Tutor AI?'} <button type="button" onClick={() => setScreen(screen === 'register' ? 'login' : 'register')}>{screen === 'register' ? 'Sign in' : 'Create one'}</button></p><span className="security-note"><ShieldCheck size={14} /> Your details stay private and secure</span></form>}
         {screen === 'login' && <a className="switch-auth" href="/forgot-password">Forgot your password?</a>}
       </section>
     </div><div className="auth-footer"><span>© 2026 University Tutor AI</span><span>Thoughtful learning, designed around you</span></div>
@@ -972,7 +974,6 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
-  const verificationStarted = useRef(false)
   const title = mode === 'verify' ? 'Verify your email' : mode === 'reset' ? 'Choose a new password' : 'Reset your password'
   const verifyEmail = useCallback(async () => {
     setError('')
@@ -987,15 +988,6 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
       setLoading(false)
     }
   }, [token])
-  useEffect(() => {
-    if (mode !== 'verify' || verificationStarted.current) return
-    verificationStarted.current = true
-    if (!token) {
-      setError('This verification link is missing its token. Request a new email and try again.')
-      return
-    }
-    void verifyEmail()
-  }, [mode, token, verifyEmail])
   const submit = async (event: FormEvent) => {
     event.preventDefault()
     setError('')
@@ -1039,13 +1031,13 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
         <div className="welcome-icon"><ShieldCheck size={22} /></div>
         <span className="eyebrow">ACCOUNT SECURITY</span>
         <h2>{title}</h2>
-        <p>{mode === 'verify' ? 'Confirm your email address to activate your learning access.' : mode === 'reset' ? 'Choose a secure password with at least 10 characters.' : 'Enter your email address and we will send reset instructions if an account exists.'}</p>
+        <p>{mode === 'verify' ? 'Select Verify email to confirm your address. This extra step helps prevent email scanners from using your one-time link.' : mode === 'reset' ? `Choose a secure password with at least ${MIN_PASSWORD_LENGTH} characters.` : 'Enter your email address and we will send reset instructions if an account exists.'}</p>
         {error && <div className="form-alert" role="alert">{error}</div>}
         {message && <div className="form-alert auth-success" role="status">{message}</div>}
         {mode === 'forgot' && <label>Email address<input type="email" required autoComplete="email" value={email} onChange={(event) => setEmail(event.target.value)} /></label>}
         {mode === 'reset' && <>
-          <label>New password<input type="password" required minLength={10} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
-          <label>Confirm new password<input type="password" required minLength={10} autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
+          <label>New password<input type="password" required minLength={MIN_PASSWORD_LENGTH} autoComplete="new-password" value={password} onChange={(event) => setPassword(event.target.value)} /></label>
+          <label>Confirm new password<input type="password" required minLength={MIN_PASSWORD_LENGTH} autoComplete="new-password" value={confirmation} onChange={(event) => setConfirmation(event.target.value)} /></label>
         </>}
         {!message && <button className="button-primary button-full" type="submit" disabled={loading}>
           {loading ? <span className="button-spinner" /> : mode === 'verify' ? 'Verify email' : mode === 'reset' ? 'Update password' : 'Send reset instructions'}
@@ -3312,7 +3304,7 @@ function SuperAdminPage({ section }: { section: string }) {
           <input placeholder="Timezone" value={schoolTimezone} onChange={(event) => setSchoolTimezone(event.target.value)} />
           <input placeholder="Administrator name" value={schoolAdminName} onChange={(event) => setSchoolAdminName(event.target.value)} />
           <input required type="email" placeholder="Administrator email" value={schoolAdminEmail} onChange={(event) => setSchoolAdminEmail(event.target.value)} />
-          <input required minLength={10} type="password" placeholder="Temporary password (10+ characters)" value={schoolAdminPassword} onChange={(event) => setSchoolAdminPassword(event.target.value)} />
+          <input required minLength={MIN_PASSWORD_LENGTH} type="password" placeholder="Temporary password (12+ characters)" value={schoolAdminPassword} onChange={(event) => setSchoolAdminPassword(event.target.value)} />
           <Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create school and admin'} <Plus size={14} /></Button>
         </form>
       </section>
@@ -3361,7 +3353,7 @@ function SuperAdminPage({ section }: { section: string }) {
       {success && <div className="form-alert auth-success" role="status">{success}</div>}
       <SuperAdminAiAccessPanel institutionId={institutionId} />
       <div className="super-admin-grid">
-      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h3>Create a platform account</h3></div><UserPlus size={19} /></div><form className="admin-create-form" onSubmit={createAccount}><input required type="email" placeholder="Email address" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} /><input placeholder="Display name" value={newName} onChange={(event) => setNewName(event.target.value)} /><input required minLength={10} type="password" placeholder="Temporary password (10+ characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /><select value={newRole} onChange={(event) => setNewRole(event.target.value as Role)} aria-label="New account role">{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create account'} <Plus size={14} /></Button></form></section>
+      <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ACCOUNT PROVISIONING</span><h3>Create a platform account</h3></div><UserPlus size={19} /></div><form className="admin-create-form" onSubmit={createAccount}><input required type="email" placeholder="Email address" value={newEmail} onChange={(event) => setNewEmail(event.target.value)} /><input placeholder="Display name" value={newName} onChange={(event) => setNewName(event.target.value)} /><input required minLength={MIN_PASSWORD_LENGTH} type="password" placeholder="Temporary password (12+ characters)" value={newPassword} onChange={(event) => setNewPassword(event.target.value)} /><select value={newRole} onChange={(event) => setNewRole(event.target.value as Role)} aria-label="New account role">{roleOptions.map((value) => <option value={value} key={value}>{portalRoles.find((item) => item.value === value)?.label || value}</option>)}</select><Button type="submit" disabled={saving}>{saving ? 'Creating…' : 'Create account'} <Plus size={14} /></Button></form></section>
       <section className="panel super-admin-panel">
         <div className="panel-heading"><div><span className="eyebrow">ACCOUNT DIRECTORY</span><h3>Search and manage users</h3></div><ShieldCheck size={19} /></div>
         <form className="admin-user-search" onSubmit={(event) => { event.preventDefault(); void loadAccounts() }}>
@@ -6860,7 +6852,7 @@ function SettingsPage({ user, role, aiConfigured, onAiConfiguredChange, onSave, 
     }
     const changePassword = async (event: FormEvent) => {
       event.preventDefault()
-      if (newPassword.length < 10) { onError('Use a new password with at least 10 characters.'); return }
+      if (newPassword.length < MIN_PASSWORD_LENGTH) { onError(`Use a new password with at least ${MIN_PASSWORD_LENGTH} characters.`); return }
       if (newPassword !== confirmPassword) { onError('The new passwords do not match.'); return }
       setChangingPassword(true)
       try {
@@ -6946,8 +6938,8 @@ function SettingsPage({ user, role, aiConfigured, onAiConfiguredChange, onSave, 
           <form className="settings-password-form" onSubmit={(event) => void changePassword(event)}>
             <div><strong>Change password</strong><small>Use your current password to confirm this change. Other active sessions will be revoked.</small></div>
             <label>Current password<input type="password" autoComplete="current-password" value={currentPassword} onChange={(event) => setCurrentPassword(event.target.value)} required /></label>
-            <label>New password<input type="password" autoComplete="new-password" minLength={10} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
-            <label>Confirm new password<input type="password" autoComplete="new-password" minLength={10} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
+            <label>New password<input type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} value={newPassword} onChange={(event) => setNewPassword(event.target.value)} required /></label>
+            <label>Confirm new password<input type="password" autoComplete="new-password" minLength={MIN_PASSWORD_LENGTH} value={confirmPassword} onChange={(event) => setConfirmPassword(event.target.value)} required /></label>
             <Button variant="secondary" type="submit" disabled={changingPassword}>{changingPassword ? 'Changing…' : 'Update password'}</Button>
           </form>
           <div className="account-security"><span><ShieldCheck size={15} /></span><div><strong>Privacy controls</strong><small>Export a copy or permanently delete your personal account and records.</small><div style={{ display: 'flex', gap: 8, marginTop: 8 }}><Button variant="secondary" onClick={() => void exportPrivacyData()}>Export data</Button><Button variant="secondary" onClick={() => void deletePrivacyAccount()}><Trash2 size={14} /> Delete account</Button></div></div></div>

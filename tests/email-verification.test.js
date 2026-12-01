@@ -97,6 +97,13 @@ test('registration, resend, verification, expiry, and password reset use the ema
     }
     assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
 
+    const shortPasswordRegistration = await apiRequest('/auth/register', 'POST', {
+      email: 'short-password@example.test',
+      password: 'elevenchars',
+      displayName: 'Short Password',
+    })
+    assert.equal(shortPasswordRegistration.status, 400)
+
     const registration = await apiRequest('/auth/register', 'POST', {
       email: 'verification@example.test',
       password: 'secure-test-password',
@@ -189,6 +196,11 @@ test('registration, resend, verification, expiry, and password reset use the ema
     assert.match((await passwordReset.json()).message, /if an account exists/i)
     const resetEmail = (await sentEmails())[5]
     const resetToken = tokenFrom(resetEmail, '/reset-password')
+    const shortPasswordConfirmation = await apiRequest('/auth/password-reset/confirm', 'POST', {
+      token: resetToken,
+      password: 'elevenchars',
+    })
+    assert.equal(shortPasswordConfirmation.status, 400)
     const passwordConfirmation = await apiRequest('/auth/password-reset/confirm', 'POST', {
       token: resetToken,
       password: 'new-secure-test-password',
