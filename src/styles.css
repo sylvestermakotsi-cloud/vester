@@ -5965,7 +5965,7 @@ body, .app-shell, .main-panel { background: var(--app); }
   position: absolute;
   z-index: 1;
   inset: 0;
-  background: linear-gradient(115deg, rgba(255, 255, 255, .76), rgba(255, 255, 255, .87) 55%, rgba(255, 255, 255, .94));
+  background: linear-gradient(115deg, rgba(255, 255, 255, .55), rgba(255, 255, 255, .65) 55%, rgba(255, 255, 255, .76));
   content: '';
 }
 .dashboard-backdrop-robot {
@@ -6003,7 +6003,7 @@ body, .app-shell, .main-panel { background: var(--app); }
 
 @keyframes dashboard-scene {
   0%, 100% { opacity: 0; }
-  8%, 27% { opacity: .4; }
+  8%, 27% { opacity: .52; }
   35% { opacity: 0; }
 }
 @keyframes dashboard-robot-float {
@@ -6012,7 +6012,7 @@ body, .app-shell, .main-panel { background: var(--app); }
 }
 
 [data-theme='dark'] .dashboard-backdrop::after {
-  background: linear-gradient(115deg, rgba(16, 20, 34, .78), rgba(16, 20, 34, .86) 55%, rgba(16, 20, 34, .93));
+  background: linear-gradient(115deg, rgba(16, 20, 34, .62), rgba(16, 20, 34, .72) 55%, rgba(16, 20, 34, .82));
 }
 [data-theme='dark'] .dashboard-role-banner {
   border-color: color-mix(in srgb, var(--purple) 36%, var(--line));
@@ -6034,7 +6034,7 @@ body, .app-shell, .main-panel { background: var(--app); }
 @media (prefers-reduced-motion: reduce) {
   .dashboard-backdrop-scene,
   .dashboard-backdrop-robot { animation: none; }
-  .dashboard-backdrop-scene-one { opacity: .2; }
+  .dashboard-backdrop-scene-one { opacity: .45; }
   .dashboard-backdrop-scene-two,
   .dashboard-backdrop-scene-three { opacity: 0; }
   .dashboard-backdrop-robot { transform: none; }
