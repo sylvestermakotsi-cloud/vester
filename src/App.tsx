@@ -16,6 +16,10 @@ const ChatPage = lazy(async () => {
   const module = await import('./ChatPage')
   return { default: module.ChatPage }
 })
+const AiClassroomPage = lazy(async () => {
+  const module = await import('./AiClassroomPage')
+  return { default: module.AiClassroomPage }
+})
 const Chemistry3DLab = lazy(() => import('./laboratory/chemistry/Chemistry3DLab'))
 const VirtualWhiteboard = lazy(async () => {
   const module = await import('./VirtualWhiteboard')
@@ -87,7 +91,7 @@ type LearnerProgress = {
   activities?: ActivityOverview[]
 }
 type BillingAccount = { id: string; fee_category_id: string; category_name: string; description: string; assessed_minor: number; paid_minor: number; currency: string; due_at?: string; minimum_payment_minor: number; maximum_payment_minor: number }
-type MonthlyBill = { id: string; institution_id: string; institution_name: string; billing_month: string; title: string; description: string; amount_minor: number; currency: string; due_at: string; status: 'draft' | 'posted' | 'cancelled'; student_count: number; paid_count: number; outstanding_minor: number; created_at: string; posted_at?: string }
+type MonthlyBill = { id: string; institution_id: string; institution_name: string; billing_month: string; title: string; description: string; amount_minor: number; currency: string; due_at: string; status: 'draft' | 'posted' | 'cancelled'; audience_type: 'school' | 'individual'; target_student_user_id?: string | null; target_student_name?: string | null; target_student_email?: string | null; student_count: number; paid_count: number; outstanding_minor: number; created_at: string; posted_at?: string }
 type BillingPayment = { id: string; fee_account_id: string; fee_category_id: string; category_name: string; payment_reference: string; provider: string; phone_number: string; amount_minor: number; currency: string; status: 'pending' | 'processing' | 'successful' | 'failed' | 'cancelled' | 'expired' | 'reversed'; failure_reason?: string; created_at: string; completed_at?: string; receipt_number?: string }
 type BillingOverview = { institution: { institution_id: string; institution_name: string }; accounts: BillingAccount[]; payments: BillingPayment[]; totalOutstandingMinor: number }
 type SubscriptionLifecycle = { id: string; plan_id: string; plan_name: string; amount_minor: number; currency: string; state: string; trial_started_at?: string; trial_ends_at?: string; grace_ends_at?: string; period_started_at?: string; period_ends_at?: string; auto_renew: number }
@@ -302,19 +306,19 @@ const portalRoles: Array<{ value: Role; label: string; description: string }> = 
 
 const navGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
+  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const higherEducationNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Academic dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
+  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Fees & billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const teacherNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }] },
-  { heading: 'CLASSROOM', items: [{ id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'CLASSROOM', items: [{ id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
   { heading: 'TEACHER RESOURCES', items: [{ id: 'teacher-shared-resources', label: 'Shared resources', icon: BookOpen }, { id: 'teacher-growth', label: 'Professional growth', icon: TrendingUp }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
@@ -327,7 +331,7 @@ const contentManagerNavGroups = [
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const institutionAdminRoles: Role[] = ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer']
-const aiGeneratedServicePages = new Set(['tutor', 'laboratories', 'exams', 'class-cats', 'chats'])
+const aiGeneratedServicePages = new Set(['tutor', 'ai-classroom', 'laboratories', 'exams', 'class-cats', 'chats'])
 const adminNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Admin overview', icon: LayoutDashboard }] },
   { heading: 'INSTITUTION', items: [{ id: 'institutions', label: 'Institution & collaborations', icon: Building2, badge: 'NEW' }] },
@@ -346,7 +350,7 @@ const superAdminNavGroups = [
   { heading: 'SECURITY & CONFIGURATION', items: [{ id: 'super-audit', label: 'Audit trails', icon: FileText }, { id: 'super-config', label: 'Platform configuration', icon: Settings2 }] },
 ]
 const pageTitles: Record<string, string> = {
-  dashboard: 'Your learning space', tutor: 'AI tutor', chats: 'Class chats', subjects: 'My subjects', exams: 'Exams & CATs',
+  dashboard: 'Your learning space', tutor: 'AI tutor', 'ai-classroom': 'Vester AI classroom', chats: 'Class chats', subjects: 'My subjects', exams: 'Exams & CATs',
   notes: 'My notes', planner: 'Study planner', timetable: 'My timetable', progress: 'Your progress',
   billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
   'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
@@ -804,7 +808,7 @@ function App() {
           </div>}
           <div className="page-content" key={page}>
           {restrictedAiPage && <AIServiceAccessGate onNavigate={navigate} />}
-          {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
+          {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, AI classrooms, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
           {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
           {page === 'dashboard' && <DashboardExperienceLinks
             role={activeRole}
@@ -815,6 +819,7 @@ function App() {
           />}
           {page === 'teacher-command' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherCommandCentre onNavigate={navigate} />}
           {page === 'teacher-lessons' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLessonStudio onNotify={notify} />}
+          {page === 'ai-classroom' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && <Suspense fallback={<LazyPageFallback label="Opening the Vester AI classroom…" />}><AiClassroomPage api={API} userId={user.id} role={activeRole as 'student' | 'teacher' | 'lecturer' | 'tutor'} onNotify={notify} /></Suspense>}
           {page === 'teacher-parent-messages' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherParentMessagesPage onNotify={notify} />}
           {page === 'parent-messages' && activeRole === 'parent' && <GuardianMessagesPage />}
           {page === 'classroom-pulses' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <ClassroomPulsePage isTeacher={activeRole !== 'student'} onNotify={notify} />}
@@ -1618,6 +1623,7 @@ function DashboardExperienceLinks({ role, memberships, onNavigate, premiumAccess
   const shortcuts: Array<{ page: string; eyebrow: string; title: string; description: string; action: string; icon: ReactNode }> = role === 'student'
     ? [
       { page: 'tutor', eyebrow: 'PERSONAL TUTOR', title: 'AI tutor', description: 'Continue a subject conversation and get step-by-step help.', action: 'Open AI tutor', icon: <Brain size={18} /> },
+      { page: 'ai-classroom', eyebrow: 'SCHEDULED VESTER AI', title: 'AI classroom', description: 'Schedule an interactive lesson with voice, camera snapshots, and a shared whiteboard.', action: 'Schedule an AI class', icon: <CalendarDays size={18} /> },
       { page: 'laboratories', eyebrow: 'PRACTICAL LEARNING', title: 'Virtual laboratories', description: 'Explore interactive simulations and save practical evidence.', action: 'Open laboratories', icon: <FlaskConical size={18} /> },
       { page: 'student-lab-assignments', eyebrow: 'ASSIGNED PRACTICALS', title: 'Teacher-assigned labs', description: 'Review practical instructions and submit your experiment evidence.', action: 'View assigned practicals', icon: <ClipboardCheck size={18} /> },
       { page: 'exams', eyebrow: 'ASSESSMENT', title: 'Exams and CATs', description: 'Practise with generated assessments and review your results.', action: 'Open assessments', icon: <Target size={18} /> },
@@ -1631,6 +1637,7 @@ function DashboardExperienceLinks({ role, memberships, onNavigate, premiumAccess
       ? [
         { page: 'teacher-command', eyebrow: 'TEACHING INTELLIGENCE', title: 'AI command centre', description: 'Review class insights and teaching recommendations.', action: 'Open command centre', icon: <Brain size={18} /> },
         { page: 'teacher-lessons', eyebrow: 'LESSON PLANNING', title: 'AI lesson studio', description: 'Prepare lesson drafts from your assigned curriculum and outcomes.', action: 'Open lesson studio', icon: <BookOpen size={18} /> },
+        { page: 'ai-classroom', eyebrow: 'VESTER AI CLASSROOM', title: 'AI-led class sessions', description: 'Schedule Vester AI lessons for an assigned class and monitor who joins without viewing private tutoring conversations.', action: 'Manage AI classes', icon: <CalendarDays size={18} /> },
         { page: 'teacher-lab-assignments', eyebrow: 'PRACTICAL LEARNING', title: 'Virtual lab assignments', description: 'Create and review practical assignments for your classes.', action: 'Manage lab assignments', icon: <FlaskConical size={18} /> },
         { page: 'class-cats', eyebrow: 'ASSESSMENT', title: 'Timed class CATs', description: 'Set up class assessments and review learner submissions.', action: 'Open class CATs', icon: <ClipboardCheck size={18} /> },
         { page: 'classroom-pulses', eyebrow: 'LEARNER CHECK-INS', title: 'Classroom check-ins', description: 'Create quick check-ins and see how learners are doing.', action: 'Open check-ins', icon: <Activity size={18} /> },
@@ -2986,7 +2993,10 @@ function SuperAdminPage({ section }: { section: string }) {
   } | null>(null)
   const [monthlyBills, setMonthlyBills] = useState<MonthlyBill[]>([])
   const [eligibleStudentCount, setEligibleStudentCount] = useState(0)
+  const [eligibleStudents, setEligibleStudents] = useState<Array<{ id: string; email: string; display_name: string }>>([])
   const [billMonth, setBillMonth] = useState(() => new Date().toISOString().slice(0, 7))
+  const [billAudience, setBillAudience] = useState<'school' | 'individual'>('school')
+  const [billStudentId, setBillStudentId] = useState('')
   const [billTitle, setBillTitle] = useState('')
   const [billDescription, setBillDescription] = useState('')
   const [billAmount, setBillAmount] = useState('')
@@ -3059,11 +3069,13 @@ function SuperAdminPage({ section }: { section: string }) {
   useEffect(() => { if (!institutionId && data?.institutions[0]) setInstitutionId(data.institutions[0].id) }, [data, institutionId])
   useEffect(() => { void loadInstitutionMembers(institutionId) }, [institutionId])
   const loadMonthlyBills = async () => {
-    if (!institutionId) { setMonthlyBills([]); setEligibleStudentCount(0); return }
+    if (!institutionId) { setMonthlyBills([]); setEligibleStudentCount(0); setEligibleStudents([]); return }
     try {
-      const result = await API<{ bills: MonthlyBill[]; eligibleStudentCount: number }>(`/super-admin/monthly-bills?institutionId=${encodeURIComponent(institutionId)}`)
+      const result = await API<{ bills: MonthlyBill[]; eligibleStudentCount: number; eligibleStudents: typeof eligibleStudents }>(`/super-admin/monthly-bills?institutionId=${encodeURIComponent(institutionId)}`)
       setMonthlyBills(result.bills)
       setEligibleStudentCount(result.eligibleStudentCount)
+      setEligibleStudents(result.eligibleStudents)
+      if (!result.eligibleStudents.some((student) => student.id === billStudentId)) setBillStudentId(result.eligibleStudents[0]?.id || '')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load monthly bills.') }
   }
   useEffect(() => { if (section === 'monthly-bills') void loadMonthlyBills() }, [section, institutionId])
@@ -3234,12 +3246,15 @@ function SuperAdminPage({ section }: { section: string }) {
       await API('/super-admin/monthly-bills', request('POST', {
         institutionId,
         billingMonth: billMonth,
+        audienceType: billAudience,
+        targetStudentId: billAudience === 'individual' ? billStudentId : undefined,
         title: billTitle,
         description: billDescription,
         amountMinor: Math.round(Number(billAmount) * 100),
         dueAt: billDueAt,
       }))
-      setSuccess(`Draft created for ${selected?.name || 'the selected institution'}. Review the student count before posting.`)
+      const studentName = eligibleStudents.find((student) => student.id === billStudentId)?.display_name || 'the selected student'
+      setSuccess(`Draft created for ${billAudience === 'school' ? selected?.name || 'the selected institution' : studentName}. Review the recipient before posting.`)
       setBillTitle('')
       setBillDescription('')
       setBillAmount('')
@@ -3248,13 +3263,16 @@ function SuperAdminPage({ section }: { section: string }) {
     finally { setSaving(false) }
   }
   const postMonthlyBill = async (bill: MonthlyBill) => {
-    if (!window.confirm(`Post ${bill.title} for ${bill.billing_month} to ${bill.student_count} active students at ${bill.institution_name}?`)) return
+    const recipient = bill.audience_type === 'individual'
+      ? bill.target_student_name || bill.target_student_email || 'the selected student'
+      : `${bill.student_count} active students`
+    if (!window.confirm(`Post ${bill.title} for ${bill.billing_month} to ${recipient} at ${bill.institution_name}?`)) return
     setSaving(true)
     setError('')
     setSuccess('')
     try {
       const result = await API<{ studentCount: number }>(`/super-admin/monthly-bills/${bill.id}/post`, request('POST'))
-      setSuccess(`${bill.title} posted to ${result.studentCount} students. Their institutional fee statements are now updated.`)
+      setSuccess(`${bill.title} posted to ${result.studentCount} ${result.studentCount === 1 ? 'student' : 'students'}. Their fee statements are now updated.`)
       await Promise.all([loadMonthlyBills(), load()])
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not post this monthly bill.') }
     finally { setSaving(false) }
@@ -3341,19 +3359,21 @@ function SuperAdminPage({ section }: { section: string }) {
       {success && <div className="form-alert" role="status">{success}</div>}
       <section className="panel super-admin-panel monthly-bill-create-panel">
         <div className="panel-heading"><div><span className="eyebrow">NEW INSTITUTION BILL</span><h3>{selected?.name || 'Select one institution above'}</h3></div><CalendarDays size={19} /></div>
-        <p className="billing-help">Create one bill per institution and month. Posting creates fee accounts for active students and sends an in-app notification. Students pay through the existing verified M-PESA flow.</p>
+        <p className="billing-help">Create a school-wide bill or a bill for one student. Posting creates only the assigned fee accounts, notifies the recipients, and makes those posted bills payable through verified M-PESA.</p>
         <form className="monthly-bill-form" onSubmit={(event) => void createMonthlyBill(event)}>
+          <label>Bill audience<select value={billAudience} onChange={(event) => setBillAudience(event.target.value as typeof billAudience)}><option value="school">Entire school</option><option value="individual">One individual student</option></select></label>
+          {billAudience === 'individual' && <label>Student<select required value={billStudentId} onChange={(event) => setBillStudentId(event.target.value)}><option value="">Select a student</option>{eligibleStudents.map((student) => <option value={student.id} key={student.id}>{student.display_name || student.email} · {student.email}</option>)}</select></label>}
           <label>Billing month<input type="month" required value={billMonth} onChange={(event) => setBillMonth(event.target.value)} /></label>
           <label>Bill title<input required maxLength={120} value={billTitle} onChange={(event) => setBillTitle(event.target.value)} placeholder="Tuition, laboratory fees, etc." /></label>
           <label>Amount per student (KES)<input type="number" required min="0.01" max="1000000" step="0.01" inputMode="decimal" value={billAmount} onChange={(event) => setBillAmount(event.target.value)} /></label>
           <label>Due date<input type="date" required value={billDueAt} onChange={(event) => setBillDueAt(event.target.value)} /></label>
           <label className="monthly-bill-description">Description<textarea maxLength={500} value={billDescription} onChange={(event) => setBillDescription(event.target.value)} placeholder="Optional details shown on student statements" /></label>
-          <div className="monthly-bill-preview"><span><strong>{eligibleStudentCount}</strong><small>active students will receive this bill</small></span><span><strong>{money(Math.round(eligibleStudentCount * Number(billAmount || 0) * 100))}</strong><small>total to post</small></span></div>
-          <Button type="submit" disabled={saving || !institutionId || eligibleStudentCount === 0}>{saving ? 'Saving…' : 'Create bill draft'} <Plus size={14} /></Button>
+          <div className="monthly-bill-preview"><span><strong>{billAudience === 'school' ? eligibleStudentCount : billStudentId ? 1 : 0}</strong><small>{billAudience === 'school' ? 'active students will receive this bill' : 'student will receive this bill'}</small></span><span><strong>{money(Math.round((billAudience === 'school' ? eligibleStudentCount : billStudentId ? 1 : 0) * Number(billAmount || 0) * 100))}</strong><small>total to post</small></span></div>
+          <Button type="submit" disabled={saving || !institutionId || (billAudience === 'school' ? eligibleStudentCount === 0 : !billStudentId)}>{saving ? 'Saving…' : 'Create bill draft'} <Plus size={14} /></Button>
         </form>
       </section>
       <section className="panel super-admin-panel monthly-bill-list-panel"><div className="panel-heading"><div><span className="eyebrow">MONTHLY BILL REGISTER</span><h3>{selected?.name || 'Select an institution'}</h3></div><Button variant="secondary" onClick={() => void loadMonthlyBills()} disabled={!institutionId}>Refresh <Activity size={14} /></Button></div>
-        {monthlyBills.length ? <div className="monthly-bill-list">{monthlyBills.map((bill) => <article className="monthly-bill-row" key={bill.id}><div className="monthly-bill-row-copy"><strong>{bill.title} · {bill.billing_month}</strong><span>{bill.description || bill.institution_name} · Due {formattedDate(bill.due_at)}</span><small>{bill.student_count} students · {bill.paid_count} fully paid · {money(bill.outstanding_minor)} outstanding</small></div><div className="monthly-bill-row-actions"><span className={`payment-status status-${bill.status}`}>{bill.status}</span>{bill.status === 'draft' && <Button onClick={() => void postMonthlyBill(bill)} disabled={saving || bill.student_count === 0}>Post to students <ArrowRight size={14} /></Button>}</div></article>)}</div> : <div className="empty-state">No monthly bills have been drafted for this institution.</div>}
+        {monthlyBills.length ? <div className="monthly-bill-list">{monthlyBills.map((bill) => <article className="monthly-bill-row" key={bill.id}><div className="monthly-bill-row-copy"><strong>{bill.title} · {bill.billing_month}</strong><span>{bill.audience_type === 'individual' ? `Individual · ${bill.target_student_name || bill.target_student_email || 'Student'}` : 'School-wide'} · {bill.description || bill.institution_name} · Due {formattedDate(bill.due_at)}</span><small>{bill.student_count} students · {bill.paid_count} fully paid · {money(bill.outstanding_minor)} outstanding</small></div><div className="monthly-bill-row-actions"><span className={`payment-status status-${bill.status}`}>{bill.status}</span>{bill.status === 'draft' && <Button onClick={() => void postMonthlyBill(bill)} disabled={saving || bill.student_count === 0}>Post bill <ArrowRight size={14} /></Button>}</div></article>)}</div> : <div className="empty-state">No bills have been drafted for this institution.</div>}
       </section>
     </>}
     {section === 'users' && <>
@@ -4475,6 +4495,27 @@ function BillingPage({ initialTab, memberships, onError }: { initialTab: 'statem
     } catch (error) { onError(error instanceof Error ? error.message : 'Could not load billing information.') }
   }
   useEffect(() => { void load() }, [institutionId])
+  const hasPendingFeePayments = Boolean(data?.payments.some((payment) => ['pending', 'processing'].includes(payment.status)))
+  useEffect(() => {
+    if (!hasPendingFeePayments) return
+    let active = true
+    const refreshPaymentStatus = async () => {
+      try {
+        const path = institutionId ? `/billing/overview?institutionId=${encodeURIComponent(institutionId)}` : '/billing/overview'
+        const result = await API<BillingOverview>(path)
+        if (active) setData(result)
+      } catch (error) {
+        if (active) onError(error instanceof Error ? error.message : 'Could not refresh payment status.')
+      }
+    }
+    const timer = window.setInterval(() => { void refreshPaymentStatus() }, 5000)
+    window.addEventListener('focus', refreshPaymentStatus)
+    return () => {
+      active = false
+      window.clearInterval(timer)
+      window.removeEventListener('focus', refreshPaymentStatus)
+    }
+  }, [institutionId, hasPendingFeePayments, onError])
   useEffect(() => {
     if (feeAccount) setFeeAmount((feeOutstandingMinor / 100).toFixed(2))
   }, [selectedAccount, data])
@@ -4528,8 +4569,8 @@ function BillingPage({ initialTab, memberships, onError }: { initialTab: 'statem
     <div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Outstanding balance" value={money(outstanding)} note={`For ${data?.institution.institution_name || 'this institution'}`} tint="rose" /><MetricCard icon={<CheckCircle2 size={17} />} label="Verified payments" value={data?.payments.filter((item) => item.status === 'successful').length || 0} note="Successful transactions" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Awaiting confirmation" value={data?.payments.filter((item) => ['pending', 'processing'].includes(item.status)).length || 0} note="Safaricom callbacks pending" tint="amber" /></div>
     <div className="billing-tabs">{[['statement', 'Fee statement'], ['payment', 'Make a payment'], ['history', 'Payment history'], ['receipts', 'Invoices & receipts'], ['plans', 'Payment plans']].map(([value, label]) => <button key={value} className={tab === value ? 'billing-tab-active' : ''} onClick={() => setTab(value as typeof tab)}>{label}</button>)}</div>
     {tab === 'statement' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">FEE STATEMENT</span><h3>{data?.institution.institution_name || 'Institution account'}</h3></div><span className="portal-badge">Tenant-isolated</span></div><div className="billing-table">{data?.accounts.map((item) => <div className="billing-row" key={item.id}><span><strong>{item.category_name}</strong><small>{item.description}{item.due_at ? ` · Due ${formattedDate(item.due_at)}` : ''}</small></span><span><strong>{money(Math.max(0, item.assessed_minor - item.paid_minor), item.currency)}</strong><small>Outstanding of {money(item.assessed_minor, item.currency)}</small></span><Button variant="secondary" onClick={() => { setSelectedAccount(item.id); setTab('payment') }}>Pay this fee</Button></div>)}</div>{!data?.accounts.length && <div className="empty-state">No bills have been posted to this institution account yet.</div>}</section>}
-    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION MONTHLY BILL</span><h3>Pay a posted bill</h3></div><CreditCard size={18} /></div>{feeAccount ? <div className="billing-form"><label>Bill<select value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>{data?.accounts.map((account) => <option key={account.id} value={account.id}>{account.category_name} · {money(Math.max(0, account.assessed_minor - account.paid_minor), account.currency)} due</option>)}</select></label><div className="selected-bill"><span><small>{feeAccount.description}{feeAccount.due_at ? ` · Due ${formattedDate(feeAccount.due_at)}` : ''}</small><strong>{feeAccount.category_name}</strong></span><strong>{money(feeOutstandingMinor, feeAccount.currency)}<small> outstanding</small></strong></div><label>Amount to pay<input type="number" min="0.01" max={(feeOutstandingMinor / 100).toFixed(2)} step="0.01" value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} inputMode="decimal" /></label><label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>Safaricom will request your M-PESA PIN through the official STK prompt. VESTER never asks for your PIN.</span></div><Button onClick={() => setFeeReview(true)} disabled={feeOutstandingMinor <= 0 || !phone || !Number.isFinite(Number(feeAmount)) || Number(feeAmount) <= 0}>Review institution bill <ArrowRight size={15} /></Button></div> : <EmptyState icon={<CreditCard size={20} />} title="No posted institution bill" text="Your institution has not posted a bill to this account yet." />}</section>}
-    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">MONTHLY VESTER BILL</span><h3>Set your monthly plan</h3></div><span className="portal-badge">No registration fee</span></div><p className="billing-help">Choose one monthly VESTER plan. You will pay only the selected plan amount: KES 100, KES 150 or KES 200. Institutional registration and tuition fees are not included here.</p><div className="billing-form"><label>Monthly plan<select value={selectedPlanId} onChange={(event) => setSelectedPlanId(event.target.value)}>{subscription?.plans.filter((plan) => plan.id !== 'plan-free').map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.amount_minor, plan.currency)} per month</option>)}</select></label>{selectedPlan && <div className="selected-bill"><span><small>Selected bill</small><strong>{selectedPlan.name}</strong></span><strong>{money(selectedPlan.amount_minor, selectedPlan.currency)}<small> / month</small></strong></div>}<label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>VESTER never requests or stores your M-PESA PIN. Safaricom will request it through the official STK prompt.</span></div><Button onClick={() => setReview(true)} disabled={!selectedPlan || !phone}>Review selected bill <ArrowRight size={15} /></Button></div></section>}
+    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">INSTITUTION MONTHLY BILL</span><h3>Pay a posted bill</h3></div><CreditCard size={18} /></div>{feeAccount ? <div className="billing-form"><label>Bill<select value={selectedAccount} onChange={(event) => setSelectedAccount(event.target.value)}>{data?.accounts.map((account) => <option key={account.id} value={account.id}>{account.category_name} · {money(Math.max(0, account.assessed_minor - account.paid_minor), account.currency)} due</option>)}</select></label><div className="selected-bill"><span><small>{feeAccount.description}{feeAccount.due_at ? ` · Due ${formattedDate(feeAccount.due_at)}` : ''}</small><strong>{feeAccount.category_name}</strong></span><strong>{money(feeOutstandingMinor, feeAccount.currency)}<small> outstanding</small></strong></div><label>Amount to pay<input type="number" min="0.01" max={(feeOutstandingMinor / 100).toFixed(2)} step="0.01" value={feeAmount} onChange={(event) => setFeeAmount(event.target.value)} inputMode="decimal" /></label><label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678 or 0112 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>Safaricom will request your M-PESA PIN through the official STK prompt. VESTER never asks for your PIN.</span></div><Button onClick={() => setFeeReview(true)} disabled={feeOutstandingMinor <= 0 || !phone || !Number.isFinite(Number(feeAmount)) || Number(feeAmount) <= 0}>Review institution bill <ArrowRight size={15} /></Button></div> : <EmptyState icon={<CreditCard size={20} />} title="No posted institution bill" text="Your institution has not posted a bill to this account yet." />}</section>}
+    {tab === 'payment' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">MONTHLY VESTER BILL</span><h3>Set your monthly plan</h3></div><span className="portal-badge">No registration fee</span></div><p className="billing-help">Choose one monthly VESTER plan. You will pay only the selected plan amount: KES 100, KES 150 or KES 200. Institutional registration and tuition fees are not included here.</p><div className="billing-form"><label>Monthly plan<select value={selectedPlanId} onChange={(event) => setSelectedPlanId(event.target.value)}>{subscription?.plans.filter((plan) => plan.id !== 'plan-free').map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.amount_minor, plan.currency)} per month</option>)}</select></label>{selectedPlan && <div className="selected-bill"><span><small>Selected bill</small><strong>{selectedPlan.name}</strong></span><strong>{money(selectedPlan.amount_minor, selectedPlan.currency)}<small> / month</small></strong></div>}<label>M-PESA phone number<input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712 345 678 or 0112 345 678" inputMode="tel" /></label><div className="billing-security"><ShieldCheck size={17} /><span>VESTER never requests or stores your M-PESA PIN. Safaricom will request it through the official STK prompt.</span></div><Button onClick={() => setReview(true)} disabled={!selectedPlan || !phone}>Review selected bill <ArrowRight size={15} /></Button></div></section>}
     {tab === 'history' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">PAYMENT HISTORY</span><h3>Transactions</h3></div></div><div className="billing-table">{data?.payments.map((item) => <div className="billing-row" key={item.id}><span><strong>{item.category_name}</strong><small>{item.payment_reference} · {formattedDate(item.created_at)}</small></span><span><strong>{money(item.amount_minor, item.currency)}</strong><small className={`payment-status status-${item.status}`}>{paymentStatusLabel(item.status)}{item.failure_reason ? ` · ${item.failure_reason}` : ''}</small></span>{item.status === 'successful' && item.receipt_number ? <a className="button-secondary billing-download" href={`/api/billing/payments/${item.id}/receipt`}>Download receipt</a> : <span className="billing-state-action">Awaiting update</span>}</div>)}</div></section>}
     {tab === 'receipts' && <section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">INVOICES & RECEIPTS</span><h3>Verified documents</h3></div></div><div className="billing-table">{data?.payments.filter((item) => item.status === 'successful').map((item) => <div className="billing-row" key={item.id}><span><strong>{item.receipt_number || item.payment_reference}</strong><small>{item.category_name} · {formattedDate(item.completed_at || item.created_at)}</small></span><strong>{money(item.amount_minor, item.currency)}</strong><a className="button-secondary billing-download" href={`/api/billing/payments/${item.id}/receipt`}>Download PDF</a></div>)}</div></section>}
     {tab === 'plans' && <>
@@ -5616,7 +5657,7 @@ function RewardFinancePanel() {
     <form className="monthly-bill-form" onSubmit={(event) => void deposit(event)}>
       <label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}><option value="">Select a class</option>{classes.map((item) => <option value={item.id} key={item.id}>{item.institution_name} · {item.name}</option>)}</select></label>
       <label>Deposit amount (KSh)<input type="number" min="1" max="150000" step="1" required value={amountKsh} onChange={(event) => setAmountKsh(event.target.value)} /></label>
-      <label>Payer M-PESA number<input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678" /></label>
+      <label>Payer M-PESA number<input type="tel" required value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678 or 0112345678" /></label>
       <Button type="submit" disabled={saving || !classId || !amountKsh || !phone}>Deposit to class <CreditCard size={14} /></Button>
     </form>
     <div className="reward-admin-settings">{classes.map((item) => <div key={item.id}><strong>{item.name} · {item.institution_name}</strong><small>{item.available_coins || 0} available · {item.reserved_coins || 0} reserved coins</small><em>{item.ksh_per_coin_minor ? `${item.ksh_per_coin_minor} KSh minor units per coin` : 'Conversion rate not configured'}</em></div>)}</div>
@@ -5883,7 +5924,8 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
   const [listening, setListening] = useState(false)
   const [speaking, setSpeaking] = useState(false)
   const [showHistory, setShowHistory] = useState(() => window.matchMedia('(min-width: 641px)').matches)
-  const messagesEnd = useRef<HTMLDivElement>(null)
+  const messagesContainer = useRef<HTMLDivElement>(null)
+  const shouldAutoScroll = useRef(true)
   const imageUploadInput = useRef<HTMLInputElement>(null)
   const cameraInput = useRef<HTMLInputElement>(null)
   const recognition = useRef<SpeechRecognitionInstance | null>(null)
@@ -5892,6 +5934,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
 
   const openConversation = async (id: string) => {
     setConversationId(id)
+    shouldAutoScroll.current = true
     try { const result = await API<{ messages: Message[] }>(`/conversations/${id}`); setMessages(result.messages) }
     catch (error) { onError((error as Error).message) }
   }
@@ -5900,6 +5943,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
       const result = await API<{ conversation: Conversation }>('/conversations', request('POST', { subjectId: subjectId || undefined }))
       setConversationId(result.conversation.id)
       setMessages([])
+      shouldAutoScroll.current = true
       await onRefresh()
     } catch (error) { onError((error as Error).message) }
   }
@@ -5911,6 +5955,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
     setBusy(true)
     setInput('')
     setAttachedImage(null)
+    shouldAutoScroll.current = true
     setMessages((old) => [...old, { id: `draft-${Date.now()}`, role: 'user', content: prompt, imageUrl: imageDataUrl || undefined }])
     let activeId = conversationId
     try {
@@ -5964,15 +6009,27 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
     instance.onend = () => setListening(false)
     try { instance.start(); setListening(true) } catch { onError('The microphone could not be started. Check browser permissions and try again.') }
   }
-  useEffect(() => { messagesEnd.current?.scrollIntoView({ behavior: 'smooth' }) }, [messages, busy])
+  useEffect(() => {
+    const container = messagesContainer.current
+    if (container && shouldAutoScroll.current) {
+      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' })
+    }
+  }, [messages, busy])
   useEffect(() => () => { recognition.current?.stop(); window.speechSynthesis?.cancel() }, [])
 
   return <div className="tutor-workspace">
     <aside className={`conversation-sidebar ${showHistory ? '' : 'history-hidden'}`}><div className="conversation-sidebar-head"><div><span className="eyebrow">YOUR CONVERSATIONS</span><h3>Learning history</h3></div><button className="icon-btn" onClick={() => setShowHistory(false)} aria-label="Hide history"><ChevronLeft size={17} /></button></div><Button onClick={() => void newConversation()} className="new-chat-button"><Plus size={15} /> New conversation</Button><div className="history-search"><Search size={14} /><span>Search your conversations</span></div><div className="conversation-list">{conversations.map((conversation) => <button key={conversation.id} className={`conversation-entry ${conversation.id === conversationId ? 'conversation-selected' : ''}`} onClick={() => void openConversation(conversation.id)}><MessageCircle size={15} /><span><strong>{conversation.title}</strong><small>{conversation.subject_name || formattedDate(conversation.updated_at)}</small></span><MoreHorizontal size={15} /></button>)}</div><div className="history-footer"><ShieldCheck size={14} /> Your conversations are private</div></aside>
     <section className="chat-section"><div className="chat-header">{!showHistory && <button className="icon-btn tutor-history-toggle" onClick={() => setShowHistory(true)} aria-label="Show conversation history" title="Show conversation history"><ChevronLeft size={17} /></button>}<span className="chat-tutor-avatar"><GraduationCap size={19} /></span><div className="chat-header-person"><strong>{user.tutorName || 'Alex'}</strong><span><i className="online-dot" /> Your personal tutor</span></div><div className="chat-header-tools"><label className="subject-chat-select"><BookOpen size={14} /><select aria-label="Tutor conversation subject" value={subjectId} onChange={(event) => setSubjectId(event.target.value)}><option value="">All subjects</option>{subjects.map((subject) => <option value={subject.id} key={subject.id}>{subject.name}</option>)}</select><ChevronDown size={13} /></label><button className={`voice-toggle ${voiceMode ? 'voice-toggle-on' : ''}`} aria-pressed={voiceMode} onClick={() => { setVoiceMode((value) => !value); if (voiceMode) { window.speechSynthesis?.cancel(); setSpeaking(false) } }}><Headphones size={15} /><span>Voice mode</span>{voiceMode && <span className="voice-live-dot" />}</button></div></div>
-      <div className="chat-messages">
+      <div
+        className="chat-messages"
+        ref={messagesContainer}
+        onScroll={(event) => {
+          const element = event.currentTarget
+          shouldAutoScroll.current = element.scrollHeight - element.scrollTop - element.clientHeight < 72
+        }}
+      >
         {!messages.length ? <div className="chat-welcome"><div className="chat-welcome-orb"><GraduationCap size={26} /></div><span className="eyebrow">A SPACE TO THINK OUT LOUD</span><h2>Hello{user.displayName ? `, ${user.displayName.split(' ')[0]}` : ''}.<br />I’m {user.tutorName || 'Alex'}.</h2><p>I’m your personal tutor. Call me {user.tutorName || 'Alex'} — what shall we learn together today?</p><div className="prompt-suggestions"><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, could you explain one of the hardest concepts in my course, step by step?`)}><span className="suggestion-icon violet"><Brain size={15} /></span><span><strong>Untangle a tough idea</strong><small>We can work through it together</small></span><ArrowUpRight size={14} /></button><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, can you quiz me on a topic and help me learn from my answers?`)}><span className="suggestion-icon mint"><Target size={15} /></span><span><strong>Practice with a quick quiz</strong><small>One question at a time</small></span><ArrowUpRight size={14} /></button><button onClick={() => setInput(`Hi ${user.tutorName || 'Alex'}, help me plan a focused study session for today.`)}><span className="suggestion-icon amber"><CalendarDays size={15} /></span><span><strong>Plan a study session</strong><small>Make the most of your time</small></span><ArrowUpRight size={14} /></button></div><div className="chat-safety"><ShieldCheck size={13} /> Thoughtful explanations, grounded in your questions</div></div> :
-          <div className="message-list">{messages.map((message) => <div key={message.id} className={`message-row ${message.role === 'user' ? 'message-user' : ''}`}><span className={`message-avatar ${message.role === 'user' ? 'user-message-avatar' : ''}`}>{message.role === 'user' ? initials(user.displayName || user.email) : <GraduationCap size={15} />}</span>          <div className="message-main"><span className="message-author">{message.role === 'user' ? user.displayName || 'You' : user.tutorName || 'Your tutor'} <small>{message.role === 'assistant' ? '· YOUR TUTOR' : ''}</small></span><div className="message-bubble">{message.role === 'assistant' ? <TutorResponse content={message.content} /> : message.content}{message.imageUrl && <img className="message-attachment" src={message.imageUrl} alt="Image attached to the tutoring question" />}</div>{message.role === 'assistant' && <div className="message-actions"><button title="Read aloud" onClick={() => { if (!('speechSynthesis' in window)) { onError('Text-to-speech is not supported in this browser.'); return } window.speechSynthesis.cancel(); const speech = new SpeechSynthesisUtterance(message.content); speech.onstart = () => setSpeaking(true); speech.onend = () => setSpeaking(false); window.speechSynthesis.speak(speech) }}><Volume2 size={13} /> Read aloud</button><button title="Save response to your notes" onClick={async () => { try { const title = message.content.split(/\s+/).slice(0, 8).join(' ').slice(0, 60) || 'Tutor explanation'; await API('/notes', request('POST', { title, content: message.content, subjectId: subjectId || undefined })); onError('Tutor explanation saved to your notes.') } catch (error) { onError((error as Error).message) } }}><Bookmark size={13} /> Save for notes</button></div>}</div></div>)}{busy && <div className="message-row"><span className="message-avatar"><GraduationCap size={15} /></span><div className="message-main"><span className="message-author">{user.tutorName || 'Your tutor'} <small>· THINKING</small></span><div className="typing-bubble"><i /><i /><i /></div></div></div>}<div ref={messagesEnd} /></div>}
+          <div className="message-list">{messages.map((message) => <div key={message.id} className={`message-row ${message.role === 'user' ? 'message-user' : ''}`}><span className={`message-avatar ${message.role === 'user' ? 'user-message-avatar' : ''}`}>{message.role === 'user' ? initials(user.displayName || user.email) : <GraduationCap size={15} />}</span>          <div className="message-main"><span className="message-author">{message.role === 'user' ? user.displayName || 'You' : user.tutorName || 'Your tutor'} <small>{message.role === 'assistant' ? '· YOUR TUTOR' : ''}</small></span><div className="message-bubble">{message.role === 'assistant' ? <TutorResponse content={message.content} /> : message.content}{message.imageUrl && <img className="message-attachment" src={message.imageUrl} alt="Image attached to the tutoring question" />}</div>{message.role === 'assistant' && <div className="message-actions"><button title="Read aloud" onClick={() => { if (!('speechSynthesis' in window)) { onError('Text-to-speech is not supported in this browser.'); return } window.speechSynthesis.cancel(); const speech = new SpeechSynthesisUtterance(message.content); speech.onstart = () => setSpeaking(true); speech.onend = () => setSpeaking(false); window.speechSynthesis.speak(speech) }}><Volume2 size={13} /> Read aloud</button><button title="Save response to your notes" onClick={async () => { try { const title = message.content.split(/\s+/).slice(0, 8).join(' ').slice(0, 60) || 'Tutor explanation'; await API('/notes', request('POST', { title, content: message.content, subjectId: subjectId || undefined })); onError('Tutor explanation saved to your notes.') } catch (error) { onError((error as Error).message) } }}><Bookmark size={13} /> Save for notes</button></div>}</div></div>)}{busy && <div className="message-row"><span className="message-avatar"><GraduationCap size={15} /></span><div className="message-main"><span className="message-author">{user.tutorName || 'Your tutor'} <small>· THINKING</small></span><div className="typing-bubble"><i /><i /><i /></div></div></div>}</div>}
       </div>
       {voiceMode && <div className={`voice-strip ${listening ? 'voice-strip-listening' : speaking ? 'voice-strip-speaking' : ''}`}><span className="voice-wave"><i /><i /><i /><i /><i /><i /><i /></span><span>{listening ? 'Listening to you…' : speaking ? `${user.tutorName} is speaking…` : 'Voice mode is on · speak whenever you’re ready'}</span>{speaking && <button onClick={() => { window.speechSynthesis.cancel(); setSpeaking(false) }}>Interrupt</button>}<span className="voice-tip">{listening ? 'Tap microphone to stop' : 'Tap the mic below to speak'}</span></div>}
       <form className="composer-wrap" onSubmit={(event) => { event.preventDefault(); void sendMessage() }}><div className="composer">
@@ -6317,6 +6374,19 @@ function AcademicRewardsTeacher() {
         </BarChart></ResponsiveContainer></div> : <div className="reward-chart-empty"><Target size={22} /><strong>No target results yet</strong><span>Results appear after the first period is calculated.</span></div>}
       </section>
     </div>
+
+    {latestReport?.indicators?.length > 0 && <section className="panel reward-panel">
+      <div className="panel-heading"><div><span className="eyebrow">LEARNER ACTIVITY OVERVIEW</span><h3>Evidence for this coin proposal</h3><p>AI-generated activity summaries and verified system activity are available for teacher review.</p></div><span className="reward-heading-icon reward-heading-mint"><Activity size={17} /></span></div>
+      <p className="billing-help">Chat and tutor message counts do not measure fluency, and chat content is not analyzed. Usage counts and AI summaries are context only; coin amounts are calculated from the published verified indicators and require teacher approval.</p>
+      <div className="reward-period-list">{latestReport.indicators.map((item: any) => {
+        const activity = item.activityEvidence || {}
+        const byType = activity.activitiesByType || {}
+        return <article className="reward-period-row" key={item.studentId}>
+          <div className="reward-period-copy"><strong>{item.displayName}</strong><small>{activity.verifiedActivityCount || 0} verified learning activities · {activity.trackedActivityCount || 0} tracked activities</small><small>Class CATs: {byType.class_cat || 0} · AI practice CATs: {byType.practice_assessment || 0} · online classes: {byType.online_class_attendance || 0}</small><small>Chat messages: {activity.classChatMessages || 0} · tutor questions: {activity.tutorQuestions || 0} · tutor replies: {activity.tutorReplies || 0}</small>{activity.aiOverview && <small>AI activity note: {activity.aiOverview}</small>}</div>
+          <span className="reward-status">{item.score ?? '—'}/100</span>
+        </article>
+      })}</div>
+    </section>}
 
     <section className="panel reward-panel reward-program-panel">
       <div className="panel-heading"><div><span className="eyebrow">CLASS & TARGETS</span><h3>Weekly reward programme</h3><p>Choose your class, set measurable goals and decide how many learners can win each award.</p></div><span className="reward-heading-icon reward-heading-amber"><Target size={17} /></span></div>

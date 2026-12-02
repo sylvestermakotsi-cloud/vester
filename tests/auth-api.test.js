@@ -455,7 +455,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '040')
+    assert.equal(superAdminOverview.operations.schemaVersion, '043')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -860,17 +860,67 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(postedBillResponse.status, 200, JSON.stringify(postedBill))
     assert.equal(postedBill.studentCount, 3)
     assert.equal((await apiRequest(`/super-admin/monthly-bills/${createdBillPayload.bill.id}/post`, platformAdmin.cookie, 'POST')).status, 409)
+    const individualBillResponse = await apiRequest('/super-admin/monthly-bills', platformAdmin.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'Individual materials fee',
+      description: 'Materials for one learner',
+      amountMinor: 12500,
+      dueAt: '2026-11-30',
+      audienceType: 'individual',
+      targetStudentId: classmate.user.id,
+    })
+    const individualBill = (await individualBillResponse.json()).bill
+    assert.equal(individualBillResponse.status, 201)
+    assert.equal(individualBill.audience_type, 'individual')
+    assert.equal(individualBill.target_student_user_id, classmate.user.id)
+    const invalidIndividualBill = await apiRequest('/super-admin/monthly-bills', platformAdmin.cookie, 'POST', {
+      institutionId,
+      billingMonth: '2026-11',
+      title: 'Wrong recipient',
+      amountMinor: 12500,
+      dueAt: '2026-11-30',
+      audienceType: 'individual',
+      targetStudentId: parent.user.id,
+    })
+    assert.equal(invalidIndividualBill.status, 404)
+    const postedIndividualBill = await apiRequest(`/super-admin/monthly-bills/${individualBill.id}/post`, platformAdmin.cookie, 'POST')
+    assert.equal(postedIndividualBill.status, 200)
+    assert.equal((await postedIndividualBill.json()).studentCount, 1)
     const studentStatement = await apiRequest(`/billing/overview?institutionId=${institutionId}`, sessionCookie)
     assert.equal(studentStatement.status, 200)
     const statementPayload = await studentStatement.json()
     assert.equal(statementPayload.accounts.length, 1)
     assert.equal(statementPayload.accounts[0].assessed_minor, 250000)
     assert.match(statementPayload.accounts[0].category_name, /2026-11.*November tuition/)
+    const classmateStatement = await apiRequest(`/billing/overview?institutionId=${institutionId}`, classmate.cookie)
+    assert.equal((await classmateStatement.json()).accounts.length, 2)
+    const extraAccountDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    extraAccountDatabase.prepare(`INSERT INTO fee_categories
+      (id, institution_id, name, amount_minor, minimum_payment_minor, maximum_payment_minor)
+      VALUES ('unposted-category', ?, 'Unposted fee', 5000, 1, 5000)`).run(institutionId)
+    extraAccountDatabase.prepare(`INSERT INTO student_fee_accounts
+      (id, institution_id, student_id, fee_category_id, assessed_minor, currency)
+      VALUES ('unposted-account', ?, ?, 'unposted-category', 5000, 'KES')`).run(institutionId, account.user.id)
+    extraAccountDatabase.close()
+    const accountStatementWithUnposted = await apiRequest(`/billing/overview?institutionId=${institutionId}`, sessionCookie)
+    assert.equal((await accountStatementWithUnposted.json()).accounts.length, 1)
+    const attemptUnpostedPayment = await apiRequest(`/billing/payments?institutionId=${institutionId}`, sessionCookie, 'POST', {
+      feeAccountId: 'unposted-account',
+      feeCategoryId: 'unposted-category',
+      amountMinor: 5000,
+      phoneNumber: '0112345678',
+    })
+    assert.equal(attemptUnpostedPayment.status, 404)
     const postedBillList = await apiRequest(`/super-admin/monthly-bills?institutionId=${institutionId}`, platformAdmin.cookie)
-    const postedBillSummary = (await postedBillList.json()).bills[0]
+    const listedBills = (await postedBillList.json()).bills
+    const postedBillSummary = listedBills.find((bill) => bill.id === createdBillPayload.bill.id)
+    const individualBillSummary = listedBills.find((bill) => bill.id === individualBill.id)
     assert.equal(postedBillSummary.status, 'posted')
     assert.equal(postedBillSummary.student_count, 3)
     assert.equal(postedBillSummary.outstanding_minor, 750000)
+    assert.equal(individualBillSummary.student_count, 1)
+    assert.equal(individualBillSummary.target_student_user_id, classmate.user.id)
     const linkStatus = await apiRequest('/school/link-status', sessionCookie)
     assert.deepEqual((await linkStatus.json()).teacherLinked, true)
     assert.equal((await apiRequest('/dashboard', sessionCookie)).status, 200)
@@ -883,6 +933,49 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(assignedClasses[0].student_count, 2)
     assert.equal(assignedClasses[0].students[0].display_name, 'Test Learner')
     const assignedClassId = assignedClasses[0].id
+    const aiClassStart = new Date(Date.now() + 30 * 60_000).toISOString()
+    const scheduledAiClassResponse = await apiRequest('/ai-classrooms', teacher.cookie, 'POST', {
+      classId: assignedClassId,
+      title: 'Vester AI fractions class',
+      topic: 'Equivalent fractions and visual models',
+      startsAt: aiClassStart,
+      durationMinutes: 45,
+    })
+    assert.equal(scheduledAiClassResponse.status, 201)
+    const scheduledAiClass = (await scheduledAiClassResponse.json()).session
+    assert.equal(scheduledAiClass.status, 'scheduled')
+    assert.equal((await apiRequest('/ai-classrooms', parent.cookie)).status, 403)
+    const assignedStudentAiClasses = await apiRequest('/ai-classrooms', sessionCookie).then((response) => response.json())
+    const assignedStudentAiClass = assignedStudentAiClasses.sessions.find((session) => session.id === scheduledAiClass.id)
+    assert.ok(assignedStudentAiClass)
+    assert.equal(assignedStudentAiClass.conversation_id, null)
+    assert.equal(assignedStudentAiClass.learner_count, 2)
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, sessionCookie, 'PATCH', { action: 'join' })).status, 409)
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, sessionCookie, 'PATCH', { status: 'live' })).status, 403)
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, unlinkedStudent.cookie, 'PATCH', { action: 'join' })).status, 403)
+    const aiClassStartDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    aiClassStartDatabase.prepare('UPDATE ai_classroom_sessions SET starts_at = ? WHERE id = ?')
+      .run(new Date(Date.now() - 10_000).toISOString(), scheduledAiClass.id)
+    aiClassStartDatabase.close()
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, teacher.cookie, 'PATCH', { status: 'live' })).status, 200)
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, sessionCookie, 'PATCH', { action: 'join' })).status, 200)
+    const privateTutorConversation = await apiRequest('/conversations', sessionCookie, 'POST', {})
+    assert.equal(privateTutorConversation.status, 201)
+    const privateTutorConversationId = (await privateTutorConversation.json()).conversation.id
+    assert.equal((await apiRequest(`/ai-classrooms/${scheduledAiClass.id}`, sessionCookie, 'PATCH', {
+      conversationId: privateTutorConversationId,
+    })).status, 200)
+    const teacherAiClasses = await apiRequest('/ai-classrooms', teacher.cookie).then((response) => response.json())
+    assert.equal(teacherAiClasses.sessions.find((session) => session.id === scheduledAiClass.id).conversation_id, null)
+    const studentAiClassesAfterJoin = await apiRequest('/ai-classrooms', sessionCookie).then((response) => response.json())
+    assert.equal(studentAiClassesAfterJoin.sessions.find((session) => session.id === scheduledAiClass.id).conversation_id, privateTutorConversationId)
+    assert.equal((await apiRequest('/ai-classrooms', teacher.cookie, 'POST', {
+      classId: assignedClassId,
+      title: 'Invalid Vester session',
+      topic: 'Algebra',
+      startsAt: aiClassStart,
+      durationMinutes: 5,
+    })).status, 400)
     const commandCentreResponse = await apiRequest('/teacher/command-centre', teacher.cookie)
     assert.equal(commandCentreResponse.status, 200)
     const commandCentre = await commandCentreResponse.json()

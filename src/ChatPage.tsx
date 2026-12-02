@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
-  ArrowDown, Brain, Check, CheckCheck, FilePlus2, Headphones, MessageCircle, Mic, MicOff, MoreHorizontal,
+  ArrowDown, Bell, Brain, Check, CheckCheck, FilePlus2, Headphones, MessageCircle, Mic, MicOff, MoreHorizontal,
   Phone, Plus, Search, Send, UserPlus, Users, Video, VideoOff, Volume2, VolumeX, X,
 } from 'lucide-react'
 
@@ -37,6 +37,8 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const [selectedPeople, setSelectedPeople] = useState<string[]>([])
   const [groupTitle, setGroupTitle] = useState('')
   const [soundEnabled, setSoundEnabled] = useState(true)
+  const [notificationPermission, setNotificationPermission] = useState<NotificationPermission | 'unsupported'>(() =>
+    'Notification' in window ? Notification.permission : 'unsupported')
   const [sending, setSending] = useState(false)
   const [recording, setRecording] = useState(false)
   const [callRoomId, setCallRoomId] = useState('')
@@ -44,7 +46,9 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({})
   const [micEnabled, setMicEnabled] = useState(true)
   const [cameraEnabled, setCameraEnabled] = useState(true)
-  const messageEnd = useRef<HTMLDivElement>(null)
+  const [callRelayAvailable, setCallRelayAvailable] = useState(true)
+  const messageList = useRef<HTMLDivElement>(null)
+  const shouldAutoScroll = useRef(true)
   const messageCursor = useRef(0)
   const seenMessageIds = useRef(new Set<string>())
   const initializedRooms = useRef(false)
@@ -122,14 +126,27 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     try {
       const result = await api<{ rooms: ChatRoom[] }>('/chat/rooms')
       if (initializedRooms.current) {
-        const incoming = result.rooms.find((room) =>
+        const incomingRooms = result.rooms.filter((room) =>
           room.last_message_id
             && !seenRoomMessageIds.current.has(room.last_message_id)
             && room.last_sender_id !== userId)
-        if (incoming) {
+        if (incomingRooms.length) {
           playNotificationSound()
           if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
-            new Notification(incoming.last_sender_name || 'New message', { body: incoming.preview || 'You have a new chat message.' })
+            incomingRooms.forEach((room) => {
+              try {
+                const notification = new Notification(room.last_sender_name || 'New message', {
+                  body: room.preview || 'You have a new chat message.',
+                })
+                notification.onclick = () => {
+                  window.focus()
+                  setActiveRoomId(room.id)
+                  notification.close()
+                }
+              } catch (reason) {
+                onError(reason instanceof Error ? reason.message : 'Could not show a desktop chat notification.')
+              }
+            })
           }
         }
       }
@@ -145,7 +162,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     } finally {
       setLoadingRooms(false)
     }
-  }, [api, playNotificationSound, userId])
+  }, [api, onError, playNotificationSound, userId])
 
   useEffect(() => {
     let active = true
@@ -185,6 +202,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     setMessages([])
     messageCursor.current = 0
     seenMessageIds.current.clear()
+    shouldAutoScroll.current = true
     if (!activeRoomId) return
     let active = true
     const poll = async () => {
@@ -225,8 +243,34 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
   }, [api, activeRoomId, userId])
 
   useEffect(() => {
-    messageEnd.current?.scrollIntoView({ behavior: 'smooth', block: 'end' })
+    const list = messageList.current
+    if (list && shouldAutoScroll.current) {
+      list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' })
+    }
   }, [messages])
+
+  const requestDesktopNotifications = async () => {
+    if (!('Notification' in window)) {
+      setNotificationPermission('unsupported')
+      onError('This browser does not support desktop notifications. In-app unread counts are still available.')
+      return
+    }
+    try {
+      const permission = Notification.permission === 'default'
+        ? await Notification.requestPermission()
+        : Notification.permission
+      setNotificationPermission(permission)
+      if (permission !== 'granted') {
+        onError(permission === 'denied'
+          ? 'Desktop notifications are blocked. Allow them for this site in your browser settings.'
+          : 'Desktop notifications were not enabled.')
+        return
+      }
+      new Notification('Vester chat notifications are on', { body: 'You will be notified when a new chat message arrives.' })
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : 'Could not enable desktop notifications.')
+    }
+  }
 
   const submitMessage = async () => {
     const content = draft.trim()
@@ -237,6 +281,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
         method: 'POST',
         body: JSON.stringify({ content }),
       })
+      shouldAutoScroll.current = true
       setMessages((current) => current.some((message) => message.id === result.message.id)
         ? current.map((message) => message.id === result.message.id ? result.message : message)
         : [...current, result.message])
@@ -427,9 +472,18 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
       }
       const ice = await api<{ iceServers: RTCIceServer[] }>('/chat/ice-config')
       iceConfiguration.current = { iceServers: ice.iceServers }
-      localStream.current = await navigator.mediaDevices.getUserMedia({ audio: true, video: true })
+      setCallRelayAvailable(ice.iceServers.some((server) => {
+        const urls = Array.isArray(server.urls) ? server.urls : [server.urls]
+        return urls.some((url) => url.startsWith('turn:') || url.startsWith('turns:'))
+      }))
+      try {
+        localStream.current = await navigator.mediaDevices.getUserMedia({ audio: true, video: true })
+        setCameraEnabled(true)
+      } catch {
+        localStream.current = await navigator.mediaDevices.getUserMedia({ audio: true })
+        setCameraEnabled(false)
+      }
       setMicEnabled(true)
-      setCameraEnabled(true)
       const result = await api<{ active: boolean }>(`/chat/rooms/${activeRoomId}/call`, { method: 'POST' })
       if (!result.active) throw new Error('The group call could not be started.')
       setCallRoomId(activeRoomId)
@@ -576,12 +630,28 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
             <button className="chat-icon-button" onClick={toggleChatSound} aria-label={soundEnabled ? 'Mute chat notifications' : 'Turn on chat notifications'} aria-pressed={soundEnabled} title={soundEnabled ? 'Mute chat notifications' : 'Turn on chat notifications'}>
               {soundEnabled ? <Volume2 size={17} /> : <VolumeX size={17} />}
             </button>
+            <button
+              className="chat-icon-button"
+              onClick={() => void requestDesktopNotifications()}
+              aria-label={notificationPermission === 'granted' ? 'Desktop notifications enabled' : 'Enable desktop notifications'}
+              aria-pressed={notificationPermission === 'granted'}
+              title={notificationPermission === 'granted' ? 'Desktop notifications enabled' : 'Enable desktop notifications'}
+            >
+              <Bell size={17} />
+            </button>
             {activeRoom.call_active && !callRoomId && <button className="chat-header-button chat-join-call" onClick={() => void startCall()}><Phone size={16} /> Join call</button>}
             <button className="chat-header-button" onClick={() => void startCall()} disabled={Boolean(callRoomId)} title="Start an in-app group call"><Video size={17} /><span>Group call</span></button>
             <button className="chat-icon-button" onClick={() => onError('Your chats are visible only to members of the same class or institution.')} aria-label="Chat details"><MoreHorizontal size={19} /></button>
           </div>
         </header>
-        <div className="chat-message-list">
+        <div
+          className="chat-message-list"
+          ref={messageList}
+          onScroll={(event) => {
+            const element = event.currentTarget
+            shouldAutoScroll.current = element.scrollHeight - element.scrollTop - element.clientHeight < 72
+          }}
+        >
           {messages.length === 0 && <div className="chat-welcome"><span><MessageCircle size={26} /></span><strong>Say hello to {activeTitle}</strong><p>Share a question, helpful notes, or a study resource with your class.</p></div>}
           {messages.map((message) => {
             const mine = message.sender_id === userId
@@ -607,10 +677,10 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
               </div>
             </article>
           })}
-          <div ref={messageEnd} />
         </div>
         {callRoomId === activeRoomId && <div className="chat-call-panel">
           <div className="chat-call-top"><span><span className="chat-online-dot" /> Live study call · {callParticipants.length} online</span><button className="chat-icon-button" onClick={() => void leaveCall()} aria-label="Leave call"><X size={17} /></button></div>
+            {!callRelayAvailable && <p className="chat-call-network-note">Some networks require a TURN relay. Ask your administrator to configure the chat TURN server if participants cannot connect.</p>}
           <div className="chat-call-videos">
             <video className="chat-local-video" ref={(element) => { if (element && localStream.current && element.srcObject !== localStream.current) element.srcObject = localStream.current }} autoPlay muted playsInline />
             {Object.entries(remoteStreams).map(([peerId, stream]) => <video key={peerId} ref={(element) => { if (element && element.srcObject !== stream) element.srcObject = stream }} autoPlay playsInline aria-label={`${callParticipants.find((person) => person.id === peerId)?.display_name || 'Participant'} video`} />)}

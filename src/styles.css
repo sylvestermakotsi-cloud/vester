@@ -654,7 +654,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .voice-toggle:hover, .voice-toggle-on { color: #5b58c7; border-color: #d1d0f2; background: #f7f6ff; }
 [data-theme='dark'] .voice-toggle-on { background: #323148; border-color: #4a4868; }
 .voice-live-dot { width: 5px; height: 5px; border-radius: 50%; background: #5ab58e; }
-.chat-messages { flex: 1; overflow: auto; padding: 20px 26px; }
+.chat-messages { flex: 1; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scroll-behavior: smooth; padding: 20px 26px; }
 .chat-welcome { min-height: 100%; display: flex; justify-content: center; align-items: center; flex-direction: column; text-align: center; padding: 15px; }
 .chat-welcome-orb { width: 47px; height: 47px; display: grid; place-items: center; color: #6965d6; border: 1px solid #eceaff; border-radius: 15px; background: linear-gradient(135deg, #f7f6ff, #eeedff); box-shadow: 0 6px 16px #7773d51c; margin-bottom: 13px; }
 [data-theme='dark'] .chat-welcome-orb { background: linear-gradient(135deg, #343248, #2c2a43); border-color: #413f5b; }
@@ -673,7 +673,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .prompt-suggestions button > svg:last-child { color: #aaaab8; }
 .chat-safety { display: flex; align-items: center; gap: 5px; margin-top: 15px; color: #a2a3af; font-size: 11.9px; }
 .chat-safety svg { color: #66a88c; }
-.message-list { max-width: 740px; margin: auto; display: flex; flex-direction: column; gap: 18px; padding: 4px 0 24px; }
+.message-list { max-width: 740px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; padding: 4px 0 24px; }
 .message-row { display: flex; align-items: flex-start; gap: 9px; }
 .message-row .message-avatar { width: 25px; height: 25px; border-radius: 8px; }
 .user-message-avatar { background: #eeedff; color: #5d59c6; font-size: 11.9px; }
@@ -1232,7 +1232,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .chat-join-call { color: #16835d; border-color: #b8e3d2; background: #effaf5; }
 .chat-icon-button { display: inline-grid; place-items: center; flex: 0 0 auto; width: 32px; height: 32px; border: 0; border-radius: 8px; color: var(--muted); background: transparent; }
 .chat-icon-button:hover { color: var(--text); background: var(--surface-soft); }
-.chat-message-list { min-height: 0; flex: 1; overflow: auto; padding: 18px 20px 10px; background: radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--purple-soft) 32%, transparent), transparent 60%); }
+.chat-message-list { min-height: 0; flex: 1; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scroll-behavior: smooth; padding: 18px 20px 10px; background: radial-gradient(ellipse at 50% 0, color-mix(in srgb, var(--purple-soft) 32%, transparent), transparent 60%); }
 .chat-message { display: flex; align-items: flex-end; gap: 8px; margin: 0 0 14px; }
 .chat-message-mine { justify-content: flex-end; }
 .chat-message-avatar { width: 26px; height: 26px; font-size: 9px; }
@@ -1276,6 +1276,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .chat-document-link strong { overflow: hidden; max-width: 250px; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
 .chat-document-link small { color: var(--muted); font-size: 9px; }
 .chat-call-panel { margin: 8px 14px; padding: 9px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
+.chat-call-network-note { margin: 5px 0; color: #a16207; font-size: 10px; line-height: 1.5; }
 .chat-call-top { display: flex; align-items: center; justify-content: space-between; color: var(--text); font-size: 10px; font-weight: 600; }
 .chat-call-top > span { display: flex; align-items: center; gap: 7px; }
 .chat-call-videos { display: flex; align-items: center; gap: 8px; min-height: 115px; max-height: 190px; overflow: auto; margin: 6px 0; }
@@ -1629,6 +1630,86 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .virtual-classroom-hint h2 { margin: 5px 0; color: var(--text); font-size: 16px; }
 .virtual-classroom-hint p { max-width: 760px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
 .virtual-classroom-hint > svg { flex: 0 0 auto; color: #2563eb; }
+.ai-classroom-page { display: grid; gap: 14px; }
+.ai-classroom-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.ai-classroom-heading h1 { margin: 5px 0; color: var(--text-strong); font: 750 27px 'Manrope', sans-serif; }
+.ai-classroom-heading p { max-width: 780px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.6; }
+.ai-classroom-heading-robot { width: 82px; height: 82px; object-fit: contain; }
+.ai-classroom-back { display: inline-flex; align-items: center; gap: 6px; border: 0; padding: 6px 0; color: var(--muted); background: transparent; font-size: 11px; cursor: pointer; }
+.ai-classroom-notice { display: flex; align-items: flex-start; gap: 9px; padding: 12px 14px; color: var(--muted); font-size: 11px; line-height: 1.5; }
+.ai-classroom-notice svg { flex: 0 0 auto; color: #16835d; }
+.ai-classroom-scheduler, .ai-classroom-schedule-list, .ai-classroom-conversation { padding: 17px; }
+.ai-classroom-section-title { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
+.ai-classroom-section-title h2 { margin: 4px 0 0; color: var(--text-strong); font-size: 16px; }
+.ai-classroom-section-title > svg { flex: 0 0 auto; color: #2563eb; }
+.ai-classroom-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ai-classroom-form label { display: grid; gap: 5px; color: var(--muted); font-size: 10px; font-weight: 700; }
+.ai-classroom-form input, .ai-classroom-form select, .ai-classroom-form textarea { width: 100%; min-width: 0; min-height: 36px; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; color: var(--text); background: var(--surface); font: inherit; font-weight: 400; }
+.ai-classroom-form textarea { min-height: 62px; resize: vertical; }
+.ai-classroom-topic { grid-column: 1 / -1; }
+.ai-classroom-form > button { display: inline-flex; align-items: center; justify-self: start; gap: 7px; min-height: 36px; padding: 0 12px; border: 0; border-radius: 7px; color: #fff; background: #2563eb; font-size: 11px; font-weight: 700; cursor: pointer; }
+.ai-classroom-form > button:disabled { opacity: .5; cursor: not-allowed; }
+.ai-classroom-session-row { display: grid; grid-template-columns: 58px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--line); }
+.ai-classroom-session-date { display: grid; gap: 3px; text-align: center; }
+.ai-classroom-session-date strong { color: #2563eb; font: 700 14px 'Manrope', sans-serif; }
+.ai-classroom-session-date small, .ai-classroom-session-copy small { color: var(--muted); font-size: 9px; }
+.ai-classroom-session-copy { display: grid; min-width: 0; gap: 4px; }
+.ai-classroom-session-copy strong { color: var(--text); font-size: 12px; }
+.ai-classroom-session-copy span { overflow: hidden; color: var(--muted); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.ai-classroom-status { border-radius: 999px; padding: 4px 8px; color: #475569; background: #f1f5f9; font-size: 9px; text-transform: capitalize; }
+.ai-classroom-status-live { color: #166534; background: #dcfce7; }
+.ai-classroom-status-completed, .ai-classroom-status-cancelled { color: #64748b; background: #e2e8f0; }
+.ai-classroom-session-wait, .ai-classroom-empty, .ai-classroom-loading { color: var(--muted); font-size: 10px; }
+.ai-classroom-session-wait { max-width: 120px; text-align: right; }
+.ai-classroom-live-grid { display: grid; grid-template-columns: minmax(190px, .34fr) minmax(0, 1fr); align-items: start; gap: 14px; }
+.ai-classroom-teacher { display: grid; justify-items: center; align-content: start; gap: 8px; padding: 20px; text-align: center; }
+.ai-classroom-avatar { position: relative; display: grid; width: 128px; height: 128px; place-items: center; margin: 4px auto 8px; border: 1px solid var(--line); border-radius: 50%; background: radial-gradient(circle, var(--surface) 30%, var(--purple-soft)); }
+.ai-classroom-avatar img { z-index: 1; width: 88px; height: 88px; object-fit: contain; }
+.ai-classroom-avatar-orbit { position: absolute; inset: 8px; border: 1px dashed #938ff0; border-radius: 50%; opacity: .45; }
+.ai-classroom-avatar-active { box-shadow: 0 0 0 5px #756fe521, 0 0 30px #756fe533; animation: ai-classroom-pulse 1.3s ease-in-out infinite alternate; }
+@keyframes ai-classroom-pulse { to { transform: scale(1.035); } }
+.ai-classroom-teacher h2 { margin: 0; color: var(--text-strong); font-size: 17px; }
+.ai-classroom-teacher > p { margin: 0; color: var(--muted); font-size: 10px; line-height: 1.55; }
+.ai-classroom-privacy { display: flex; align-items: flex-start; gap: 6px; margin-top: 4px; color: var(--muted); font-size: 9px; line-height: 1.5; text-align: left; }
+.ai-classroom-privacy svg { flex: 0 0 auto; color: #16835d; }
+.ai-classroom-board { min-width: 0; overflow: hidden; padding: 14px; }
+.ai-classroom-board .virtual-whiteboard { margin: 0; }
+.ai-classroom-board .virtual-whiteboard-canvas { height: 360px; }
+.ai-classroom-board .whiteboard-loading { height: 360px; }
+.ai-classroom-conversation { min-width: 0; }
+.ai-classroom-messages { display: grid; align-content: start; gap: 10px; max-height: 420px; min-height: 150px; overflow: auto; overscroll-behavior: contain; overflow-anchor: none; scroll-behavior: smooth; padding: 4px 3px 12px; }
+.ai-classroom-message { max-width: min(82%, 720px); padding: 10px 12px; border: 1px solid var(--line); border-radius: 11px 11px 11px 3px; background: var(--surface-soft); }
+.ai-classroom-message-user { justify-self: end; border-radius: 11px 11px 3px 11px; background: var(--purple-soft); }
+.ai-classroom-message strong { color: var(--text); font-size: 10px; }
+.ai-classroom-message p { margin: 5px 0 0; color: var(--text); font-size: 11px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ai-classroom-message img { display: block; max-width: min(280px, 100%); max-height: 210px; margin-top: 8px; border-radius: 7px; object-fit: contain; }
+.ai-classroom-composer { display: flex; align-items: flex-end; gap: 7px; flex-wrap: wrap; padding: 8px; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--surface); }
+.ai-classroom-composer > button { display: grid; width: 32px; height: 32px; flex: 0 0 auto; place-items: center; border: 0; border-radius: 7px; color: var(--muted); background: transparent; cursor: pointer; }
+.ai-classroom-composer > button:hover { color: var(--purple-deep); background: var(--purple-soft); }
+.ai-classroom-composer > button:disabled { opacity: .45; cursor: not-allowed; }
+.ai-classroom-composer > .ai-classroom-mic-active { color: #fff; background: #e34f4f; }
+.ai-classroom-composer textarea { min-width: 100px; min-height: 34px; max-height: 100px; flex: 1; resize: vertical; padding: 8px 5px; border: 0; outline: 0; color: var(--text); background: transparent; font: 11px/1.45 'DM Sans', sans-serif; }
+.ai-classroom-composer > .ai-classroom-send { color: #fff; background: #2563eb; }
+.ai-classroom-image-preview { position: relative; display: flex; width: 100%; gap: 8px; align-items: center; color: var(--muted); font-size: 10px; }
+.ai-classroom-image-preview img { width: 58px; height: 48px; border-radius: 6px; object-fit: cover; }
+.ai-classroom-image-preview button { display: grid; width: 25px; height: 25px; place-items: center; border: 0; border-radius: 6px; color: var(--muted); background: var(--surface-soft); cursor: pointer; }
+.ai-classroom-composer-footer { display: flex; justify-content: space-between; gap: 8px; padding: 6px 2px 0; color: var(--muted); font-size: 9px; }
+.ai-classroom-composer-footer > span:last-child { display: inline-flex; align-items: center; gap: 4px; }
+@media (max-width: 760px) {
+  .ai-classroom-heading { align-items: flex-start; }
+  .ai-classroom-heading-robot { width: 58px; height: 58px; }
+  .ai-classroom-live-grid { grid-template-columns: minmax(0, 1fr); }
+  .ai-classroom-teacher { grid-template-columns: 70px minmax(0, 1fr); justify-items: start; text-align: left; }
+  .ai-classroom-avatar { grid-row: span 3; width: 62px; height: 62px; margin: 0; }
+  .ai-classroom-avatar img { width: 46px; height: 46px; }
+  .ai-classroom-avatar-orbit { inset: 4px; }
+  .ai-classroom-privacy { grid-column: 1 / -1; }
+  .ai-classroom-session-row { grid-template-columns: 48px minmax(0, 1fr) auto; gap: 8px; }
+  .ai-classroom-session-row > .button-secondary { grid-column: 2 / -1; justify-self: start; }
+  .ai-classroom-status { justify-self: end; }
+  .ai-classroom-form { grid-template-columns: minmax(0, 1fr); }
+  .ai-classroom-topic { grid-column: auto; }
+}
 .collaboration-panel { grid-column: 1 / -1; }
 .collaboration-panel .institution-config-form { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .collaboration-panel .institution-config-form label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 700; }

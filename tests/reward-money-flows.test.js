@@ -23,7 +23,8 @@ async function availablePort() {
 test('verified reward deposits, student award requests, and finance-approved payouts reconcile once', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'vester-reward-money-'))
   const appPort = await availablePort()
-  const providerPort = await availablePort()
+  let providerPort = await availablePort()
+  while (providerPort === appPort) providerPort = await availablePort()
   const baseUrl = `http://127.0.0.1:${appPort}`
   const providerUrl = `http://127.0.0.1:${providerPort}`
   const callbackSecret = 'reward-test-callback-secret'
@@ -113,6 +114,45 @@ test('verified reward deposits, student award requests, and finance-approved pay
     database.prepare("UPDATE institution_memberships SET role = 'teacher' WHERE institution_id = ? AND user_id = ?").run(institutionId, teacher.id)
     database.prepare("UPDATE institution_memberships SET role = 'finance_officer' WHERE institution_id = ? AND user_id = ?").run(institutionId, finance.id)
     database.prepare('UPDATE users SET email_verified = 1, account_status = ? WHERE id = ?').run('active', student.id)
+    const feeCategoryId = randomUUID()
+    const feeAccountId = randomUUID()
+    const monthlyBillId = randomUUID()
+    database.prepare(`INSERT INTO fee_categories
+      (id, institution_id, name, amount_minor, minimum_payment_minor, maximum_payment_minor)
+      VALUES (?, ?, 'Posted tuition', 1000, 1, 1000)`).run(feeCategoryId, institutionId)
+    database.prepare(`INSERT INTO student_fee_accounts
+      (id, institution_id, student_id, fee_category_id, assessed_minor, currency)
+      VALUES (?, ?, ?, ?, 1000, 'KES')`).run(feeAccountId, institutionId, student.id, feeCategoryId)
+    database.prepare(`INSERT INTO monthly_bills
+      (id, institution_id, billing_month, title, amount_minor, currency, due_at, status, created_by, audience_type)
+      VALUES (?, ?, '2026-11', 'Posted tuition', 1000, 'KES', '2026-11-30', 'posted', ?, 'school')`)
+      .run(monthlyBillId, institutionId, finance.id)
+    database.prepare(`INSERT INTO monthly_bill_students (monthly_bill_id, student_user_id, fee_account_id)
+      VALUES (?, ?, ?)`).run(monthlyBillId, student.id, feeAccountId)
+    const billingPaymentResponse = await apiRequest('/billing/payments', student.cookie, 'POST', {
+      feeAccountId,
+      feeCategoryId,
+      amountMinor: 1000,
+      phoneNumber: '0112345678',
+      idempotencyKey: randomUUID(),
+    })
+    assert.equal(billingPaymentResponse.status, 201, await billingPaymentResponse.text())
+    assert.equal(stkPayload.PhoneNumber, '254112345678')
+    const billingPayment = database.prepare('SELECT * FROM billing_payments WHERE fee_account_id = ?').get(feeAccountId)
+    const billingCallback = {
+      Body: { stkCallback: { CheckoutRequestID: billingPayment.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 10 }, { Name: 'PhoneNumber', Value: 254112345678 }, { Name: 'MpesaReceiptNumber', Value: 'FEE-RECEIPT-1' }] } } },
+    }
+    const confirmBillingPayment = () => fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(billingCallback),
+    })
+    assert.equal((await confirmBillingPayment()).status, 200)
+    const paidStatement = await apiRequest(`/billing/overview?institutionId=${institutionId}`, student.cookie)
+    assert.equal(paidStatement.status, 200)
+    const paidStatementPayload = await paidStatement.json()
+    assert.equal(paidStatementPayload.accounts[0].paid_minor, 1000)
+    assert.equal(paidStatementPayload.totalOutstandingMinor, 0)
+    assert.equal(paidStatementPayload.payments[0].status, 'successful')
 
     const classId = randomUUID()
     const programId = randomUUID()
@@ -182,13 +222,14 @@ test('verified reward deposits, student award requests, and finance-approved pay
     assert.equal(unverifiedContribution.status, 403)
     database.prepare('UPDATE users SET email_verified = 1 WHERE id = ?').run(student.id)
     const contributionResponse = await apiRequest(`/rewards/classes/${classId}/contributions`, student.cookie, 'POST', {
-      amountKsh: 2, phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+      amountKsh: 2, phoneNumber: '0112345678', idempotencyKey: randomUUID(),
     })
     assert.equal(contributionResponse.status, 201, await contributionResponse.text())
+    assert.equal(stkPayload.PhoneNumber, '254112345678')
     const contribution = database.prepare('SELECT * FROM reward_contributions ORDER BY created_at DESC LIMIT 1').get()
     const contributionCallback = {
       Body: { stkCallback: { CheckoutRequestID: contribution.provider_reference, ResultCode: 0, ResultDesc: 'Success',
-        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 2 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'CONTRIBUTION-RECEIPT-1' }] } } },
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 2 }, { Name: 'PhoneNumber', Value: 254112345678 }, { Name: 'MpesaReceiptNumber', Value: 'CONTRIBUTION-RECEIPT-1' }] } } },
     }
     const contributionConfirmation = await fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(contributionCallback),

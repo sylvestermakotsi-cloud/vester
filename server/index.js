@@ -212,8 +212,8 @@ const storedDateMs = (value) => {
 }
 const normalizeKenyanPhone = (value) => {
   const raw = cleanString(value, 30).replace(/[\s()-]/g, '')
-  const normalized = raw.startsWith('+254') ? `254${raw.slice(4)}` : raw.startsWith('07') ? `254${raw.slice(1)}` : raw
-  if (!/^2547\d{8}$/.test(normalized)) throw fail(400, 'Enter a valid Kenyan M-PESA number, for example 0712345678.')
+  const normalized = raw.startsWith('+254') ? `254${raw.slice(4)}` : /^0[17]\d{8}$/.test(raw) ? `254${raw.slice(1)}` : raw
+  if (!/^254[17]\d{8}$/.test(normalized)) throw fail(400, 'Enter a valid Kenyan M-PESA number, for example 0712345678 or 0112345678.')
   return normalized
 }
 const billingPaymentReference = () => `VST-${Date.now().toString(36).toUpperCase()}-${randomBytes(3).toString('hex').toUpperCase()}`
@@ -781,7 +781,7 @@ const requireRole = (userId, roles, institutionId = null) => {
 const requireSuperAdmin = (userId) => requireRole(userId, ['super_admin'])
 const premiumLearningPrefixes = [
   '/api/conversations/', '/api/documents', '/api/assessments', '/api/attempts',
-  '/api/progress', '/api/companion/', '/api/intelligence/', '/api/curricula/',
+  '/api/progress', '/api/companion/', '/api/intelligence/', '/api/curricula/', '/api/ai-classrooms',
 ]
 const premiumLearningRequest = (method, path) => premiumLearningPrefixes.some((prefix) => path.startsWith(prefix))
   || path === '/api/conversations' || (path === '/api/subjects' && method === 'POST')
@@ -2193,9 +2193,16 @@ const route = async (req, res) => {
     const accounts = db.prepare(`
       SELECT a.*, c.name AS category_name, c.description, c.minimum_payment_minor, c.maximum_payment_minor
       FROM student_fee_accounts a JOIN fee_categories c ON c.id = a.fee_category_id
-      WHERE a.student_id = ? AND a.institution_id = ? ORDER BY c.name
+      JOIN monthly_bill_students bill_item ON bill_item.fee_account_id = a.id
+      JOIN monthly_bills bill ON bill.id = bill_item.monthly_bill_id AND bill.status = 'posted'
+      WHERE a.student_id = ? AND a.institution_id = ? ORDER BY bill.due_at, c.name
     `).all(studentId, membership.institution_id)
-    const payments = db.prepare('SELECT p.*, c.name AS category_name, r.receipt_number FROM billing_payments p JOIN fee_categories c ON c.id = p.fee_category_id LEFT JOIN billing_receipts r ON r.payment_id = p.id WHERE p.student_id = ? AND p.institution_id = ? ORDER BY p.created_at DESC LIMIT 50').all(studentId, membership.institution_id)
+    const payments = db.prepare(`SELECT p.*, c.name AS category_name, r.receipt_number
+      FROM billing_payments p JOIN fee_categories c ON c.id=p.fee_category_id
+      JOIN monthly_bill_students bill_item ON bill_item.fee_account_id = p.fee_account_id
+      JOIN monthly_bills bill ON bill.id = bill_item.monthly_bill_id AND bill.status = 'posted'
+      LEFT JOIN billing_receipts r ON r.payment_id=p.id
+      WHERE p.student_id = ? AND p.institution_id = ? ORDER BY p.created_at DESC LIMIT 50`).all(studentId, membership.institution_id)
     send(res, 200, { institution: membership, accounts, payments, totalOutstandingMinor: accounts.reduce((sum, account) => sum + Math.max(0, account.assessed_minor - account.paid_minor), 0) })
     return
   }
@@ -2212,7 +2219,12 @@ const route = async (req, res) => {
     const idempotencyKey = cleanString(body.idempotencyKey || randomUUID(), 120)
     const existing = db.prepare('SELECT p.*, r.receipt_number FROM billing_payments p LEFT JOIN billing_receipts r ON r.payment_id = p.id WHERE p.idempotency_key = ? AND p.student_id = ?').get(idempotencyKey, user.id)
     if (existing) { send(res, 200, { payment: existing, duplicate: true }); return }
-    const account = db.prepare('SELECT a.*, c.name AS category_name, c.minimum_payment_minor, c.maximum_payment_minor FROM student_fee_accounts a JOIN fee_categories c ON c.id=a.fee_category_id WHERE a.id = ? AND a.student_id = ? AND a.institution_id = ? AND c.active = 1').get(body.feeAccountId, user.id, membership.institution_id)
+    const account = db.prepare(`SELECT a.*, c.name AS category_name, c.minimum_payment_minor, c.maximum_payment_minor
+      FROM student_fee_accounts a JOIN fee_categories c ON c.id=a.fee_category_id
+      JOIN monthly_bill_students bill_item ON bill_item.fee_account_id = a.id
+      JOIN monthly_bills bill ON bill.id = bill_item.monthly_bill_id AND bill.status = 'posted'
+      WHERE a.id = ? AND a.student_id = ? AND a.institution_id = ? AND c.active = 1`)
+      .get(body.feeAccountId, user.id, membership.institution_id)
     if (!account || account.fee_category_id !== categoryId) throw fail(404, 'Fee account or category was not found.')
     const amountMinor = Math.round(Number(body.amountMinor))
     const outstanding = Math.max(0, account.assessed_minor - account.paid_minor)
@@ -2264,20 +2276,25 @@ const route = async (req, res) => {
     if (institutionId && !db.prepare('SELECT id FROM institutions WHERE id = ?').get(institutionId)) throw fail(404, 'Institution not found.')
     const bills = db.prepare(`
       SELECT bill.*, institution.name AS institution_name,
+        target.display_name AS target_student_name, target.email AS target_student_email,
         CASE WHEN bill.status = 'posted' THEN (
           SELECT COUNT(*) FROM monthly_bill_students item WHERE item.monthly_bill_id = bill.id
         ) ELSE (
-          SELECT COUNT(DISTINCT membership.user_id)
-          FROM institution_memberships membership JOIN users learner ON learner.id = membership.user_id
-          WHERE membership.institution_id = bill.institution_id AND membership.role = 'student'
-            AND (learner.account_status IS NULL OR learner.account_status = 'active')
+          CASE WHEN bill.audience_type = 'individual' THEN 1 ELSE (
+            SELECT COUNT(DISTINCT membership.user_id)
+            FROM institution_memberships membership JOIN users learner ON learner.id = membership.user_id
+            WHERE membership.institution_id = bill.institution_id AND membership.role = 'student'
+              AND (learner.account_status IS NULL OR learner.account_status = 'active')
+          ) END
         ) END AS student_count,
         (SELECT COUNT(*) FROM monthly_bill_students item JOIN student_fee_accounts account ON account.id = item.fee_account_id
           WHERE item.monthly_bill_id = bill.id AND account.paid_minor >= account.assessed_minor) AS paid_count,
         (SELECT COALESCE(SUM(MAX(account.assessed_minor - account.paid_minor, 0)), 0)
           FROM monthly_bill_students item JOIN student_fee_accounts account ON account.id = item.fee_account_id
           WHERE item.monthly_bill_id = bill.id) AS outstanding_minor
-      FROM monthly_bills bill JOIN institutions institution ON institution.id = bill.institution_id
+      FROM monthly_bills bill
+      JOIN institutions institution ON institution.id = bill.institution_id
+      LEFT JOIN users target ON target.id = bill.target_student_user_id
       WHERE (? IS NULL OR bill.institution_id = ?)
       ORDER BY bill.billing_month DESC, bill.created_at DESC
       LIMIT 100
@@ -2288,13 +2305,29 @@ const route = async (req, res) => {
       WHERE membership.institution_id = ? AND membership.role = 'student'
         AND (learner.account_status IS NULL OR learner.account_status = 'active')
     `).get(institutionId).count : 0
-    send(res, 200, { bills, eligibleStudentCount })
+    const eligibleStudents = institutionId ? db.prepare(`
+      SELECT learner.id, learner.display_name, learner.email
+      FROM institution_memberships membership JOIN users learner ON learner.id = membership.user_id
+      WHERE membership.institution_id = ? AND membership.role = 'student'
+        AND (learner.account_status IS NULL OR learner.account_status = 'active')
+      ORDER BY learner.display_name, learner.email
+    `).all(institutionId) : []
+    send(res, 200, { bills, eligibleStudentCount, eligibleStudents })
     return
   }
   if (superAdminPath && method === 'POST' && path === '/api/super-admin/monthly-bills') {
     const body = await readBody(req)
     const institutionId = cleanString(body.institutionId, 100)
     if (!db.prepare('SELECT id FROM institutions WHERE id = ?').get(institutionId)) throw fail(404, 'Institution not found.')
+    const audienceType = body.audienceType === undefined ? 'school' : body.audienceType
+    if (!['school', 'individual'].includes(audienceType)) throw fail(400, 'Choose a school-wide or individual bill.')
+    const targetStudentId = audienceType === 'individual' ? cleanString(body.targetStudentId, 120) : null
+    if (audienceType === 'individual' && !targetStudentId) throw fail(400, 'Choose a student for this individual bill.')
+    if (targetStudentId && !db.prepare(`SELECT 1 FROM institution_memberships membership JOIN users learner ON learner.id = membership.user_id
+      WHERE membership.institution_id = ? AND membership.user_id = ? AND membership.role = 'student'
+        AND (learner.account_status IS NULL OR learner.account_status = 'active')`).get(institutionId, targetStudentId)) {
+      throw fail(404, 'The selected active student is not enrolled in this institution.')
+    }
     const billingMonth = cleanString(body.billingMonth, 7)
     if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(billingMonth)) throw fail(400, 'Choose a billing month in YYYY-MM format.')
     const title = cleanString(body.title, 120)
@@ -2307,15 +2340,15 @@ const route = async (req, res) => {
     if (!dueDate || Number.isNaN(dueDate.getTime()) || dueDate.toISOString().slice(0, 10) !== body.dueAt) {
       throw fail(400, 'Choose a valid bill due date.')
     }
-    if (db.prepare('SELECT id FROM monthly_bills WHERE institution_id = ? AND billing_month = ?').get(institutionId, billingMonth)) {
+    if (audienceType === 'school' && db.prepare("SELECT id FROM monthly_bills WHERE institution_id = ? AND billing_month = ? AND audience_type = 'school'").get(institutionId, billingMonth)) {
       throw fail(409, 'A monthly bill already exists for this institution and month.')
     }
     const id = randomUUID()
     db.prepare(`
-      INSERT INTO monthly_bills (id, institution_id, billing_month, title, description, amount_minor, currency, due_at, created_by)
-      VALUES (?, ?, ?, ?, ?, ?, 'KES', ?, ?)
-    `).run(id, institutionId, billingMonth, title, description, amountMinor, body.dueAt, user.id)
-    recordAudit(user.id, 'monthly_bill.created', 'monthly_bill', id, { institutionId, billingMonth, amountMinor })
+      INSERT INTO monthly_bills (id, institution_id, billing_month, title, description, amount_minor, currency, due_at, created_by, audience_type, target_student_user_id)
+      VALUES (?, ?, ?, ?, ?, ?, 'KES', ?, ?, ?, ?)
+    `).run(id, institutionId, billingMonth, title, description, amountMinor, body.dueAt, user.id, audienceType, targetStudentId)
+    recordAudit(user.id, 'monthly_bill.created', 'monthly_bill', id, { institutionId, billingMonth, amountMinor, audienceType, targetStudentId })
     send(res, 201, { bill: db.prepare('SELECT * FROM monthly_bills WHERE id = ?').get(id) })
     return
   }
@@ -2328,7 +2361,13 @@ const route = async (req, res) => {
       bill = db.prepare('SELECT * FROM monthly_bills WHERE id = ?').get(postMonthlyBillMatch[1])
       if (!bill) throw fail(404, 'Draft monthly bill not found.')
       if (bill.status !== 'draft') throw fail(409, 'This monthly bill has already been posted or cancelled.')
-      const students = db.prepare(`
+      const students = bill.audience_type === 'individual'
+        ? db.prepare(`SELECT learner.id FROM institution_memberships membership
+            JOIN users learner ON learner.id = membership.user_id
+            WHERE membership.institution_id = ? AND membership.user_id = ? AND membership.role = 'student'
+              AND (learner.account_status IS NULL OR learner.account_status = 'active')`)
+          .all(bill.institution_id, bill.target_student_user_id)
+        : db.prepare(`
         SELECT DISTINCT learner.id FROM institution_memberships membership
         JOIN users learner ON learner.id = membership.user_id
         WHERE membership.institution_id = ? AND membership.role = 'student'
@@ -4497,6 +4536,206 @@ const route = async (req, res) => {
       ORDER BY session.starts_at
     `).all(user.id, user.id, user.id, user.id)
     send(res, 200, { sessions })
+    return
+  }
+  if (method === 'GET' && path === '/api/ai-classrooms') {
+    requireRole(user.id, ['student', 'teacher', 'lecturer', 'tutor'])
+    const sessions = db.prepare(`
+      SELECT lesson.id, lesson.classroom_id, lesson.class_id, lesson.created_by,
+        lesson.assigned_by, lesson.title, lesson.topic, lesson.starts_at,
+        lesson.duration_minutes, lesson.status, lesson.created_at,
+        classroom.status AS classroom_status, class.name AS class_name,
+        CASE WHEN participant.user_id = ? THEN participant.conversation_id ELSE NULL END AS conversation_id,
+        (SELECT COUNT(*) FROM classroom_participants learner
+          WHERE learner.classroom_id = lesson.classroom_id AND learner.participant_role = 'learner') AS learner_count,
+        (SELECT COUNT(*) FROM classroom_participants learner
+          WHERE learner.classroom_id = lesson.classroom_id AND learner.participant_role = 'learner'
+            AND learner.joined_at IS NOT NULL AND learner.left_at IS NULL) AS learners_joined
+      FROM ai_classroom_sessions lesson
+      JOIN virtual_classroom_sessions classroom ON classroom.id = lesson.classroom_id
+      JOIN classroom_participants participant ON participant.classroom_id = lesson.classroom_id
+        AND participant.user_id = ?
+      LEFT JOIN institution_classes class ON class.id = lesson.class_id
+      WHERE lesson.created_by = ? OR lesson.assigned_by = ?
+        OR EXISTS (
+          SELECT 1 FROM classroom_participants enrolled
+          WHERE enrolled.classroom_id = lesson.classroom_id AND enrolled.user_id = ?
+        )
+      ORDER BY lesson.starts_at DESC
+    `).all(user.id, user.id, user.id, user.id, user.id)
+    send(res, 200, { sessions })
+    return
+  }
+  if (method === 'POST' && path === '/api/ai-classrooms') {
+    const body = await readBody(req)
+    const title = cleanString(body.title, 120).trim()
+    const topic = cleanString(body.topic, 1000).trim()
+    const startsAt = new Date(body.startsAt)
+    const duration = Number(body.durationMinutes)
+    if (!title) throw fail(400, 'Enter a title for this Vester AI class.')
+    if (!topic) throw fail(400, 'Add a topic or learning goal for this class.')
+    if (Number.isNaN(startsAt.getTime()) || startsAt.getTime() < Date.now() - 60_000
+      || startsAt.getTime() > Date.now() + 180 * 24 * 60 * 60_000) {
+      throw fail(400, 'Choose a valid class date within the next six months.')
+    }
+    if (!Number.isInteger(duration) || duration < 15 || duration > 120) {
+      throw fail(400, 'Vester AI classes must be between 15 and 120 minutes.')
+    }
+
+    const bodyClassId = typeof body.classId === 'string' ? body.classId : ''
+    let classRow = null
+    let institutionId
+    let enrolledStudents = []
+    if (bodyClassId) {
+      classRow = assignedTeacherClass(user.id, bodyClassId)
+      institutionId = classRow.institution_id
+      enrolledStudents = classRosterFor(classRow.id)
+    } else {
+      requireRole(user.id, ['student'])
+      const membership = db.prepare(`
+        SELECT institution_id FROM institution_memberships
+        WHERE user_id = ? AND role = 'student'
+        ORDER BY created_at LIMIT 1
+      `).get(user.id)
+      if (!membership) throw fail(403, 'A student institution membership is required to schedule a Vester AI class.')
+      institutionId = membership.institution_id
+    }
+
+    const lessonId = randomUUID()
+    const classroomId = randomUUID()
+    const now = new Date().toISOString()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`
+        INSERT INTO virtual_classroom_sessions
+          (id, online_class_id, institution_id, created_by, title, status, mode,
+            ai_teaching_enabled, recording_mode, consent_required)
+        VALUES (?, NULL, ?, ?, ?, 'draft', 'interactive', 1, 'none', 1)
+      `).run(classroomId, institutionId, user.id, title)
+      db.prepare(`
+        INSERT INTO ai_classroom_sessions
+          (id, classroom_id, class_id, created_by, assigned_by, title, topic, starts_at, duration_minutes)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(
+        lessonId, classroomId, classRow?.id || null, user.id, classRow ? user.id : null,
+        title, topic, startsAt.toISOString(), duration,
+      )
+      db.prepare(`
+        INSERT INTO classroom_participants
+          (classroom_id, user_id, participant_role, joined_at, presence_state)
+        VALUES (?, ?, ?, ?, 'joined')
+      `).run(classroomId, user.id, classRow ? 'host' : 'learner', now)
+      db.prepare(`
+        INSERT INTO classroom_participants (classroom_id, user_id, participant_role, presence_state)
+        VALUES (?, 'vester-ai', 'ai', 'invited')
+      `).run(classroomId)
+      for (const student of enrolledStudents) {
+        db.prepare(`
+          INSERT INTO classroom_participants (classroom_id, user_id, participant_role, presence_state)
+          VALUES (?, ?, 'learner', 'invited')
+        `).run(classroomId, student.student_user_id)
+      }
+      db.prepare(`
+        INSERT INTO whiteboard_pages
+          (id, classroom_id, page_number, title, snapshot_json, created_by)
+        VALUES (?, ?, 1, 'Lesson board', '{"version":1,"elements":[]}', ?)
+      `).run(randomUUID(), classroomId, user.id)
+      const insertNotification = db.prepare(`
+        INSERT INTO notifications (id, user_id, type, title, body, resource_id)
+        VALUES (?, ?, 'ai_class_scheduled', ?, ?, ?)
+      `)
+      for (const student of enrolledStudents) {
+        insertNotification.run(randomUUID(), student.student_user_id, title, `A Vester AI class on ${topic} has been scheduled.`, lessonId)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'ai_classroom.scheduled', 'ai_classroom_session', lessonId, {
+      classId: classRow?.id || null,
+      classroomId,
+    })
+    send(res, 201, { session: db.prepare('SELECT * FROM ai_classroom_sessions WHERE id = ?').get(lessonId) })
+    return
+  }
+  const aiClassroomMatch = path.match(/^\/api\/ai-classrooms\/([^/]+)$/)
+  if (aiClassroomMatch && method === 'PATCH') {
+    const lesson = db.prepare(`
+      SELECT lesson.*, classroom.status AS classroom_status
+      FROM ai_classroom_sessions lesson
+      JOIN virtual_classroom_sessions classroom ON classroom.id = lesson.classroom_id
+      WHERE lesson.id = ?
+    `).get(aiClassroomMatch[1])
+    if (!lesson) throw fail(404, 'Vester AI class not found.')
+    const participant = db.prepare(`
+      SELECT * FROM classroom_participants WHERE classroom_id = ? AND user_id = ?
+    `).get(lesson.classroom_id, user.id)
+    if (!participant) throw fail(403, 'You are not enrolled in this Vester AI class.')
+    const body = await readBody(req)
+    if (typeof body.conversationId === 'string') {
+      if (lesson.status !== 'live' || !['learner', 'host'].includes(participant.participant_role)) {
+        throw fail(403, 'Only an enrolled participant in a live class can attach a private tutor conversation.')
+      }
+      const conversation = db.prepare('SELECT id FROM conversations WHERE id = ? AND user_id = ?')
+        .get(body.conversationId, user.id)
+      if (!conversation) throw fail(404, 'Tutor conversation not found.')
+      db.prepare(`
+        UPDATE classroom_participants SET conversation_id = ?
+        WHERE classroom_id = ? AND user_id = ?
+      `).run(conversation.id, lesson.classroom_id, user.id)
+      send(res, 200, { ok: true })
+      return
+    }
+    if (body.action === 'join') {
+      if (lesson.status !== 'live' || participant.participant_role !== 'learner') {
+        throw fail(409, 'This Vester AI class is not open for learners to join yet.')
+      }
+      db.prepare(`
+        UPDATE classroom_participants
+        SET joined_at = COALESCE(joined_at, CURRENT_TIMESTAMP), left_at = NULL, presence_state = 'joined'
+        WHERE classroom_id = ? AND user_id = ?
+      `).run(lesson.classroom_id, user.id)
+      send(res, 200, { ok: true })
+      return
+    }
+    if (body.action === 'leave') {
+      db.prepare(`
+        UPDATE classroom_participants
+        SET left_at = CURRENT_TIMESTAMP, presence_state = 'left'
+        WHERE classroom_id = ? AND user_id = ?
+      `).run(lesson.classroom_id, user.id)
+      send(res, 200, { ok: true })
+      return
+    }
+    if (!['live', 'completed', 'cancelled'].includes(body.status)) {
+      throw fail(400, 'Choose a valid Vester AI class status.')
+    }
+    const mayManage = lesson.class_id
+      ? lesson.assigned_by === user.id && classTeacherIsCurrent(user.id, lesson.class_id)
+      : lesson.created_by === user.id
+    if (!mayManage) throw fail(403, 'Only the class teacher or the owner of a personal session can manage its status.')
+    if (body.status === 'live') {
+      const startTime = new Date(lesson.starts_at).getTime()
+      if (Date.now() < startTime - 5 * 60_000) throw fail(409, 'This Vester AI class is scheduled to start later.')
+      if (Date.now() > startTime + lesson.duration_minutes * 60_000) throw fail(409, 'This Vester AI class has passed its scheduled time.')
+    }
+    if (lesson.status === 'completed' || lesson.status === 'cancelled') {
+      throw fail(409, 'This Vester AI class has already ended.')
+    }
+    const now = new Date().toISOString()
+    db.prepare(`
+      UPDATE ai_classroom_sessions SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?
+    `).run(body.status, lesson.id)
+    db.prepare(`
+      UPDATE virtual_classroom_sessions
+      SET status = ?, started_at = CASE WHEN ? = 'live' THEN COALESCE(started_at, ?) ELSE started_at END,
+          ended_at = CASE WHEN ? IN ('completed', 'cancelled') THEN COALESCE(ended_at, ?) ELSE ended_at END,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(body.status === 'cancelled' ? 'ended' : body.status, body.status, now, body.status, now, lesson.classroom_id)
+    recordAudit(user.id, `ai_classroom.${body.status}`, 'ai_classroom_session', lesson.id)
+    send(res, 200, { session: db.prepare('SELECT * FROM ai_classroom_sessions WHERE id = ?').get(lesson.id) })
     return
   }
   const classroomMatch = path.match(/^\/api\/virtual-classrooms\/([^/]+)$/)

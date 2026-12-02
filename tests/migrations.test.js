@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -45,9 +45,9 @@ test('applies platform migrations once and preserves relational constraints', as
     await applyMigrations(database, join(process.cwd(), 'server', 'migrations'))
     await applyMigrations(database, join(process.cwd(), 'server', 'migrations'))
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
-    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040'])
-    assert.deepEqual(tables.map(({ name }) => name), ['academic_courses', 'activity_ai_overviews', 'assignment_ai_mark_drafts', 'assignment_assets', 'assignment_rubrics', 'assignment_submission_ocr', 'chat_active_calls', 'chat_attachments', 'chat_call_participants', 'chat_call_signals', 'chat_message_receipts', 'chat_messages', 'chat_room_members', 'chat_rooms', 'class_cat_assets', 'class_reward_accounts', 'class_reward_deposits', 'class_reward_programs', 'classroom_pulse_responses', 'classroom_pulses', 'grading_schemes', 'guardian_link_invitations', 'institution_class_students', 'institution_classes', 'institution_online_class_attendance', 'institution_online_classes', 'institution_reward_settings', 'institutions', 'learner_activity_events', 'learning_assets', 'monthly_bill_students', 'monthly_bills', 'portfolio_assets', 'portfolio_collaborators', 'reward_allocations', 'reward_appeals', 'reward_contributions', 'reward_evidence', 'reward_ledger_entries', 'reward_payout_allocations', 'reward_payout_requests', 'reward_periods', 'reward_student_scores', 'student_guardians', 'teacher_class_curricula', 'teacher_growth_entries', 'teacher_lab_assignments', 'teacher_lesson_plans', 'teacher_parent_messages', 'teacher_shared_resource_versions', 'teacher_shared_resources', 'timed_class_assessments', 'timed_class_attempts', 'tutor_generated_images', 'tutor_message_images', 'user_ai_access_grants'])
+    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions') ORDER BY name").all()
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043'])
+    assert.deepEqual(tables.map(({ name }) => name), ['academic_courses', 'activity_ai_overviews', 'ai_classroom_sessions', 'assignment_ai_mark_drafts', 'assignment_assets', 'assignment_rubrics', 'assignment_submission_ocr', 'chat_active_calls', 'chat_attachments', 'chat_call_participants', 'chat_call_signals', 'chat_message_receipts', 'chat_messages', 'chat_room_members', 'chat_rooms', 'class_cat_assets', 'class_reward_accounts', 'class_reward_deposits', 'class_reward_programs', 'classroom_pulse_responses', 'classroom_pulses', 'grading_schemes', 'guardian_link_invitations', 'institution_class_students', 'institution_classes', 'institution_online_class_attendance', 'institution_online_classes', 'institution_reward_settings', 'institutions', 'learner_activity_events', 'learning_assets', 'monthly_bill_students', 'monthly_bills', 'portfolio_assets', 'portfolio_collaborators', 'reward_allocations', 'reward_appeals', 'reward_contributions', 'reward_evidence', 'reward_ledger_entries', 'reward_payout_allocations', 'reward_payout_requests', 'reward_periods', 'reward_student_scores', 'student_guardians', 'teacher_class_curricula', 'teacher_growth_entries', 'teacher_lab_assignments', 'teacher_lesson_plans', 'teacher_parent_messages', 'teacher_shared_resource_versions', 'teacher_shared_resources', 'timed_class_assessments', 'timed_class_attempts', 'tutor_generated_images', 'tutor_message_images', 'user_ai_access_grants'])
     const notificationColumns = database.prepare('PRAGMA table_info(notifications)').all().map(({ name }) => name)
     assert.ok(notificationColumns.includes('resource_id'))
     const institutionColumns = database.prepare('PRAGMA table_info(institutions)').all().map(({ name }) => name)
@@ -87,6 +87,12 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'tutor_message_images'").get())
     assert.ok(database.prepare('PRAGMA table_info(users)').all().some(({ name }) => name === 'profile_image_data'))
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'virtual_classroom_sessions'").get())
+    assert.ok(database.prepare('PRAGMA table_info(classroom_participants)').all().some(({ name }) => name === 'conversation_id'))
+    const monthlyBillColumns = database.prepare('PRAGMA table_info(monthly_bills)').all().map(({ name }) => name)
+    assert.ok(monthlyBillColumns.includes('audience_type'))
+    assert.ok(monthlyBillColumns.includes('target_student_user_id'))
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_monthly_bills_school_month'").get().count, 1)
+    assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_chat_messages_sender_date'").get().count, 1)
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'whiteboard_pages'").get())
     assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'teacher_lab_assignment_id'))
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'institution_collaboration_requests'").get())
@@ -96,6 +102,73 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.ok(database.prepare("SELECT name FROM curriculum_competencies WHERE code = 'CRITICAL_THINKING'").get())
     assert.deepEqual(database.prepare("SELECT code FROM laboratory_definitions WHERE institution_id IS NULL ORDER BY code").all().map(({ code }) => code), ['biology', 'chemistry', 'electronics', 'engineering', 'mathematics', 'physics', 'programming', 'statistics'])
     assert.equal(database.prepare("SELECT setting_value FROM platform_settings WHERE setting_key = 'ai_access_mode'").get().setting_value, 'testing')
+  } finally {
+    database.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('preserves existing posted bills and assignments when bill audiences are added', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vester-bill-migration-'))
+  const migrationDirectory = join(directory, 'prior-migrations')
+  const database = new DatabaseSync(join(directory, 'test.sqlite'))
+  const sourceMigrations = join(process.cwd(), 'server', 'migrations')
+  database.exec(`
+    PRAGMA foreign_keys = ON;
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      university TEXT NOT NULL DEFAULT '',
+      programme TEXT NOT NULL DEFAULT '',
+      year_of_study TEXT NOT NULL DEFAULT '',
+      tutor_name TEXT NOT NULL DEFAULT 'Alex',
+      personality TEXT NOT NULL DEFAULT 'Encouraging',
+      teaching_mode TEXT NOT NULL DEFAULT 'University lecturer',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE subjects (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL,
+      code TEXT NOT NULL DEFAULT '',
+      color TEXT NOT NULL DEFAULT '#5b59d6',
+      created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(user_id, name)
+    );
+  `)
+
+  try {
+    database.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?), (?, ?, ?)')
+      .run('bill-creator', 'bill-creator@example.test', 'salt:hash', 'bill-student', 'bill-student@example.test', 'salt:hash')
+    await mkdir(migrationDirectory)
+    const files = await readdir(sourceMigrations)
+    for (const file of files.filter((name) => /^\d+_.+\.sql$/.test(name) && Number(name.slice(0, 3)) <= 41)) {
+      await copyFile(join(sourceMigrations, file), join(migrationDirectory, file))
+    }
+    await applyMigrations(database, migrationDirectory)
+    database.prepare(`INSERT INTO monthly_bills
+      (id, institution_id, billing_month, title, amount_minor, currency, due_at, status, created_by)
+      VALUES ('legacy-bill', 'default-tutor-community', '2026-10', 'Legacy tuition', 1000, 'KES', '2026-10-30', 'posted', 'bill-creator')`).run()
+    database.prepare(`INSERT INTO fee_categories
+      (id, institution_id, name, amount_minor, minimum_payment_minor, maximum_payment_minor)
+      VALUES ('legacy-fee', 'default-tutor-community', 'Legacy migration fee', 1000, 1, 1000)`).run()
+    database.prepare(`INSERT INTO student_fee_accounts
+      (id, institution_id, student_id, fee_category_id, assessed_minor, currency)
+      VALUES ('legacy-account', 'default-tutor-community', 'bill-student', 'legacy-fee', 1000, 'KES')`).run()
+    database.prepare(`INSERT INTO monthly_bill_students (monthly_bill_id, student_user_id, fee_account_id)
+      VALUES ('legacy-bill', 'bill-student', 'legacy-account')`).run()
+
+    await applyMigrations(database, sourceMigrations)
+
+    const bill = { ...database.prepare('SELECT audience_type, target_student_user_id, status FROM monthly_bills WHERE id = ?').get('legacy-bill') }
+    assert.deepEqual(bill, { audience_type: 'school', target_student_user_id: null, status: 'posted' })
+    assert.deepEqual(
+      { ...database.prepare('SELECT monthly_bill_id, student_user_id, fee_account_id FROM monthly_bill_students WHERE monthly_bill_id = ?').get('legacy-bill') },
+      { monthly_bill_id: 'legacy-bill', student_user_id: 'bill-student', fee_account_id: 'legacy-account' },
+    )
+    assert.deepEqual(database.prepare('PRAGMA foreign_key_check').all(), [])
   } finally {
     database.close()
     await rm(directory, { recursive: true, force: true })

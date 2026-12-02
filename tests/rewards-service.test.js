@@ -29,6 +29,18 @@ test('reward metrics include scored CATs, teacher-marked assignments, and record
 
   try {
     await applyMigrations(database, join(process.cwd(), 'server', 'migrations'))
+    database.exec(`
+      CREATE TABLE conversations (
+        id TEXT PRIMARY KEY, user_id TEXT NOT NULL REFERENCES users(id), subject_id TEXT,
+        title TEXT NOT NULL DEFAULT 'New conversation', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, conversation_id TEXT NOT NULL REFERENCES conversations(id),
+        user_id TEXT NOT NULL REFERENCES users(id), role TEXT NOT NULL, content TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+      );
+    `)
     database.prepare('INSERT INTO users (id, email, password_hash, display_name) VALUES (?, ?, ?, ?)').run('teacher', 'teacher@example.test', 'salt:hash', 'Teacher')
     database.prepare('INSERT INTO users (id, email, password_hash, display_name) VALUES (?, ?, ?, ?)').run('learner', 'learner@example.test', 'salt:hash', 'Learner')
     database.prepare("INSERT INTO institutions (id, name) VALUES ('institution', 'Test Institution')").run()
@@ -41,6 +53,14 @@ test('reward metrics include scored CATs, teacher-marked assignments, and record
       INSERT INTO institution_class_students (class_id, student_user_id, assigned_by)
       VALUES ('class', 'learner', 'teacher')
     `).run()
+    const activityDate = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString()
+    database.prepare("INSERT INTO chat_rooms (id, title, room_type, created_by) VALUES ('room', '', 'direct', 'learner')").run()
+    database.prepare(`INSERT INTO chat_messages (id, room_id, sender_id, content, created_at)
+      VALUES ('chat-message', 'room', 'learner', 'Message text is not part of reward evidence.', ?)`).run(activityDate)
+    database.prepare("INSERT INTO conversations (id, user_id, title) VALUES ('conversation', 'learner', 'Study question')").run()
+    database.prepare(`INSERT INTO messages (id, conversation_id, user_id, role, content, created_at) VALUES
+      ('tutor-question', 'conversation', 'learner', 'user', 'How do I solve this?', ?),
+      ('tutor-reply', 'conversation', 'learner', 'assistant', 'Start with the first step.', ?)`).run(activityDate, activityDate)
     database.prepare(`
       INSERT INTO class_reward_programs (id, class_id, institution_id, created_by)
       VALUES ('program', 'class', 'institution', 'teacher')
@@ -63,7 +83,15 @@ test('reward metrics include scored CATs, teacher-marked assignments, and record
     database.prepare(`
       INSERT INTO timed_class_attempts (id, assessment_id, student_user_id, score, total, submitted_at)
       VALUES ('cat-attempt', 'cat', 'learner', 8, 10, ?)
-    `).run(new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString())
+    `).run(activityDate)
+    database.prepare(`INSERT INTO learner_activity_events
+      (id, user_id, institution_id, class_id, activity_type, source_type, source_id, title, score, max_score, verification_status, created_at)
+      VALUES ('class-cat-event', 'learner', 'institution', 'class', 'class_cat', 'timed_class_attempt', 'cat-attempt', 'Unit CAT', 8, 10, 'verified', ?),
+        ('ai-cat-event', 'learner', 'institution', 'class', 'practice_assessment', 'assessment_attempt', 'practice-attempt', 'AI-generated CAT', 4, 5, 'verified', ?),
+        ('system-use-event', 'learner', 'institution', 'class', 'laboratory_session', 'laboratory_session', 'lab-1', 'Virtual Lab', NULL, NULL, 'recorded', ?)`)
+      .run(activityDate, activityDate, activityDate)
+    database.prepare(`INSERT INTO activity_ai_overviews
+      (id, activity_event_id, status, overview_text) VALUES ('activity-note', 'ai-cat-event', 'ready', 'The learner answered four out of five questions correctly.')`).run()
 
     database.prepare(`
       INSERT INTO assignments (id, institution_id, class_id, title, max_score, created_by)
@@ -96,6 +124,15 @@ test('reward metrics include scored CATs, teacher-marked assignments, and record
     assert.equal(indicators.excellenceScore, 65)
     assert.equal(indicators.indicators.assessmentPerformance, 65)
     assert.equal(indicators.indicators.attendance, 50)
+    assert.equal(indicators.activityEvidence.classChatMessages, 1)
+    assert.equal(indicators.activityEvidence.tutorQuestions, 1)
+    assert.equal(indicators.activityEvidence.tutorReplies, 1)
+    assert.equal(indicators.activityEvidence.activitiesByType.class_cat, 1)
+    assert.equal(indicators.activityEvidence.activitiesByType.practice_assessment, 1)
+    assert.equal(indicators.activityEvidence.activitiesByType.online_class_attendance, 1)
+    assert.equal(indicators.activityEvidence.activitiesByType.laboratory_session, 1)
+    assert.equal(indicators.activityEvidence.verifiedActivityCount, 3)
+    assert.equal(indicators.activityEvidence.aiOverview, 'The learner answered four out of five questions correctly.')
     assert.equal(result.actuals.assessmentParticipationPct, 100)
     assert.equal(result.actuals.attendancePct, 50)
     assert.equal(result.status, 'awaiting_approval')

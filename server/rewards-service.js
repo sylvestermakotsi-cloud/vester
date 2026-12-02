@@ -33,6 +33,65 @@ const classAttempts = (db, classId, start, end) => db.prepare(`
     AND julianday(submission.marked_at) >= julianday(?) AND julianday(submission.marked_at) < julianday(?)
 `).all(classId, start, end, classId, start, end)
 
+const activityEvidenceByStudent = (db, studentIds, start, end) => {
+  const evidence = new Map(studentIds.map((id) => [id, {
+    trackedActivityCount: 0,
+    verifiedActivityCount: 0,
+    activitiesByType: {},
+    classChatMessages: 0,
+    tutorQuestions: 0,
+    tutorReplies: 0,
+    aiOverview: null,
+  }]))
+  if (!studentIds.length) return evidence
+  const placeholders = studentIds.map(() => '?').join(', ')
+  const params = [...studentIds, start, end]
+  for (const activity of db.prepare(`
+    SELECT user_id, activity_type, verification_status, COUNT(*) AS count
+    FROM learner_activity_events
+    WHERE user_id IN (${placeholders})
+      AND julianday(created_at) >= julianday(?) AND julianday(created_at) < julianday(?)
+    GROUP BY user_id, activity_type, verification_status
+  `).all(...params)) {
+    const summary = evidence.get(activity.user_id)
+    summary.activitiesByType[activity.activity_type] = (summary.activitiesByType[activity.activity_type] || 0) + activity.count
+    summary.trackedActivityCount += activity.count
+    if (activity.verification_status === 'verified') summary.verifiedActivityCount += activity.count
+  }
+  for (const chat of db.prepare(`
+    SELECT sender_id AS user_id, COUNT(*) AS count
+    FROM chat_messages
+    WHERE sender_id IN (${placeholders})
+      AND julianday(created_at) >= julianday(?) AND julianday(created_at) < julianday(?)
+    GROUP BY sender_id
+  `).all(...params)) {
+    evidence.get(chat.user_id).classChatMessages = chat.count
+  }
+  for (const turn of db.prepare(`
+    SELECT conversation.user_id, message.role, COUNT(*) AS count
+    FROM messages message JOIN conversations conversation ON conversation.id = message.conversation_id
+    WHERE conversation.user_id IN (${placeholders})
+      AND julianday(message.created_at) >= julianday(?) AND julianday(message.created_at) < julianday(?)
+    GROUP BY conversation.user_id, message.role
+  `).all(...params)) {
+    if (turn.role === 'user') evidence.get(turn.user_id).tutorQuestions = turn.count
+    if (turn.role === 'assistant') evidence.get(turn.user_id).tutorReplies = turn.count
+  }
+  for (const overview of db.prepare(`
+    SELECT event.user_id, overview.overview_text
+    FROM activity_ai_overviews overview
+    JOIN learner_activity_events event ON event.id = overview.activity_event_id
+    WHERE event.user_id IN (${placeholders})
+      AND julianday(event.created_at) >= julianday(?) AND julianday(event.created_at) < julianday(?)
+      AND overview.status = 'ready' AND overview.overview_text != ''
+    ORDER BY overview.updated_at DESC, overview.id DESC
+  `).all(...params)) {
+    const summary = evidence.get(overview.user_id)
+    if (!summary.aiOverview) summary.aiOverview = overview.overview_text
+  }
+  return evidence
+}
+
 export function calculateRewardPeriod(db, periodId, now = new Date()) {
   const period = db.prepare('SELECT * FROM reward_periods WHERE id = ?').get(periodId)
   if (!period) throw Object.assign(new Error('Reward period not found.'), { status: 404 })
@@ -67,6 +126,7 @@ export function calculateRewardPeriod(db, periodId, now = new Date()) {
   const periodStartMs = new Date(period.period_start).getTime()
   const periodLengthMs = new Date(period.period_end).getTime() - periodStartMs
   const previousStart = new Date(periodStartMs - periodLengthMs).toISOString()
+  const activityEvidence = activityEvidenceByStudent(db, students.map((student) => student.student_user_id), period.period_start, period.period_end)
   const currentAverages = averageByStudent(classAttempts(db, period.class_id, period.period_start, period.period_end))
   const previousAverages = averageByStudent(classAttempts(db, period.class_id, previousStart, period.period_start))
   const attendanceByStudent = new Map()
@@ -137,6 +197,7 @@ export function calculateRewardPeriod(db, periodId, now = new Date()) {
       excellenceScore: currentAssessment,
       excellenceEligible: currentAssessment !== null,
       progressEligible: improvement !== null && improvement > 0,
+      activityEvidence: activityEvidence.get(student.student_user_id),
       contributedCoins: db.prepare(`
         SELECT COALESCE(SUM(coin_units), 0) AS coins FROM reward_contributions
         WHERE period_id = ? AND student_user_id = ? AND status = 'confirmed'
@@ -176,9 +237,9 @@ export function calculateRewardPeriod(db, periodId, now = new Date()) {
     complete,
     actuals,
     targetChecks: targetResult.checks,
-    indicators: scores.map(({ student_user_id, display_name, score, indicators, coverageWeight, complete: evidenceComplete, missingIndicators, improvementScore, excellenceScore, excellenceEligible, progressEligible, contributedCoins }) => ({
+    indicators: scores.map(({ student_user_id, display_name, score, indicators, coverageWeight, complete: evidenceComplete, missingIndicators, improvementScore, excellenceScore, excellenceEligible, progressEligible, contributedCoins, activityEvidence }) => ({
       studentId: student_user_id, displayName: display_name, score, indicators, coverageWeight, evidenceComplete,
-      missingIndicators, improvementScore, excellenceScore, excellenceEligible, progressEligible, contributedCoins,
+      missingIndicators, improvementScore, excellenceScore, excellenceEligible, progressEligible, contributedCoins, activityEvidence,
     })),
     distribution,
   }
