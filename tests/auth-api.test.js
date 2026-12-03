@@ -72,6 +72,7 @@ test('auth routes, video search, and SPA links work without optional providers',
       CHAT_ICE_TURN_SHARED_SECRET: 'test-turn-shared-secret',
       OCR_API_URL: `http://127.0.0.1:${ocrPort}/extract`,
       TIMED_CAT_MAINTENANCE_INTERVAL_MS: '50',
+      PERSONAL_ASSESSMENT_MAINTENANCE_INTERVAL_MS: '50',
       ACTIVITY_ANALYSIS_WORKER_INTERVAL_MS: '300000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -225,6 +226,9 @@ test('auth routes, video search, and SPA links work without optional providers',
     })
     assert.equal(invalidActivity.status, 400)
     const registerUser = async (email, role) => {
+      const rateLimitDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+      rateLimitDatabase.prepare("DELETE FROM rate_limits WHERE bucket = 'auth'").run()
+      rateLimitDatabase.close()
       const response = await apiRequest('/auth/register', '', 'POST', { email, password: 'secure-test-password', displayName: role, role })
       assert.equal(response.status, 201)
       const payload = await response.json()
@@ -236,10 +240,111 @@ test('auth routes, video search, and SPA links work without optional providers',
     }
 
     const teacher = await registerUser('teacher@example.test', 'teacher')
+    const otherTeacher = await registerUser('other-teacher@example.test', 'teacher')
     const parent = await registerUser('parent@example.test', 'parent')
     const administrator = await registerUser('school-admin@example.test', 'student')
     const unlinkedStudent = await registerUser('unlinked-student@example.test', 'student')
     const classmate = await registerUser('classmate@example.test', 'student')
+    const practiceDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    practiceDatabase.prepare('INSERT INTO subjects (id, user_id, name) VALUES (?, ?, ?)')
+      .run('phase-2-practice-subject', account.user.id, 'Phase Two Practice')
+    practiceDatabase.prepare(`
+      INSERT INTO assessments (id, user_id, subject_id, title, topic, difficulty, duration_minutes, questions_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      'phase-2-practice-assessment',
+      account.user.id,
+      'phase-2-practice-subject',
+      'Reliability practice',
+      'Expiry and recovery',
+      'Intermediate',
+      1,
+      JSON.stringify([
+        { prompt: 'Which saved answer is correct?', options: ['Wrong', 'Right'], answer: 1, explanation: 'The second answer is correct.' },
+        { prompt: 'Which fallback answer is correct?', options: ['Right', 'Wrong'], answer: 0, explanation: 'The first answer is correct.' },
+      ]),
+    )
+    practiceDatabase.prepare(`
+      INSERT INTO attempts (id, assessment_id, user_id, answers_json, total, started_at)
+      VALUES (?, ?, ?, ?, ?, datetime('now', '-30 seconds'))
+    `).run('phase-2-practice-attempt', 'phase-2-practice-assessment', account.user.id, '{"0":1}', 2)
+    practiceDatabase.close()
+
+    const practiceList = await apiRequest('/assessments', sessionCookie)
+    assert.equal(practiceList.status, 200)
+    assert.equal((await practiceList.json()).assessments.find((item) => item.id === 'phase-2-practice-assessment').has_active_attempt, 1)
+    const privateAssessment = await apiRequest('/assessments/phase-2-practice-assessment', sessionCookie)
+    const privateAssessmentPayload = await privateAssessment.json()
+    assert.equal(privateAssessment.status, 200)
+    assert.equal('questions_json' in privateAssessmentPayload.assessment, false)
+    assert.equal(privateAssessmentPayload.assessment.questions.some((question) => 'answer' in question), false)
+    const resumedPractice = await apiRequest('/assessments/phase-2-practice-assessment/attempts', sessionCookie, 'POST')
+    assert.equal(resumedPractice.status, 200)
+    const resumedPayload = await resumedPractice.json()
+    assert.equal(resumedPayload.attempt.id, 'phase-2-practice-attempt')
+    assert.deepEqual(resumedPayload.attempt.answers, { 0: 1 })
+    assert.deepEqual(resumedPayload.attempt.questions.map((question) => question.prompt), ['Which saved answer is correct?', 'Which fallback answer is correct?'])
+    assert.equal(resumedPayload.attempt.questions.some((question) => 'answer' in question), false)
+    assert.equal((await apiRequest('/attempts/phase-2-practice-attempt', unlinkedStudent.cookie, 'PATCH', { answers: { 0: 1, 1: 0 } })).status, 404)
+    assert.equal((await apiRequest('/attempts/phase-2-practice-attempt', sessionCookie, 'PATCH', { answers: { 0: 1, 1: 0 } })).status, 200)
+
+    const expirePracticeDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    expirePracticeDatabase.prepare("UPDATE attempts SET started_at = datetime('now', '-2 minutes') WHERE id = ?")
+      .run('phase-2-practice-attempt')
+    expirePracticeDatabase.close()
+    const expiredSubmission = await apiRequest('/attempts/phase-2-practice-attempt/submit', sessionCookie, 'POST')
+    assert.equal(expiredSubmission.status, 200)
+    const expiredPayload = await expiredSubmission.json()
+    assert.equal(expiredPayload.submissionReason, 'time_expired')
+    assert.equal(expiredPayload.score, 2)
+    assert.deepEqual(expiredPayload.review.map((item) => item.selected), [1, 0])
+    const duplicateSubmission = await apiRequest('/attempts/phase-2-practice-attempt/submit', sessionCookie, 'POST')
+    assert.equal(duplicateSubmission.status, 200)
+    assert.equal((await duplicateSubmission.json()).submissionReason, 'time_expired')
+    const persistedPracticeDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+    const persistedPractice = persistedPracticeDatabase.prepare(`
+      SELECT submitted_at, submission_reason, answers_json, score
+      FROM attempts WHERE id = ?
+    `).get('phase-2-practice-attempt')
+    persistedPracticeDatabase.close()
+    assert.ok(persistedPractice.submitted_at)
+    assert.equal(persistedPractice.submission_reason, 'time_expired')
+    assert.equal(persistedPractice.score, 2)
+    assert.deepEqual(JSON.parse(persistedPractice.answers_json), { 0: 1, 1: 0 })
+
+    const randomizedPracticeDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    randomizedPracticeDatabase.prepare(`
+      INSERT INTO assessments (id, user_id, subject_id, title, topic, difficulty, duration_minutes, questions_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `).run('phase-3-random-practice', account.user.id, 'phase-2-practice-subject', 'Randomized practice', 'Stable form', 'Intermediate', 20, JSON.stringify([
+      { prompt: 'Choose a blue item.', options: ['Red', 'Green', 'Blue', 'Yellow'], answer: 2, explanation: 'Blue is correct.' },
+      { prompt: 'Choose a warm item.', options: ['Warm', 'Cold', 'Wet', 'Dry'], answer: 0, explanation: 'Warm is correct.' },
+    ]))
+    randomizedPracticeDatabase.close()
+    const randomPracticeStart = await apiRequest('/assessments/phase-3-random-practice/attempts', sessionCookie, 'POST')
+    assert.equal(randomPracticeStart.status, 201)
+    const randomPracticeAttempt = (await randomPracticeStart.json()).attempt
+    assert.equal(randomPracticeAttempt.questions.length, 2)
+    assert.equal(randomPracticeAttempt.questions.some((question) => 'answer' in question), false)
+    const repeatedRandomPracticeStart = await apiRequest('/assessments/phase-3-random-practice/attempts', sessionCookie, 'POST')
+    const repeatedRandomPractice = (await repeatedRandomPracticeStart.json()).attempt
+    assert.equal(repeatedRandomPractice.id, randomPracticeAttempt.id)
+    assert.deepEqual(repeatedRandomPractice.questions, randomPracticeAttempt.questions)
+    const rightAnswers = Object.fromEntries(randomPracticeAttempt.questions.map((question, index) => [
+      String(index),
+      question.options.indexOf(question.prompt.includes('blue') ? 'Blue' : 'Warm'),
+    ]))
+    assert.equal((await apiRequest(`/attempts/${randomPracticeAttempt.id}`, sessionCookie, 'PATCH', { answers: rightAnswers })).status, 200)
+    const randomPracticeResult = await apiRequest(`/attempts/${randomPracticeAttempt.id}/submit`, sessionCookie, 'POST')
+    assert.equal((await randomPracticeResult.json()).score, 2)
+    const randomizedPracticePersisted = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+    const randomForm = randomizedPracticePersisted.prepare('SELECT form_json FROM attempts WHERE id = ?').get(randomPracticeAttempt.id)
+    assert.ok(randomForm.form_json)
+    assert.equal(randomizedPracticePersisted.prepare("SELECT COUNT(*) AS count FROM assessment_versions WHERE assessment_type = 'personal' AND assessment_id = ?").get('phase-3-random-practice').count, 1)
+    randomizedPracticePersisted.close()
+    const cleanupPracticeDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    cleanupPracticeDatabase.prepare('DELETE FROM assessments WHERE id IN (?, ?)').run('phase-2-practice-assessment', 'phase-3-random-practice')
+    cleanupPracticeDatabase.close()
     assert.equal(teacher.role, 'teacher')
     assert.equal(parent.role, 'parent')
     assert.equal((await apiRequest(`/laboratories/sessions/${labSessionId}`, classmate.cookie)).status, 404)
@@ -273,10 +378,76 @@ test('auth routes, video search, and SPA links work without optional providers',
       taskType: 'revision', title: 'Review fractions', details: { durationMinutes: 15 },
     })
     assert.equal(taskResponse.status, 201)
-    const syncResponse = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
-      deviceId: 'test-device', operation: 'upsert', entityType: 'task', entityId: 'local-task-1', payload: { title: 'Offline revision' },
-    })
+    const studyTaskResponse = await apiRequest('/tasks', sessionCookie, 'POST', { title: 'Offline completion test' })
+    assert.equal(studyTaskResponse.status, 201)
+    const { task: studyTask } = await studyTaskResponse.json()
+    assert.equal(studyTask.revision, 1)
+    const syncRequest = {
+      syncId: 'offline-task-sync-001',
+      deviceId: 'test-device',
+      operation: 'set_completed',
+      entityType: 'task',
+      entityId: studyTask.id,
+      baseRevision: 1,
+      payload: { completed: true },
+    }
+    const syncResponse = await apiRequest('/intelligence/sync', sessionCookie, 'POST', syncRequest)
     assert.equal(syncResponse.status, 202)
+    assert.deepEqual((await syncResponse.json()).operation, {
+      syncId: syncRequest.syncId, status: 'applied', serverRevision: 2, conflict: null,
+    })
+    const syncRetry = await apiRequest('/intelligence/sync', sessionCookie, 'POST', syncRequest)
+    assert.equal((await syncRetry.json()).operation.serverRevision, 2)
+    const syncedTaskResponse = await apiRequest('/tasks', sessionCookie)
+    const syncedTask = (await syncedTaskResponse.json()).tasks.find(({ id }) => id === studyTask.id)
+    assert.equal(syncedTask.completed, 1)
+    assert.equal(syncedTask.revision, 2)
+
+    const staleSyncRequest = {
+      ...syncRequest,
+      syncId: 'offline-task-sync-002',
+      baseRevision: 1,
+      payload: { completed: false },
+    }
+    const conflictResponse = await apiRequest('/intelligence/sync', sessionCookie, 'POST', staleSyncRequest)
+    const conflictOperation = (await conflictResponse.json()).operation
+    assert.equal(conflictResponse.status, 202)
+    assert.equal(conflictOperation.status, 'conflict')
+    assert.equal(conflictOperation.conflict.current.revision, 2)
+    assert.equal((await apiRequest('/intelligence/sync', classmate.cookie)).status, 200)
+    assert.deepEqual((await (await apiRequest('/intelligence/sync', classmate.cookie)).json()).operations, [])
+    assert.equal((await apiRequest('/intelligence/sync', classmate.cookie, 'POST', syncRequest)).status, 409)
+
+    const differentPayloadRetry = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
+      ...syncRequest, payload: { completed: false },
+    })
+    assert.equal(differentPayloadRetry.status, 409)
+    const resolvedSync = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
+      ...staleSyncRequest,
+      syncId: 'offline-task-sync-003',
+      baseRevision: 2,
+    })
+    assert.equal((await resolvedSync.json()).operation.status, 'applied')
+    assert.equal((await (await apiRequest('/tasks', sessionCookie)).json()).tasks.find(({ id }) => id === studyTask.id).revision, 3)
+    const onlineTaskUpdate = await apiRequest(`/tasks/${studyTask.id}`, sessionCookie, 'PATCH', { completed: true })
+    assert.equal((await onlineTaskUpdate.json()).task.revision, 4)
+    const staleAfterOnlineEdit = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
+      ...syncRequest,
+      syncId: 'offline-task-sync-004',
+      baseRevision: 3,
+      payload: { completed: false },
+    })
+    const staleAfterOnlineEditOperation = (await staleAfterOnlineEdit.json()).operation
+    assert.equal(staleAfterOnlineEditOperation.status, 'conflict')
+    assert.equal(staleAfterOnlineEditOperation.conflict.current.revision, 4)
+    const unsupportedSync = await apiRequest('/intelligence/sync', sessionCookie, 'POST', {
+      ...syncRequest,
+      syncId: 'offline-payment-sync',
+      entityType: 'payment',
+      entityId: 'payment-record',
+    })
+    assert.equal(unsupportedSync.status, 400)
+    assert.match((await unsupportedSync.json()).error, /online-only/i)
     assert.equal((await apiRequest('/intelligence/profile', sessionCookie)).status, 200)
     assert.equal((await apiRequest('/privacy/export', sessionCookie)).status, 200)
     const classmateContext = await apiRequest('/companion/context', classmate.cookie)
@@ -455,7 +626,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '043')
+    assert.equal(superAdminOverview.operations.schemaVersion, '049')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -491,6 +662,13 @@ test('auth routes, video search, and SPA links work without optional providers',
       role: 'not-a-role',
     })
     assert.equal(invalidMembershipRole.status, 400)
+    const financeScopeDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const additionalFinanceMembership = financeScopeDatabase.prepare("UPDATE institution_memberships SET role = 'finance_officer' WHERE institution_id = 'default-tutor-community' AND user_id = ?")
+      .run(administrator.user.id)
+    assert.equal(additionalFinanceMembership.changes, 1)
+    financeScopeDatabase.close()
+    assert.equal((await apiRequest('/finance/overview', administrator.cookie)).status, 400)
+    assert.equal((await apiRequest(`/finance/overview?institutionId=${institutionId}`, administrator.cookie)).status, 200)
     const authRateLimitDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     authRateLimitDatabase.prepare("DELETE FROM rate_limits WHERE bucket = 'auth'").run()
     authRateLimitDatabase.close()
@@ -794,7 +972,9 @@ test('auth routes, video search, and SPA links work without optional providers',
       .run(expiringAssignment.id, account.user.id)
     expiredDraftDatabase.close()
     assert.equal((await apiRequest(`/assignments/${expiringAssignment.id}/submissions/draft`, sessionCookie, 'PATCH', { content: 'Too late' })).status, 409)
-    assert.equal((await apiRequest(`/assignments/${expiringAssignment.id}/submissions`, sessionCookie, 'POST', { content: 'Too late' })).status, 409)
+    const lateTimedSubmission = await apiRequest(`/assignments/${expiringAssignment.id}/submissions`, sessionCookie, 'POST', { content: 'Too late' })
+    assert.equal(lateTimedSubmission.status, 200)
+    assert.equal((await lateTimedSubmission.json()).submission.submission_reason, 'time_expired')
     const portfolioImageResponse = await uploadAsset(sessionCookie, 'prototype-photo.jpg', 'image/jpeg', Buffer.from([255, 216, 255, 0]))
     assert.equal(portfolioImageResponse.status, 201)
     const portfolioImage = (await portfolioImageResponse.json()).asset
@@ -893,6 +1073,13 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(statementPayload.accounts.length, 1)
     assert.equal(statementPayload.accounts[0].assessed_minor, 250000)
     assert.match(statementPayload.accounts[0].category_name, /2026-11.*November tuition/)
+    assert.equal((await apiRequest('/billing/overview', sessionCookie)).status, 400)
+    assert.equal((await apiRequest('/billing/payments', sessionCookie, 'POST', {
+      feeAccountId: statementPayload.accounts[0].id,
+      feeCategoryId: statementPayload.accounts[0].fee_category_id,
+      amountMinor: 1000,
+      phoneNumber: '0712345678',
+    })).status, 400)
     const classmateStatement = await apiRequest(`/billing/overview?institutionId=${institutionId}`, classmate.cookie)
     assert.equal((await classmateStatement.json()).accounts.length, 2)
     const extraAccountDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
@@ -980,6 +1167,8 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(commandCentreResponse.status, 200)
     const commandCentre = await commandCentreResponse.json()
     assert.equal(commandCentre.summary.assignedClasses, assignedClasses.length)
+    assert.equal(commandCentre.summary.supportPromptCount, 0)
+    assert.deepEqual(commandCentre.supportPrompts, [])
     const commandCentreDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     const expectedAssignedLearners = commandCentreDatabase.prepare(`
       SELECT COUNT(DISTINCT learner.user_id) AS count
@@ -1286,41 +1475,143 @@ test('auth routes, video search, and SPA links work without optional providers',
     const createdCatPayload = await createdCat.json()
     assert.equal(createdCat.status, 201, JSON.stringify(createdCatPayload))
     const catId = createdCatPayload.assessment.id
+    const questionBank = await apiRequest('/assessment-questions', teacher.cookie)
+    assert.equal(questionBank.status, 200)
+    assert.equal((await questionBank.json()).questions.filter((item) => item.prompt.startsWith('Question ')).length >= 3, true)
+    assert.equal((await apiRequest('/assessment-questions', sessionCookie)).status, 403)
     const studentCats = await apiRequest('/student/class-cats', sessionCookie)
     assert.equal((await studentCats.json()).assessments[0].state, 'available')
     const unlinkedCats = await apiRequest('/student/class-cats', unlinkedStudent.cookie)
     assert.equal(unlinkedCats.status, 403)
     const startedCat = await apiRequest(`/class-cats/${catId}/start`, sessionCookie, 'POST')
     assert.equal(startedCat.status, 201)
-    const attemptId = (await startedCat.json()).attempt.id
+    const startedCatPayload = await startedCat.json()
+    const attemptId = startedCatPayload.attempt.id
+    assert.equal('form_json' in startedCatPayload.attempt, false)
+    assert.equal('answer' in startedCatPayload.attempt, false)
     const activeCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
     const activeCatPayload = await activeCat.json()
     assert.equal(activeCatPayload.assessment.questions.length, 3)
     assert.equal('answer' in activeCatPayload.assessment.questions[0], false)
-    const savedCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie, 'PATCH', { answers: { '0': 1, '1': 0, '2': 3 } })
+    assert.equal(activeCatPayload.attempt.integrity.status, 'verified')
+    assert.equal(activeCatPayload.attempt.integrity.coverage, 'in_progress')
+    assert.deepEqual(activeCatPayload.attempt.integrity.events.map((event) => event.eventType), ['attempt_started'])
+    assert.equal((await apiRequest(`/class-cat-attempts/${attemptId}`, classmate.cookie)).status, 404)
+    const resumedCat = await apiRequest(`/class-cats/${catId}/start`, sessionCookie, 'POST')
+    assert.equal((await resumedCat.json()).attempt.id, attemptId)
+    const resumedCatForm = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
+    assert.deepEqual((await resumedCatForm.json()).assessment.questions, activeCatPayload.assessment.questions)
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts`, otherTeacher.cookie)).status, 403)
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}`, teacher.cookie)).status, 409)
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts`, sessionCookie)).status, 403)
+    const expectedAnswerByPrompt = {
+      'Question one?': 'B',
+      'Question two?': 'A',
+      'Question three?': 'D',
+    }
+    const savedAnswers = Object.fromEntries(activeCatPayload.assessment.questions.map((question, index) => [
+      String(index),
+      question.options.indexOf(expectedAnswerByPrompt[question.prompt]),
+    ]))
+    const savedCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie, 'PATCH', { answers: savedAnswers })
     assert.equal(savedCat.status, 200)
+    const savedCatTrail = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie).then((response) => response.json())
+    assert.ok(savedCatTrail.attempt.integrity.events.some((event) => event.eventType === 'answer_saved'))
+    assert.equal(JSON.stringify(savedCatTrail.attempt.integrity.events).includes('Question one?'), false)
     const database = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     database.prepare("UPDATE timed_class_attempts SET started_at = datetime('now', '-31 minutes') WHERE id = ?").run(attemptId)
     database.close()
     let markedInBackground = null
     for (let attempt = 0; attempt < 50; attempt += 1) {
       const markedDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
-      markedInBackground = markedDatabase.prepare('SELECT submitted_at, score FROM timed_class_attempts WHERE id = ?').get(attemptId)
+      markedInBackground = markedDatabase.prepare('SELECT submitted_at, score, original_score FROM timed_class_attempts WHERE id = ?').get(attemptId)
       markedDatabase.close()
       if (markedInBackground.submitted_at) break
       await new Promise((resolve) => setTimeout(resolve, 100))
     }
     assert.ok(markedInBackground.submitted_at)
     assert.equal(markedInBackground.score, 3)
+    assert.equal(markedInBackground.original_score, 3)
     const autoMarkedCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
     const markedCatPayload = await autoMarkedCat.json()
     const markedAttempt = markedCatPayload.attempt
     assert.ok(markedAttempt.submittedAt)
     assert.equal(markedAttempt.score, 3)
-    assert.equal(markedCatPayload.assessment.questions[0].answer, 1)
+    assert.equal(markedCatPayload.attempt.integrity.status, 'verified')
+    assert.equal(markedCatPayload.attempt.integrity.coverage, 'complete')
+    assert.ok(markedCatPayload.attempt.integrity.events.some((event) => event.eventType === 'attempt_timed_out'))
+    assert.equal(markedCatPayload.attempt.integrity.events.some((event) => event.eventType === 'attempt_submitted'), false)
+    assert.match(markedCatPayload.attempt.integrity.limitations, /do not prove misconduct/)
+    assert.ok(markedCatPayload.assessment.questions[0].answer !== undefined)
+    const teacherCatAttempts = await apiRequest(`/class-cats/${catId}/attempts`, teacher.cookie)
+    assert.equal(teacherCatAttempts.status, 200)
+    assert.equal((await teacherCatAttempts.json()).attempts[0].score, 3)
+    const teacherCatReview = await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}`, teacher.cookie)
+    assert.equal(teacherCatReview.status, 200)
+    const teacherCatReviewPayload = await teacherCatReview.json()
+    assert.equal(teacherCatReviewPayload.review.length, 3)
+    assert.equal(teacherCatReviewPayload.review.every((item) => item.correct), true)
+    assert.equal(teacherCatReviewPayload.integrity.status, 'verified')
+    assert.ok(teacherCatReviewPayload.integrity.events.some((event) => event.eventType === 'teacher_reviewed'))
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}`, otherTeacher.cookie)).status, 403)
+    const createdAppeal = await apiRequest(`/class-cat-attempts/${attemptId}/appeal`, sessionCookie, 'POST', {
+      reason: 'Please check the last response.',
+    })
+    assert.equal(createdAppeal.status, 201)
+    const appealId = (await createdAppeal.json()).appeal.id
+    const studentAppealTrail = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie).then((response) => response.json())
+    assert.ok(studentAppealTrail.attempt.integrity.events.some((event) => event.eventType === 'appeal_opened'))
+    assert.equal((await apiRequest('/assessment-appeals/mine', sessionCookie).then((response) => response.json())).appeals.length, 1)
+    assert.equal((await apiRequest('/assessment-appeals/mine', classmate.cookie).then((response) => response.json())).appeals.length, 0)
+    assert.equal((await apiRequest('/assessment-appeals', teacher.cookie).then((response) => response.json())).appeals.length, 1)
+    assert.equal((await apiRequest(`/assessment-appeals/${appealId}`, otherTeacher.cookie, 'POST', { status: 'declined', resolution: 'Not your class.' })).status, 403)
+    const reviewAppeal = await apiRequest(`/assessment-appeals/${appealId}`, teacher.cookie, 'POST', {
+      status: 'under_review',
+      resolution: 'Checking the submitted work.',
+    })
+    assert.equal(reviewAppeal.status, 200)
+    const pendingAppealTrail = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie).then((response) => response.json())
+    assert.equal(pendingAppealTrail.attempt.score, 3)
+    assert.ok(pendingAppealTrail.attempt.integrity.events.some((event) => event.eventType === 'appeal_decision' && event.details.status === 'under_review'))
+    const resolveAppeal = await apiRequest(`/assessment-appeals/${appealId}`, teacher.cookie, 'POST', {
+      status: 'resolved',
+      revisionScore: 2,
+      resolution: 'One response was mis-keyed.',
+    })
+    assert.equal(resolveAppeal.status, 200)
+    const finalReview = await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}`, teacher.cookie)
+    const finalReviewPayload = await finalReview.json()
+    const finalReviewAttempt = finalReviewPayload.attempt
+    assert.equal(finalReviewAttempt.originalScore, 3)
+    assert.equal(finalReviewAttempt.revisedScore, 2)
+    assert.equal(finalReviewPayload.integrity.status, 'verified')
+    assert.equal(finalReviewPayload.integrity.events.filter((event) => event.eventType === 'appeal_decision').length, 2)
+    const revisedCatSummary = (await apiRequest('/student/class-cats', sessionCookie).then((response) => response.json())).assessments
+      .find((assessment) => assessment.id === catId)
+    assert.equal(revisedCatSummary.score, 2)
+    const appealDecisionsDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+    assert.equal(appealDecisionsDatabase.prepare('SELECT COUNT(*) AS count FROM assessment_appeal_decisions WHERE appeal_id = ?').get(appealId).count, 2)
+    const revisedMarks = appealDecisionsDatabase.prepare('SELECT score, original_score, revised_score FROM timed_class_attempts WHERE id = ?').get(attemptId)
+    appealDecisionsDatabase.close()
+    assert.deepEqual({ ...revisedMarks }, { score: 3, original_score: 3, revised_score: 2 })
     const duplicateSubmit = await apiRequest(`/class-cat-attempts/${attemptId}/submit`, sessionCookie, 'POST')
     assert.equal(duplicateSubmit.status, 200)
     assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie).then((response) => response.json())).assessments[0].completed_attempts, 1)
+    const eventDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.throws(
+      () => eventDatabase.prepare('UPDATE assessment_attempt_events SET details_json = ? WHERE attempt_id = ? AND sequence_no = 1').run('{}', attemptId),
+      /append-only/,
+    )
+    assert.throws(
+      () => eventDatabase.prepare('DELETE FROM assessment_attempt_events WHERE attempt_id = ? AND sequence_no = 1').run(attemptId),
+      /append-only/,
+    )
+    eventDatabase.exec('DROP TRIGGER assessment_attempt_events_no_update')
+    eventDatabase.prepare('UPDATE assessment_attempt_events SET details_json = ? WHERE attempt_id = ? AND sequence_no = 1')
+      .run(JSON.stringify({ altered: true }), attemptId)
+    eventDatabase.close()
+    const alteredTrail = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie).then((response) => response.json())
+    assert.equal(alteredTrail.attempt.integrity.status, 'tampered')
     assert.equal((await apiRequest(`/class-cats/${catId}/start`, unlinkedStudent.cookie, 'POST')).status, 403)
     const circuitImageResponse = await uploadAsset(teacher.cookie, 'circuit.png', 'image/png', Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, 0]))
     assert.equal(circuitImageResponse.status, 201)
@@ -1345,13 +1636,33 @@ test('auth routes, video search, and SPA links work without optional providers',
     const mixedAttemptId = (await mixedAttemptResponse.json()).attempt.id
     const mixedAttempt = await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie)
     const mixedAttemptPayload = await mixedAttempt.json()
-    assert.deepEqual(mixedAttemptPayload.assessment.questions.map((question) => question.type), ['matching', 'true-false', 'short-answer'])
-    assert.equal('answer' in mixedAttemptPayload.assessment.questions[0].pairs[0], false)
+    assert.deepEqual(mixedAttemptPayload.assessment.questions.map((question) => question.type).sort(), ['matching', 'short-answer', 'true-false'])
+    const mixedQuestions = mixedAttemptPayload.assessment.questions
+    const matchingIndex = mixedQuestions.findIndex((question) => question.type === 'matching')
+    assert.equal(mixedQuestions[matchingIndex].pairs.some((pair) => 'answer' in pair), false)
+    const mixedAnswers = Object.fromEntries(mixedQuestions.map((question, index) => [
+      String(index),
+      question.type === 'matching'
+        ? question.pairs.map((pair) => question.options.indexOf(pair.prompt === 'Symbol A' ? 'Resistor' : 'Switch'))
+        : question.type === 'true-false' ? true : 'ohm',
+    ]))
     assert.equal((await apiRequest(`/learning-assets/${circuitImage.id}`, sessionCookie)).status, 200)
-    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: { '0': 'wrong', '1': true, '2': 'ohm' } })).status, 400)
-    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: { '0': [0, 2], '1': true, '2': 'OHM' } })).status, 200)
+    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: { [matchingIndex]: 'wrong' } })).status, 400)
+    assert.equal((await apiRequest(`/class-cat-attempts/${mixedAttemptId}`, sessionCookie, 'PATCH', { answers: mixedAnswers })).status, 200)
     const mixedCatResult = await apiRequest(`/class-cat-attempts/${mixedAttemptId}/submit`, sessionCookie, 'POST')
     assert.equal((await mixedCatResult.json()).score, 3)
+    const retainedAttemptResponse = await apiRequest(`/class-cats/${mixedCat.id}/start`, classmate.cookie, 'POST')
+    assert.equal(retainedAttemptResponse.status, 201)
+    const retainedAttemptId = (await retainedAttemptResponse.json()).attempt.id
+    const retentionDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.equal(retentionDatabase.prepare('SELECT COUNT(*) AS count FROM assessment_attempt_events WHERE attempt_id = ?').get(retainedAttemptId).count, 1)
+    assert.throws(
+      () => retentionDatabase.prepare('DELETE FROM assessment_attempt_events WHERE attempt_id = ?').run(retainedAttemptId),
+      /append-only/,
+    )
+    retentionDatabase.prepare('DELETE FROM timed_class_attempts WHERE id = ?').run(retainedAttemptId)
+    assert.equal(retentionDatabase.prepare('SELECT COUNT(*) AS count FROM assessment_attempt_events WHERE attempt_id = ?').get(retainedAttemptId).count, 0)
+    retentionDatabase.close()
 
     const progressDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     progressDatabase.prepare('INSERT INTO subjects (id, user_id, name) VALUES (?, ?, ?)').run('progress-subject', account.user.id, 'Mathematics')
@@ -1382,6 +1693,8 @@ test('auth routes, video search, and SPA links work without optional providers',
     `).run('support-mastery', account.user.id, 'progress-subject', 'support-topic', 22, 1)
     progressDatabase.close()
 
+    const singleAttemptSupport = await apiRequest('/teacher/command-centre', teacher.cookie).then((response) => response.json())
+    assert.equal(singleAttemptSupport.summary.supportPromptCount, 0)
     assert.equal((await apiRequest('/learning/plan', '')).status, 401)
     const learningPlanResponse = await apiRequest('/learning/plan', sessionCookie)
     assert.equal(learningPlanResponse.status, 200)
@@ -1392,16 +1705,40 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(blockedRecommendation.prerequisite.topic, 'Number sense')
     assert.equal(blockedRecommendation.nextAction, 'Review Number sense first')
 
+    const repeatMasteryDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    repeatMasteryDatabase.prepare('UPDATE learner_mastery SET attempts = 3 WHERE id = ?').run('support-mastery')
+    repeatMasteryDatabase.close()
     const teacherProgress = await apiRequest(`/teacher/students/${account.user.id}/progress`, teacher.cookie)
     assert.equal(teacherProgress.status, 200)
     const learnerReport = await teacherProgress.json()
     assert.equal(learnerReport.learner.id, account.user.id)
     assert.equal(learnerReport.metrics.completedAssessments, 3)
-    assert.equal(learnerReport.metrics.averageScore, 91)
+    assert.equal(learnerReport.metrics.averageScore, 82)
     assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions practice'))
-    assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions CAT' && result.score === 3))
+    assert.ok(learnerReport.recentResults.some((result) => result.title === 'Fractions CAT' && result.score === 2))
     assert.ok(learnerReport.mastery.some((item) => item.topic === 'Fractions'))
     assert.equal((await apiRequest(`/teacher/students/${unlinkedStudent.user.id}/progress`, teacher.cookie)).status, 403)
+    const supportOverview = await apiRequest('/teacher/command-centre', teacher.cookie).then((response) => response.json())
+    assert.equal(supportOverview.summary.supportPromptCount, 1)
+    assert.equal(supportOverview.supportPrompts.length, 1)
+    assert.deepEqual({
+      studentUserId: supportOverview.supportPrompts[0].student_user_id,
+      classId: supportOverview.supportPrompts[0].class_id,
+      topic: supportOverview.supportPrompts[0].topic,
+      mastery: supportOverview.supportPrompts[0].mastery_score,
+      attempts: supportOverview.supportPrompts[0].attempts,
+    }, {
+      studentUserId: account.user.id,
+      classId: assignedClassId,
+      topic: 'Fraction operations',
+      mastery: 22,
+      attempts: 3,
+    })
+    assert.equal(supportOverview.supportPrompts[0].source, 'learner_mastery')
+    assert.match(supportOverview.supportPrompts[0].recommended_follow_up, /review recent work/i)
+    assert.equal('riskScore' in supportOverview.supportPrompts[0], false)
+    const otherTeacherSupport = await apiRequest('/teacher/command-centre', otherTeacher.cookie).then((response) => response.json())
+    assert.equal(otherTeacherSupport.supportPrompts.some((prompt) => prompt.student_user_id === account.user.id), false)
 
     const invitationResponse = await apiRequest('/guardian/invitations', sessionCookie, 'POST', {
       institutionId,
@@ -1419,7 +1756,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(parentProgress.status, 200)
     const guardianReport = await parentProgress.json()
     assert.equal(guardianReport.learner.id, account.user.id)
-    assert.equal(guardianReport.metrics.averageScore, 91)
+    assert.equal(guardianReport.metrics.averageScore, 82)
     assert.equal((await apiRequest(`/guardian/students/${unlinkedStudent.user.id}/progress`, parent.cookie)).status, 403)
 
     const parentRecipients = await apiRequest(`/teacher/parent-messages?classId=${classId}`, teacher.cookie)
@@ -1503,6 +1840,123 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(labReflection.status, 201)
     assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, sessionCookie, 'PATCH', { status: 'submitted' })).status, 200)
     assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, classmate.cookie)).status, 404)
+    const labSubmissionsResponse = await apiRequest(`/teacher/lab-assignments/${labAssignmentId}/submissions`, teacher.cookie)
+    assert.equal(labSubmissionsResponse.status, 200)
+    const labSubmission = (await labSubmissionsResponse.json()).submissions[0]
+    assert.equal(labSubmission.student_user_id, account.user.id)
+    assert.equal((await apiRequest(`/teacher/lab-assignments/${labAssignmentId}/submissions`, classmate.cookie)).status, 403)
+    assert.equal((await apiRequest(`/teacher/lab-evidence/${labSubmission.evidence_id}/review`, teacher.cookie, 'POST', {
+      decision: 'needs_revision',
+    })).status, 400)
+    const labRevision = await apiRequest(`/teacher/lab-evidence/${labSubmission.evidence_id}/review`, teacher.cookie, 'POST', {
+      decision: 'needs_revision', feedback: 'Explain why the endpoint colour changed.',
+    })
+    assert.equal(labRevision.status, 200)
+    const labVerified = await apiRequest(`/teacher/lab-evidence/${labSubmission.evidence_id}/review`, teacher.cookie, 'POST', {
+      decision: 'verified', feedback: 'Clear observation and conclusion.',
+    })
+    assert.equal(labVerified.status, 200)
+    const immutableLabReviews = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    const labReviewId = immutableLabReviews.prepare('SELECT id FROM teacher_lab_evidence_reviews WHERE evidence_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(labSubmission.evidence_id).id
+    assert.throws(() => immutableLabReviews.prepare('UPDATE teacher_lab_evidence_reviews SET feedback = ? WHERE id = ?')
+      .run('Changed history', labReviewId), /append-only/i)
+    assert.throws(() => immutableLabReviews.prepare('DELETE FROM teacher_lab_evidence_reviews WHERE id = ?')
+      .run(labReviewId), /append-only/i)
+    immutableLabReviews.close()
+    const reviewedLabSessions = await apiRequest('/laboratories/sessions', sessionCookie)
+    const reviewedLabEvidence = (await reviewedLabSessions.json()).sessions
+      .find((item) => item.id === assignedSessionId).evidence[0]
+    assert.equal(reviewedLabEvidence.evidence_status, 'verified')
+    assert.equal(reviewedLabEvidence.latest_review_feedback, 'Clear observation and conclusion.')
+    const verifiedPracticalEvidence = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.equal(verifiedPracticalEvidence.prepare(`SELECT COUNT(*) AS count FROM learner_evidence
+      WHERE user_id = ? AND evidence_type = 'practical' AND source_id = ? AND evidence_status = 'verified'`)
+      .get(account.user.id, assignedSessionId).count, 1)
+    verifiedPracticalEvidence.close()
+
+    const portfolioReviewImageResponse = await uploadAsset(sessionCookie, 'water-sample-photo.jpg', 'image/jpeg', Buffer.from([255, 216, 255, 1]))
+    assert.equal(portfolioReviewImageResponse.status, 201)
+    const portfolioReviewImage = (await portfolioReviewImageResponse.json()).asset
+    const portfolioReviewEntryResponse = await apiRequest('/portfolios', sessionCookie, 'POST', {
+      institutionId, title: 'Water quality study', description: 'Compared local water samples.',
+      reflection: 'I learned to control the test conditions.', assetIds: [portfolioReviewImage.id], submit: true,
+    })
+    assert.equal(portfolioReviewEntryResponse.status, 201)
+    const portfolioId = (await portfolioReviewEntryResponse.json()).portfolio.id
+    const teacherPortfolioQueue = await apiRequest(`/teacher/portfolio-reviews?classId=${classId}`, teacher.cookie)
+    assert.equal(teacherPortfolioQueue.status, 200)
+    const teacherPortfolio = (await teacherPortfolioQueue.json()).portfolios.find((item) => item.id === portfolioId)
+    assert.equal(teacherPortfolio.assets[0].id, portfolioReviewImage.id)
+    assert.equal((await apiRequest(`/learning-assets/${portfolioReviewImage.id}`, teacher.cookie)).status, 200)
+    assert.equal((await apiRequest(`/learning-assets/${portfolioReviewImage.id}`, unlinkedStudent.cookie)).status, 403)
+    const returnedPortfolio = await apiRequest(`/teacher/portfolios/${portfolioId}/review`, teacher.cookie, 'POST', {
+      classId, decision: 'needs_revision', feedback: 'Add a comparison of the sample measurements.',
+    })
+    assert.equal(returnedPortfolio.status, 200)
+    const returnedPortfolioForLearner = (await (await apiRequest('/portfolios', sessionCookie)).json()).portfolios
+      .find((item) => item.id === portfolioId)
+    assert.equal(returnedPortfolioForLearner.latest_review_feedback, 'Add a comparison of the sample measurements.')
+    const resubmittedPortfolio = await apiRequest(`/portfolios/${portfolioId}`, sessionCookie, 'PATCH', {
+      description: 'Compared local water samples and documented each measurement.',
+      submit: true,
+    })
+    assert.equal((await resubmittedPortfolio.json()).portfolio.status, 'submitted')
+    const verifiedPortfolio = await apiRequest(`/teacher/portfolios/${portfolioId}/review`, teacher.cookie, 'POST', {
+      classId, decision: 'verified', feedback: 'The comparison is complete.',
+    })
+    assert.equal((await verifiedPortfolio.json()).portfolio.status, 'verified')
+    const learnerPortfolio = (await (await apiRequest('/portfolios', sessionCookie)).json()).portfolios
+      .find((item) => item.id === portfolioId)
+    assert.equal(learnerPortfolio.latest_review_feedback, 'The comparison is complete.')
+    const portfolioEvidence = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.equal(portfolioEvidence.prepare(`SELECT COUNT(*) AS count FROM learner_evidence
+      WHERE user_id = ? AND evidence_type = 'portfolio' AND source_id = ? AND evidence_status = 'verified'`)
+      .get(account.user.id, portfolioId).count, 1)
+    const portfolioReviewId = portfolioEvidence.prepare('SELECT id FROM teacher_portfolio_reviews WHERE portfolio_id = ? ORDER BY rowid DESC LIMIT 1')
+      .get(portfolioId).id
+    assert.throws(() => portfolioEvidence.prepare('UPDATE teacher_portfolio_reviews SET feedback = ? WHERE id = ?')
+      .run('Changed history', portfolioReviewId), /append-only/i)
+    assert.throws(() => portfolioEvidence.prepare('DELETE FROM teacher_portfolio_reviews WHERE id = ?')
+      .run(portfolioReviewId), /append-only/i)
+    portfolioEvidence.close()
+
+    const actionRequestPayload = {
+      institutionId, classId, subjectUserId: account.user.id, actionType: 'create_study_task',
+      idempotencyKey: 'teacher-task-request-0001',
+      payload: { title: 'Review water quality notes', dueDate: '2026-12-20' },
+    }
+    const taskRequestResponse = await apiRequest('/agent/requests', teacher.cookie, 'POST', actionRequestPayload)
+    assert.equal(taskRequestResponse.status, 202)
+    const taskRequest = (await taskRequestResponse.json()).request
+    const duplicateTaskRequest = await apiRequest('/agent/requests', teacher.cookie, 'POST', actionRequestPayload)
+    assert.equal((await duplicateTaskRequest.json()).request.id, taskRequest.id)
+    assert.equal((await apiRequest(`/agent/requests/${taskRequest.id}/approve`, teacher.cookie, 'POST', {})).status, 403)
+    assert.equal((await apiRequest(`/agent/requests?institutionId=${institutionId}`, teacher.cookie)).status, 403)
+    const actionQueueResponse = await apiRequest(`/agent/requests?institutionId=${institutionId}`, administrator.cookie)
+    assert.equal(actionQueueResponse.status, 200)
+    assert.ok((await actionQueueResponse.json()).requests.some((item) => item.id === taskRequest.id))
+    assert.equal((await apiRequest(`/agent/requests?institutionId=${institutionId}`, sessionCookie)).status, 403)
+    const learnerTasksBeforeApproval = (await (await apiRequest('/tasks', sessionCookie)).json()).tasks
+    assert.equal(learnerTasksBeforeApproval.some((item) => item.title === 'Review water quality notes'), false)
+    const approvedTaskRequest = await apiRequest(`/agent/requests/${taskRequest.id}/approve`, administrator.cookie, 'POST', {})
+    assert.equal(approvedTaskRequest.status, 200)
+    const approvedTaskRequestRow = (await approvedTaskRequest.json()).request
+    assert.equal(approvedTaskRequestRow.status, 'executed')
+    assert.ok(JSON.parse(approvedTaskRequestRow.result_json).taskId)
+    const learnerTasksAfterApproval = (await (await apiRequest('/tasks', sessionCookie)).json()).tasks
+    assert.equal(learnerTasksAfterApproval.filter((item) => item.title === 'Review water quality notes').length, 1)
+    assert.equal((await apiRequest(`/agent/requests/${taskRequest.id}/approve`, administrator.cookie, 'POST', {})).status, 409)
+
+    const tutorConversationResponse = await apiRequest('/conversations', sessionCookie, 'POST', {})
+    assert.equal(tutorConversationResponse.status, 201)
+    const tutorConversationId = (await tutorConversationResponse.json()).conversation.id
+    const missingResearchContext = await apiRequest(`/conversations/${tutorConversationId}/messages`, sessionCookie, 'POST', {
+      content: 'Explain photosynthesis using my notes.',
+      useUploadedNotes: true,
+    })
+    assert.equal(missingResearchContext.status, 200)
+    assert.match((await missingResearchContext.json()).assistantMessage.content, /could not find a relevant passage/i)
 
     const invalidVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=a`, {
       headers: { Cookie: sessionCookie },

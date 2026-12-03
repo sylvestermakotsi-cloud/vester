@@ -36,3 +36,36 @@ export const groundedPrompt = (question, passages) => [
   '',
   ...passages.map((passage, index) => `[Source ${index + 1}] ${passage.title} (${passage.original_name}, chunk ${passage.chunk_index + 1}${passage.page_number ? `, page ${passage.page_number}` : ''})\n${passage.content}`),
 ].join('\n')
+
+export const verifyDocumentCitations = (answer, passages) => {
+  const citedIndexes = new Set(
+    [...answer.matchAll(/\[Source\s+(\d+)\]/gi)]
+      .map((match) => Number(match[1]))
+      .filter((index) => Number.isInteger(index) && index >= 1 && index <= passages.length),
+  )
+  if (!citedIndexes.size) {
+    return {
+      answer: 'I found relevant passages in your notes, but I could not produce a tutor response with a verifiable source citation. Please rephrase your question or ask about a specific topic.',
+      sources: [],
+    }
+  }
+  const citedSources = [...citedIndexes].sort((a, b) => a - b).map((index) => {
+    const passage = passages[index - 1]
+    return {
+      citation: `Source ${index}`,
+      documentId: passage.document_id,
+      title: passage.title,
+      fileName: passage.original_name,
+      chunkId: passage.chunk_id,
+      chunkIndex: passage.chunk_index,
+      pageNumber: passage.page_number,
+    }
+  })
+  const validatedAnswer = answer.replace(/\[Source\s+(\d+)\]/gi, (label, rawIndex) => {
+    const index = Number(rawIndex)
+    return citedIndexes.has(index) ? `[Source ${index}]` : ''
+  })
+  const references = citedSources.map((source) =>
+    `[${source.citation}] ${source.title} (${source.fileName}, passage ${source.chunkIndex + 1}${source.pageNumber ? `, page ${source.pageNumber}` : ''})`)
+  return { answer: `${validatedAnswer}\n\n**Sources**\n${references.join('\n')}`, sources: citedSources }
+}

@@ -4,10 +4,10 @@ import { readFileSync } from 'node:fs'
 import { existsSync } from 'node:fs'
 import { dirname, resolve, relative, isAbsolute, sep, extname, join, basename } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { randomBytes, randomUUID, scryptSync, timingSafeEqual, createHmac, createHash } from 'node:crypto'
+import { randomBytes, randomInt, randomUUID, scryptSync, timingSafeEqual, createHmac, createHash } from 'node:crypto'
 import { DatabaseSync } from 'node:sqlite'
 import { applyMigrations } from './migrations.js'
-import { groundedPrompt, retrieveDocumentPassages } from './document-retrieval.js'
+import { groundedPrompt, retrieveDocumentPassages, verifyDocumentCitations } from './document-retrieval.js'
 import { startDocumentWorker } from './document-worker.js'
 import { listLearnerActivities, recordLearnerActivity, startActivityAnalysisWorker } from './activity-analysis.js'
 import { darajaAccessToken, initiateDarajaStk, initiateDarajaB2c, callbackDigest } from './payments.js'
@@ -653,10 +653,69 @@ const finishExpiredOnlineClasses = () => {
   `).all()
   for (const session of expired) finishOnlineClass(session.id, true)
 }
-const timedCatQuestions = (assessment) => JSON.parse(assessment.questions_json).map((question) => ({
-  ...question,
-  type: question.type || 'multiple-choice',
-}))
+const timedCatQuestions = (assessment) => {
+  const source = assessment.form_json
+    ? JSON.parse(assessment.form_json)
+    : JSON.parse(assessment.questions_json)
+  return source.map((question) => ({
+    ...question,
+    type: question.type || 'multiple-choice',
+  }))
+}
+const shuffledAssessmentItems = (items) => {
+  const shuffled = [...items]
+  for (let index = shuffled.length - 1; index > 0; index -= 1) {
+    const randomIndex = randomInt(index + 1)
+    ;[shuffled[index], shuffled[randomIndex]] = [shuffled[randomIndex], shuffled[index]]
+  }
+  return shuffled
+}
+const buildAssessmentAttemptForm = (assessmentType, assessment) => {
+  let version = db.prepare(`
+    SELECT * FROM assessment_versions
+    WHERE assessment_type = ? AND assessment_id = ?
+    ORDER BY version DESC LIMIT 1
+  `).get(assessmentType, assessment.id)
+  if (!version) {
+    const questionsJson = assessment.questions_json
+    const ownerUserId = assessmentType === 'timed-cat' ? assessment.teacher_user_id : assessment.user_id
+    db.prepare(`
+      INSERT INTO assessment_versions (id, assessment_type, assessment_id, owner_user_id, version, questions_json)
+      VALUES (?, ?, ?, ?, 1, ?)
+    `).run(randomUUID(), assessmentType, assessment.id, ownerUserId, questionsJson)
+    version = db.prepare(`
+      SELECT * FROM assessment_versions
+      WHERE assessment_type = ? AND assessment_id = ? AND version = 1
+    `).get(assessmentType, assessment.id)
+  }
+  const sourceQuestions = JSON.parse(version.questions_json)
+  return shuffledAssessmentItems(sourceQuestions).map((sourceQuestion) => {
+    const question = { ...sourceQuestion, type: sourceQuestion.type || 'multiple-choice' }
+    if (question.type === 'multiple-choice') {
+      const indexedOptions = question.options.map((option, index) => ({ option, index }))
+      const shuffledOptions = shuffledAssessmentItems(indexedOptions)
+      return {
+        ...question,
+        options: shuffledOptions.map((item) => item.option),
+        answer: shuffledOptions.findIndex((item) => item.index === question.answer),
+      }
+    }
+    if (question.type === 'matching') {
+      const indexedOptions = question.options.map((option, index) => ({ option, index }))
+      const shuffledOptions = shuffledAssessmentItems(indexedOptions)
+      return {
+        ...question,
+        options: shuffledOptions.map((item) => item.option),
+        pairs: shuffledAssessmentItems(question.pairs).map((pair) => ({
+          ...pair,
+          answer: shuffledOptions.findIndex((item) => item.index === pair.answer),
+        })),
+      }
+    }
+    return { ...question }
+  })
+}
+const buildTimedCatAttemptForm = (assessment) => buildAssessmentAttemptForm('timed-cat', assessment)
 const timedCatAnswerValid = (question, answer) => {
   if (question.type === 'true-false') return typeof answer === 'boolean'
   if (question.type === 'short-answer') return typeof answer === 'string' && answer.length <= 1000
@@ -674,37 +733,161 @@ const timedCatAnswerCorrect = (question, answer) => {
   if (question.type === 'matching') return question.pairs.every((pair, index) => answer[index] === pair.answer)
   return answer === question.answer
 }
-const gradeTimedCatAttempt = (assessment, attempt) => {
-  if (attempt.submitted_at) return attempt
-  const questions = timedCatQuestions(assessment)
-  const answers = JSON.parse(attempt.answers_json)
-  const score = questions.reduce((total, question, index) => total + (timedCatAnswerCorrect(question, answers[index]) ? 1 : 0), 0)
-  db.prepare('UPDATE timed_class_attempts SET score = ?, submitted_at = CURRENT_TIMESTAMP WHERE id = ? AND submitted_at IS NULL')
-    .run(score, attempt.id)
-  const graded = db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(attempt.id)
-  const details = db.prepare(`
-    SELECT assessment.title, assessment.subject, assessment.topic, assessment.class_id,
-      class.institution_id
-    FROM timed_class_assessments assessment
-    JOIN institution_classes class ON class.id = assessment.class_id
-    WHERE assessment.id = ?
-  `).get(graded.assessment_id)
-  if (details) {
-    recordLearnerActivity(db, {
-      userId: graded.student_user_id,
-      institutionId: details.institution_id,
-      classId: details.class_id,
-      activityType: 'class_cat',
-      sourceType: 'timed_class_attempt',
-      sourceId: graded.id,
-      title: details.title,
-      score: graded.score,
-      maxScore: graded.total,
-      verificationStatus: 'verified',
-      facts: { subject: details.subject, topic: details.topic, score: graded.score, maximumScore: graded.total },
-    })
+const assessmentEventHash = (event) => createHash('sha256').update(JSON.stringify([
+  event.id,
+  event.attempt_id,
+  event.sequence_no,
+  event.event_type,
+  event.actor_role,
+  event.occurred_at,
+  event.details_json,
+  event.previous_hash,
+])).digest('hex')
+const assessmentEventTrail = (attemptId, submittedAt = null) => {
+  const rows = db.prepare(`
+    SELECT id, attempt_id, sequence_no, event_type, actor_role, occurred_at,
+      details_json, previous_hash, event_hash
+    FROM assessment_attempt_events
+    WHERE attempt_id = ?
+    ORDER BY sequence_no
+  `).all(attemptId)
+  let valid = rows.length > 0
+  let previousHash = ''
+  const events = rows.map((row, index) => {
+    let details = {}
+    try {
+      details = JSON.parse(row.details_json)
+    } catch {
+      valid = false
+    }
+    if (row.sequence_no !== index + 1 || row.previous_hash !== previousHash || assessmentEventHash(row) !== row.event_hash) {
+      valid = false
+    }
+    previousHash = row.event_hash
+    return {
+      sequence: row.sequence_no,
+      eventType: row.event_type,
+      actorRole: row.actor_role,
+      occurredAt: row.occurred_at,
+      details,
+    }
+  })
+  const hasStart = rows.some((row) => row.event_type === 'attempt_started')
+  const hasTerminalEvent = rows.some((row) => ['attempt_submitted', 'attempt_timed_out'].includes(row.event_type))
+  return {
+    status: !rows.length ? 'unavailable' : valid ? 'verified' : 'tampered',
+    coverage: !rows.length ? 'unavailable' : !hasStart || (submittedAt && !hasTerminalEvent) ? 'partial' : submittedAt ? 'complete' : 'in_progress',
+    source: 'Server event log',
+    limitations: 'Events record server-observed actions, not answer content or device activity, and do not prove misconduct. Answer-save checkpoints are coalesced to at most one every 30 seconds; older attempts may have incomplete history. A database administrator able to rewrite the whole log can defeat this hash-chain check.',
+    events,
   }
-  return graded
+}
+const appendAssessmentEvent = (attemptId, eventType, actorRole, details = {}) => {
+  const savepoint = 'assessment_event_append'
+  db.exec(`SAVEPOINT ${savepoint}`)
+  try {
+    const trail = assessmentEventTrail(attemptId)
+    if (trail.status === 'tampered') throw fail(500, 'Assessment event history integrity check failed.')
+    const rows = db.prepare(`
+      SELECT id, attempt_id, sequence_no, event_type, actor_role, occurred_at,
+        details_json, previous_hash, event_hash
+      FROM assessment_attempt_events
+      WHERE attempt_id = ?
+      ORDER BY sequence_no
+    `).all(attemptId)
+    const last = rows[rows.length - 1]
+    if (eventType === 'teacher_reviewed' && rows.some((row) => row.event_type === eventType)) {
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+      return
+    }
+    if (eventType === 'answer_saved' && last?.event_type === eventType
+      && Date.now() - new Date(last.occurred_at).getTime() < 30_000) {
+      db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+      return
+    }
+    const event = {
+      id: randomUUID(),
+      attempt_id: attemptId,
+      sequence_no: rows.length + 1,
+      event_type: eventType,
+      actor_role: actorRole,
+      occurred_at: new Date().toISOString(),
+      details_json: JSON.stringify(details),
+      previous_hash: last?.event_hash || '',
+    }
+    db.prepare(`
+      INSERT INTO assessment_attempt_events
+        (id, attempt_id, sequence_no, event_type, actor_role, occurred_at, details_json, previous_hash, event_hash)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      event.id,
+      event.attempt_id,
+      event.sequence_no,
+      event.event_type,
+      event.actor_role,
+      event.occurred_at,
+      event.details_json,
+      event.previous_hash,
+      assessmentEventHash(event),
+    )
+    db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+  } catch (error) {
+    db.exec(`ROLLBACK TO SAVEPOINT ${savepoint}`)
+    db.exec(`RELEASE SAVEPOINT ${savepoint}`)
+    throw error
+  }
+}
+const gradeTimedCatAttempt = (assessment, attempt, submissionReason = 'manual') => {
+  if (attempt.submitted_at) return attempt
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const questions = timedCatQuestions(assessment)
+    const answers = JSON.parse(attempt.answers_json)
+    const score = questions.reduce((total, question, index) => total + (timedCatAnswerCorrect(question, answers[index]) ? 1 : 0), 0)
+    const updated = db.prepare(`
+      UPDATE timed_class_attempts
+      SET score = ?, original_score = COALESCE(original_score, ?),
+        submitted_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND submitted_at IS NULL
+    `).run(score, score, attempt.id)
+    const graded = db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(attempt.id)
+    if (updated.changes) {
+      const timedOut = submissionReason === 'time_expired'
+      appendAssessmentEvent(
+        graded.id,
+        timedOut ? 'attempt_timed_out' : 'attempt_submitted',
+        timedOut ? 'system' : 'student',
+        { score: graded.score, total: graded.total },
+      )
+      const details = db.prepare(`
+        SELECT assessment.title, assessment.subject, assessment.topic, assessment.class_id,
+          class.institution_id
+        FROM timed_class_assessments assessment
+        JOIN institution_classes class ON class.id = assessment.class_id
+        WHERE assessment.id = ?
+      `).get(graded.assessment_id)
+      if (details) {
+        recordLearnerActivity(db, {
+          userId: graded.student_user_id,
+          institutionId: details.institution_id,
+          classId: details.class_id,
+          activityType: 'class_cat',
+          sourceType: 'timed_class_attempt',
+          sourceId: graded.id,
+          title: details.title,
+          score: graded.score,
+          maxScore: graded.total,
+          verificationStatus: 'verified',
+          facts: { subject: details.subject, topic: details.topic, score: graded.score, maximumScore: graded.total },
+        })
+      }
+    }
+    db.exec('COMMIT')
+    return graded
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 const timedCatExpired = (assessment, attempt) => Date.now() >= new Date(`${attempt.started_at.replace(' ', 'T')}Z`).getTime() + assessment.duration_minutes * 60_000
 const learnerProgressFor = (studentId) => {
@@ -718,7 +901,7 @@ const learnerProgressFor = (studentId) => {
       LEFT JOIN subjects s ON s.id = e.subject_id
       WHERE a.user_id = ? AND a.submitted_at IS NOT NULL
       UNION ALL
-      SELECT a.id, a.score, a.total, a.submitted_at, cat.title, cat.topic, cat.subject AS subject_name
+      SELECT a.id, COALESCE(a.revised_score, a.score) AS score, a.total, a.submitted_at, cat.title, cat.topic, cat.subject AS subject_name
       FROM timed_class_attempts a
       JOIN timed_class_assessments cat ON cat.id = a.assessment_id
       WHERE a.student_user_id = ? AND a.submitted_at IS NOT NULL
@@ -743,7 +926,7 @@ const learnerProgressFor = (studentId) => {
     FROM (
       SELECT score, total, submitted_at FROM attempts WHERE user_id = ? AND submitted_at IS NOT NULL
       UNION ALL
-      SELECT a.score, a.total, a.submitted_at
+      SELECT COALESCE(a.revised_score, a.score) AS score, a.total, a.submitted_at
       FROM timed_class_attempts a
       WHERE a.student_user_id = ? AND a.submitted_at IS NOT NULL
     )
@@ -775,6 +958,15 @@ const learnerProgressFor = (studentId) => {
 }
 const requireRole = (userId, roles, institutionId = null) => {
   const membership = membershipsFor(userId).find((item) => roles.includes(item.role) && (!institutionId || item.institution_id === institutionId))
+  if (!membership) throw fail(403, 'You do not have permission to perform this action.')
+  return membership
+}
+const requireUniqueRoleMembership = (userId, roles, institutionId = null) => {
+  const matches = membershipsFor(userId).filter((item) => roles.includes(item.role))
+  if (!institutionId && matches.length > 1) throw fail(400, 'Choose an institution by providing institutionId.')
+  const membership = institutionId
+    ? matches.find((item) => item.institution_id === institutionId)
+    : matches[0]
   if (!membership) throw fail(403, 'You do not have permission to perform this action.')
   return membership
 }
@@ -928,6 +1120,115 @@ const recordAssessmentMastery = (userId, assessment, score, total) => {
     VALUES (?, ?, ?, ?, 'assessment', ?, ?)
   `).run(randomUUID(), userId, assessment.subject_id, topic.id, percentage, JSON.stringify({ assessmentId: assessment.id }))
 }
+const normalizePracticeAnswerMap = (value, questionCount) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw fail(400, 'Answers must be provided as an object.')
+  }
+  const answers = {}
+  let invalidCount = 0
+  for (const [key, answer] of Object.entries(value)) {
+    const index = Number(key)
+    const numericAnswer = typeof answer === 'number'
+      ? answer
+      : typeof answer === 'string' && /^\d+$/.test(answer) ? Number(answer) : Number.NaN
+    if (key !== String(index) || !Number.isInteger(index) || index < 0 || index >= questionCount
+      || !Number.isInteger(numericAnswer) || numericAnswer < 0 || numericAnswer > 3) {
+      invalidCount += 1
+      continue
+    }
+    answers[index] = numericAnswer
+  }
+  return { answers, invalidCount }
+}
+const practiceAttemptResult = (attempt) => {
+  const questions = JSON.parse(attempt.questions_json)
+  const storedAnswers = JSON.parse(attempt.answers_json || '{}')
+  const { answers } = normalizePracticeAnswerMap(storedAnswers, questions.length)
+  const score = Number(attempt.score) || 0
+  return {
+    score,
+    total: attempt.total,
+    percent: attempt.total ? Math.round(score / attempt.total * 100) : 0,
+    submissionReason: attempt.submission_reason,
+    review: questions.map((question, index) => ({
+      prompt: question.prompt,
+      options: question.options,
+      selected: Number.isInteger(answers[index]) ? answers[index] : null,
+      answer: question.answer,
+      explanation: question.explanation,
+      correct: answers[index] === question.answer,
+    })),
+  }
+}
+const completePracticeAttempt = (attemptId, actorUserId = null) => {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    let attempt = db.prepare(`
+      SELECT a.*, e.questions_json, e.duration_minutes, e.title, e.topic, e.subject_id,
+        subject.name AS subject_name
+      FROM attempts a
+      JOIN assessments e ON e.id = a.assessment_id
+      LEFT JOIN subjects subject ON subject.id = e.subject_id
+      WHERE a.id = ?
+    `).get(attemptId)
+    if (!attempt) throw fail(404, 'Assessment attempt not found.')
+    if (!attempt.submitted_at) {
+      const questions = JSON.parse(attempt.form_json || attempt.questions_json)
+      const storedAnswers = JSON.parse(attempt.answers_json || '{}')
+      const { answers, invalidCount } = normalizePracticeAnswerMap(storedAnswers, questions.length)
+      const score = questions.reduce((total, question, index) => total + (answers[index] === question.answer ? 1 : 0), 0)
+      const timedOut = Date.now() >= storedDateMs(attempt.started_at) + attempt.duration_minutes * 60_000
+      const submissionReason = timedOut ? 'time_expired' : 'manual'
+      const updated = db.prepare(`
+        UPDATE attempts
+        SET answers_json = ?, score = ?, submission_reason = ?, submitted_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND submitted_at IS NULL
+      `).run(JSON.stringify(answers), score, submissionReason, attempt.id)
+      if (updated.changes) {
+        recordLearnerActivity(db, {
+          userId: attempt.user_id,
+          subjectId: attempt.subject_id,
+          activityType: 'practice_assessment',
+          sourceType: 'assessment_attempt',
+          sourceId: attempt.id,
+          title: attempt.title,
+          score,
+          maxScore: questions.length,
+          verificationStatus: 'verified',
+          facts: { topic: attempt.topic, subject: attempt.subject_name, score, maximumScore: questions.length, timedOut },
+        })
+        recordAssessmentMastery(attempt.user_id, {
+          id: attempt.assessment_id,
+          subject_id: attempt.subject_id,
+          topic: attempt.topic,
+        }, score, questions.length)
+        recordAudit(actorUserId, timedOut ? 'assessment.auto_expired_submission' : 'assessment.submitted', 'attempt', attempt.id, {
+          score,
+          total: questions.length,
+          invalidAnswerCount: invalidCount,
+          automatic: actorUserId === null,
+        })
+      }
+    }
+    attempt = db.prepare(`
+      SELECT a.*, e.questions_json
+      FROM attempts a JOIN assessments e ON e.id = a.assessment_id
+      WHERE a.id = ?
+    `).get(attemptId)
+    db.exec('COMMIT')
+    return practiceAttemptResult(attempt)
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
+const timedAssignmentDeadlineMs = (assignment, submission) => {
+  if (!assignment?.time_limit_minutes || !submission?.started_at) return Number.NaN
+  const deadlines = [storedDateMs(submission.started_at) + assignment.time_limit_minutes * 60_000]
+  if (assignment.due_at) deadlines.push(storedDateMs(assignment.due_at))
+  const validDeadlines = deadlines.filter(Number.isFinite)
+  return validDeadlines.length ? Math.min(...validDeadlines) : Number.NaN
+}
 const documentTypes = new Map([
   ['.pdf', 'application/pdf'],
   ['.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'],
@@ -983,6 +1284,53 @@ const documentName = (value) => basename(String(value || 'academic-document')).s
 const recordAudit = (userId, action, resourceType = '', resourceId = null, metadata = {}) => {
   db.prepare('INSERT INTO audit_logs (id, user_id, action, resource_type, resource_id, metadata_json) VALUES (?, ?, ?, ?, ?, ?)')
     .run(randomUUID(), userId || null, action, resourceType, resourceId, JSON.stringify(metadata))
+}
+const autoSubmitTimedAssignment = (assignmentId, studentId) => {
+  db.exec('BEGIN IMMEDIATE')
+  try {
+    const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentId)
+    const submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+      .get(assignmentId, studentId)
+    if (!assignment || !submission || submission.submitted_at) {
+      db.exec('COMMIT')
+      return submission || null
+    }
+    const deadline = timedAssignmentDeadlineMs(assignment, submission)
+    if (!Number.isFinite(deadline) || Date.now() < deadline) {
+      db.exec('COMMIT')
+      return submission
+    }
+    const updated = db.prepare(`
+      UPDATE assignment_submissions
+      SET submitted_at = CURRENT_TIMESTAMP, status = 'submitted', submission_reason = 'time_expired'
+      WHERE id = ? AND submitted_at IS NULL
+    `).run(submission.id)
+    if (!updated.changes) {
+      db.exec('COMMIT')
+      return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(submission.id)
+    }
+    const completed = db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(submission.id)
+    recordLearnerActivity(db, {
+      userId: studentId,
+      institutionId: assignment.institution_id,
+      classId: assignment.class_id,
+      activityType: 'assignment_submission',
+      sourceType: 'assignment_submission',
+      sourceId: `${completed.id}:${completed.submitted_at}`,
+      title: assignment.title,
+      verificationStatus: 'recorded',
+      facts: { submitted: true, teacherMarked: false, submissionReason: 'time_expired' },
+    })
+    recordAudit(null, 'assignment.auto_expired_submission', 'assignment', assignment.id, {
+      studentId,
+      submissionId: completed.id,
+    })
+    db.exec('COMMIT')
+    return completed
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
 }
 const aiRequest = async (messages, options = {}) => {
   if (options.userId) {
@@ -1557,39 +1905,59 @@ const route = async (req, res) => {
       && paidPhone === payment.phone_number
       && typeof mpesaReceipt === 'string'
       && mpesaReceipt.length > 0
+    const payloadDigest = callbackDigest(body)
+    const eventKey = `daraja:${payment.id}:${payloadDigest}`
     db.exec('BEGIN IMMEDIATE')
     try {
-      if (payment.status === 'succeeded') {
+      const currentPayment = db.prepare('SELECT * FROM payments WHERE id = ?').get(payment.id)
+      if (!currentPayment) throw fail(404, 'Payment reference not found.')
+      const eventType = succeeded ? 'payment.succeeded'
+        : Number(callback.ResultCode) === 0 ? 'payment.mismatch' : 'payment.failed'
+      const eventInsert = db.prepare(`INSERT OR IGNORE INTO payment_callback_events
+        (id, payment_id, event_key, event_type, payload_digest, payload_json)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), payment.id, eventKey, eventType, payloadDigest, JSON.stringify(body))
+      if (!eventInsert.changes) {
         db.exec('COMMIT')
-        recordAudit(payment.user_id, 'payment.duplicate_success_callback', 'payment', payment.id, { digest: callbackDigest(body) })
         send(res, 200, { ResultCode: 0, ResultDesc: 'Accepted' })
         return
       }
-      db.prepare('UPDATE payments SET status = ?, raw_response_json = ?, completed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE completed_at END WHERE id = ?')
-        .run(succeeded ? 'succeeded' : 'failed', JSON.stringify(body), Number(succeeded), payment.id)
+      if (currentPayment.status !== 'succeeded') {
+        db.prepare(`UPDATE payments SET status = ?, raw_response_json = ?,
+          completed_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE completed_at END WHERE id = ?`)
+          .run(succeeded ? 'succeeded' : 'failed', JSON.stringify(body), Number(succeeded), payment.id)
+        if (succeeded) {
+          db.prepare("UPDATE subscriptions SET status = 'active', starts_at = CURRENT_TIMESTAMP, ends_at = datetime('now', '+30 days') WHERE id = ?")
+            .run(currentPayment.subscription_id)
+          const entitlement = subscriptionSnapshot(currentPayment.user_id)
+          const paidSubscription = db.prepare('SELECT plan_id FROM subscriptions WHERE id = ?').get(currentPayment.subscription_id)
+          if (entitlement && paidSubscription) {
+            const periodStart = new Date()
+            const periodEnd = new Date(periodStart.getTime() + 30 * 24 * 60 * 60 * 1000)
+            db.prepare(`UPDATE subscription_entitlements
+              SET plan_id = ?, next_plan_id = NULL, state = 'ACTIVE', period_started_at = ?, period_ends_at = ?,
+                  grace_ends_at = NULL, last_payment_id = ?, updated_at = CURRENT_TIMESTAMP
+              WHERE user_id = ?`).run(paidSubscription.plan_id, periodStart.toISOString(), periodEnd.toISOString(), payment.id, currentPayment.user_id)
+            db.prepare('INSERT OR IGNORE INTO invoices (id, user_id, subscription_id, invoice_number, amount_minor, currency, status, due_at, paid_at) VALUES (?, ?, ?, ?, ?, ?, \'paid\', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)')
+              .run(randomUUID(), currentPayment.user_id, currentPayment.subscription_id, `INV-${Date.now().toString(36).toUpperCase()}`, currentPayment.amount_minor, currentPayment.currency)
+          }
+          if (currentPayment.user_id) {
+            db.prepare('INSERT INTO notifications (id, user_id, type, title, body) VALUES (?, ?, ?, ?, ?)')
+              .run(randomUUID(), currentPayment.user_id, 'payment_confirmation', 'Subscription activated', 'Your subscription payment was verified successfully.')
+          }
+        } else if (currentPayment.user_id) {
+          db.prepare(`UPDATE subscription_entitlements SET state = 'PAYMENT_FAILED', updated_at = CURRENT_TIMESTAMP
+            WHERE user_id = ? AND state = 'PAYMENT_PENDING'
+              AND next_plan_id = (SELECT plan_id FROM subscriptions WHERE id = ?)`)
+            .run(currentPayment.user_id, currentPayment.subscription_id)
+        }
+      }
+      recordAudit(currentPayment.user_id, `payment.callback_${eventType.slice('payment.'.length)}`, 'payment', payment.id, { digest: payloadDigest })
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
       throw error
     }
-    if (succeeded) {
-      db.prepare("UPDATE subscriptions SET status = 'active', starts_at = CURRENT_TIMESTAMP, ends_at = datetime('now', '+30 days') WHERE id = ?").run(payment.subscription_id)
-      const entitlement = subscriptionSnapshot(payment.user_id)
-      const paidSubscription = db.prepare('SELECT plan_id FROM subscriptions WHERE id = ?').get(payment.subscription_id)
-      if (entitlement) {
-        const periodStart = new Date()
-        const periodEnd = new Date(periodStart.getTime() + 30 * 24 * 60 * 60 * 1000)
-        db.prepare(`UPDATE subscription_entitlements
-          SET plan_id = ?, next_plan_id = NULL, state = 'ACTIVE', period_started_at = ?, period_ends_at = ?,
-              grace_ends_at = NULL, last_payment_id = ?, updated_at = CURRENT_TIMESTAMP
-          WHERE user_id = ?`).run(paidSubscription.plan_id, periodStart.toISOString(), periodEnd.toISOString(), payment.id, payment.user_id)
-        db.prepare('INSERT OR IGNORE INTO invoices (id, user_id, subscription_id, invoice_number, amount_minor, currency, status, due_at, paid_at) VALUES (?, ?, ?, ?, ?, ?, \'paid\', CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)')
-          .run(randomUUID(), payment.user_id, payment.subscription_id, `INV-${Date.now().toString(36).toUpperCase()}`, payment.amount_minor, payment.currency)
-      }
-      db.prepare('INSERT INTO notifications (id, user_id, type, title, body) VALUES (?, ?, ?, ?, ?)')
-        .run(randomUUID(), payment.user_id, 'payment_confirmation', 'Subscription activated', 'Your subscription payment was verified successfully.')
-    }
-    recordAudit(payment.user_id, `payment.${succeeded ? 'succeeded' : 'failed'}`, 'payment', payment.id, { digest: callbackDigest(body) })
     send(res, 200, { ResultCode: 0, ResultDesc: 'Accepted' })
     return
   }
@@ -2186,9 +2554,7 @@ const route = async (req, res) => {
 
   if (method === 'GET' && path === '/api/billing/overview') {
     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')
-    const membership = membershipsFor(user.id).find((item) =>
-      (item.role === 'student' || item.role === 'parent') && (!requestedInstitutionId || item.institution_id === requestedInstitutionId))
-    if (!membership) throw fail(403, 'No student institution membership found.')
+    const membership = requireUniqueRoleMembership(user.id, ['student', 'parent'], requestedInstitutionId)
     const studentId = membership.role === 'parent' ? user.id : user.id
     const accounts = db.prepare(`
       SELECT a.*, c.name AS category_name, c.description, c.minimum_payment_minor, c.maximum_payment_minor
@@ -2212,9 +2578,7 @@ const route = async (req, res) => {
   if (method === 'POST' && path === '/api/billing/payments') {
     const body = await readBody(req)
     const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')
-    const membership = membershipsFor(user.id).find((item) =>
-      item.role === 'student' && (!requestedInstitutionId || item.institution_id === requestedInstitutionId))
-    if (!membership) throw fail(403, 'Only students can initiate a student fee payment.')
+    const membership = requireUniqueRoleMembership(user.id, ['student'], requestedInstitutionId)
     const categoryId = cleanString(body.feeCategoryId, 120)
     const idempotencyKey = cleanString(body.idempotencyKey || randomUUID(), 120)
     const existing = db.prepare('SELECT p.*, r.receipt_number FROM billing_payments p LEFT JOIN billing_receipts r ON r.payment_id = p.id WHERE p.idempotency_key = ? AND p.student_id = ?').get(idempotencyKey, user.id)
@@ -2254,7 +2618,8 @@ const route = async (req, res) => {
     return
   }
   if (method === 'GET' && path === '/api/finance/overview') {
-    const membership = requireRole(user.id, institutionAdminRoles)
+    const requestedInstitutionId = new URL(req.url, 'http://localhost').searchParams.get('institutionId')
+    const membership = requireUniqueRoleMembership(user.id, institutionAdminRoles, requestedInstitutionId)
     const summary = db.prepare(`SELECT COUNT(*) AS payments, COALESCE(SUM(CASE WHEN status='successful' THEN amount_minor ELSE 0 END), 0) AS collected_minor, COALESCE(SUM(CASE WHEN status IN ('pending','processing') THEN amount_minor ELSE 0 END), 0) AS pending_minor FROM billing_payments WHERE institution_id = ?`).get(membership.institution_id)
     const outstanding = db.prepare('SELECT COALESCE(SUM(assessed_minor - paid_minor), 0) AS outstanding_minor FROM student_fee_accounts WHERE institution_id = ?').get(membership.institution_id)
     const recent = db.prepare('SELECT p.*, u.display_name, u.email, c.name AS category_name FROM billing_payments p JOIN users u ON u.id=p.student_id JOIN fee_categories c ON c.id=p.fee_category_id WHERE p.institution_id=? ORDER BY p.created_at DESC LIMIT 100').all(membership.institution_id)
@@ -2708,7 +3073,7 @@ const route = async (req, res) => {
           JOIN attempts attempt ON attempt.user_id = membership.user_id
           WHERE membership.role = 'student' AND attempt.submitted_at IS NOT NULL
           UNION ALL
-          SELECT class.institution_id, attempt.score, attempt.total
+          SELECT class.institution_id, COALESCE(attempt.revised_score, attempt.score) AS score, attempt.total
           FROM timed_class_attempts attempt
           JOIN timed_class_assessments assessment ON assessment.id = attempt.assessment_id
           JOIN institution_classes class ON class.id = assessment.class_id
@@ -2940,6 +3305,21 @@ const route = async (req, res) => {
     return
   }
   if (method === 'GET' && path === '/api/agent/requests') {
+    const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
+    if (institutionId) {
+      requireRole(user.id, ['administrator', 'registrar', 'safeguarding_officer', 'super_admin'], institutionId)
+      send(res, 200, { requests: db.prepare(`
+        SELECT request.*, requester.display_name AS requester_name, subject.display_name AS subject_name,
+          json_extract(request.preview_json, '$.title') AS action_title
+        FROM agent_action_requests request
+        JOIN users requester ON requester.id = request.requester_user_id
+        LEFT JOIN users subject ON subject.id = request.subject_user_id
+        WHERE request.institution_id = ?
+        ORDER BY CASE request.status WHEN 'pending' THEN 0 ELSE 1 END, request.created_at DESC
+        LIMIT 100
+      `).all(institutionId) })
+      return
+    }
     send(res,200,{ requests:db.prepare(`
       SELECT * FROM agent_action_requests
       WHERE requester_user_id = ? OR subject_user_id = ?
@@ -2948,45 +3328,111 @@ const route = async (req, res) => {
     return
   }
   if (method === 'POST' && path === '/api/agent/requests') {
-    const body=await readBody(req)
-    const actionType=cleanString(body.actionType,120)
-    const idempotencyKey=typeof body.idempotencyKey==='string' ? cleanString(body.idempotencyKey,180) : randomUUID()
-    const consequential=body.consequential!==false
-    const experience=resolveLearnerExperience(user)
-    const id=randomUUID()
+    const body = await readBody(req)
+    const actionType = cleanString(body.actionType, 120)
+    if (actionType !== 'create_study_task') throw fail(400, 'Choose a supported, approval-gated action.')
+    const institutionId = cleanString(body.institutionId, 180)
+    const subjectUserId = cleanString(body.subjectUserId, 180)
+    const idempotencyKey = typeof body.idempotencyKey === 'string' ? cleanString(body.idempotencyKey, 180) : ''
+    const payload = body.payload && typeof body.payload === 'object' && !Array.isArray(body.payload) ? body.payload : {}
+    const title = cleanString(payload.title, 200)
+    const dueDate = payload.dueDate === undefined || payload.dueDate === null || payload.dueDate === ''
+      ? null
+      : typeof payload.dueDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(payload.dueDate)
+        ? payload.dueDate
+        : null
+    const subjectId = typeof payload.subjectId === 'string' ? cleanOptionalString(payload.subjectId, 180) : null
+    if (!institutionId || !subjectUserId || !idempotencyKey || idempotencyKey.length < 8 || !title ||
+        (payload.dueDate && !dueDate)) {
+      throw fail(400, 'Institution, learner, task title and a valid idempotency key are required.')
+    }
+    const managesInstitution = membershipsFor(user.id).some((membership) =>
+      membership.institution_id === institutionId &&
+      ['administrator', 'registrar', 'safeguarding_officer'].includes(membership.role))
+    let classId = null
+    if (!managesInstitution && !isSuperAdmin(user.id)) {
+      requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+      classId = cleanString(body.classId, 180)
+      const classRow = assignedTeacherClass(user.id, classId)
+      if (classRow.institution_id !== institutionId || !studentIsInClass(subjectUserId, classRow.id)) {
+        throw fail(404, 'The learner is not in one of your assigned classes.')
+      }
+    }
+    const studentMembership = db.prepare(`
+      SELECT user_id FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role = 'student'
+    `).get(institutionId, subjectUserId)
+    if (!studentMembership) throw fail(404, 'Learner not found in this institution.')
+    if (subjectId && !getSubject(subjectId, subjectUserId)) throw fail(404, 'The selected learner subject was not found.')
+    const id = randomUUID()
+    const requestPayload = { title, dueDate, subjectId, classId }
+    const preview = { action: 'Create a study task', title, dueDate, subjectId }
     db.prepare(`
       INSERT INTO agent_action_requests
         (id,institution_id,requester_user_id,subject_user_id,action_type,payload_json,preview_json,idempotency_key,consequential,status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending')
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, 'pending')
       ON CONFLICT(institution_id,idempotency_key) DO NOTHING
-    `).run(id,experience.institutionId,user.id,typeof body.subjectUserId==='string'?cleanOptionalString(body.subjectUserId,180)||null:null,
-      actionType,JSON.stringify(body.payload&&typeof body.payload==='object'?body.payload:{}),
-      JSON.stringify(body.preview&&typeof body.preview==='object'?body.preview:{}),idempotencyKey,consequential?1:0)
-    recordAudit(user.id,'agent.action_requested','agent_action_request',id,{ actionType,consequential })
-    send(res,202,{ request:db.prepare('SELECT * FROM agent_action_requests WHERE id=? OR idempotency_key=? ORDER BY created_at DESC LIMIT 1').get(id,idempotencyKey), approvalRequired:consequential })
+    `).run(id, institutionId, user.id, subjectUserId, actionType, JSON.stringify(requestPayload),
+      JSON.stringify(preview), idempotencyKey)
+    const requestRow = db.prepare('SELECT * FROM agent_action_requests WHERE institution_id = ? AND idempotency_key = ?')
+      .get(institutionId, idempotencyKey)
+    recordAudit(user.id, 'agent.action_requested', 'agent_action_request', requestRow.id, { actionType, consequential: true })
+    send(res, 202, { request: requestRow, approvalRequired: true })
     return
   }
   const agentApprovalMatch=path.match(/^\/api\/agent\/requests\/([^/]+)\/(approve|reject)$/)
   if (agentApprovalMatch && method==='POST') {
     const requestRow=db.prepare('SELECT * FROM agent_action_requests WHERE id=?').get(agentApprovalMatch[1])
     if(!requestRow) throw fail(404,'Agent action request not found.')
-    if(requestRow.consequential===1 && requestRow.requester_user_id===user.id)
+    if(requestRow.requester_user_id===user.id)
       throw fail(403,'The requester cannot approve a consequential action. A separate authorized approver is required.')
     if(!isSuperAdmin(user.id)) {
       const institutionId=requestRow.institution_id
       if(!institutionId) throw fail(403,'You cannot approve this action.')
       requireRole(user.id,['administrator','registrar','safeguarding_officer','super_admin'],institutionId)
     }
+    if (requestRow.status !== 'pending') throw fail(409, 'This action request has already been reviewed.')
     const approved=agentApprovalMatch[2]==='approve'
-    db.prepare(`
-      UPDATE agent_action_requests
-      SET status=?,
-          approved_by=?,
-          approved_at=CASE WHEN ? = 1 THEN CURRENT_TIMESTAMP ELSE NULL END,
-          updated_at=CURRENT_TIMESTAMP
-      WHERE id=? AND status='pending'
-    `).run(approved?'approved':'rejected',approved?user.id:null,approved?1:0,requestRow.id)
-    recordAudit(user.id,approved?'agent.action_approved':'agent.action_rejected','agent_action_request',requestRow.id,{ consequential:requestRow.consequential===1 })
+    if (approved) {
+      const payload = JSON.parse(requestRow.payload_json)
+      const studentMembership = db.prepare(`
+        SELECT user_id FROM institution_memberships
+        WHERE institution_id = ? AND user_id = ? AND role = 'student'
+      `).get(requestRow.institution_id, requestRow.subject_user_id)
+      if (!studentMembership) throw fail(409, 'The learner is no longer enrolled in this institution.')
+      if (payload.classId && !studentIsInClass(requestRow.subject_user_id, payload.classId)) {
+        throw fail(409, 'The learner is no longer enrolled in the requesting teacher’s class.')
+      }
+      if (payload.subjectId && !getSubject(payload.subjectId, requestRow.subject_user_id)) {
+        throw fail(409, 'The selected learner subject is no longer available.')
+      }
+      const taskId = randomUUID()
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        db.prepare(`INSERT INTO tasks (id, user_id, subject_id, title, task_type, due_date)
+          VALUES (?, ?, ?, ?, 'Teacher-assigned study task', ?)`)
+          .run(taskId, requestRow.subject_user_id, payload.subjectId || null, payload.title, payload.dueDate || null)
+        const updated = db.prepare(`
+          UPDATE agent_action_requests
+          SET status='executed', approved_by=?, approved_at=CURRENT_TIMESTAMP, executed_at=CURRENT_TIMESTAMP,
+              result_json=?, updated_at=CURRENT_TIMESTAMP
+          WHERE id=? AND status='pending'
+        `).run(user.id, JSON.stringify({ taskId }), requestRow.id)
+        if (!updated.changes) throw fail(409, 'This action request has already been reviewed.')
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
+      }
+      recordAudit(user.id, 'agent.action_approved', 'agent_action_request', requestRow.id, { consequential: true })
+      recordAudit(user.id, 'agent.action_executed', 'agent_action_request', requestRow.id, { taskId })
+    } else {
+      db.prepare(`
+        UPDATE agent_action_requests SET status='rejected', updated_at=CURRENT_TIMESTAMP
+        WHERE id=? AND status='pending'
+      `).run(requestRow.id)
+      recordAudit(user.id, 'agent.action_rejected', 'agent_action_request', requestRow.id, { consequential: true })
+    }
     send(res,200,{ request:db.prepare('SELECT * FROM agent_action_requests WHERE id=?').get(requestRow.id) })
     return
   }
@@ -3006,9 +3452,16 @@ const route = async (req, res) => {
         SELECT * FROM laboratory_measurements WHERE session_id = ? ORDER BY recorded_at
       `).all(session.id)
       const evidence = db.prepare(`
-        SELECT * FROM laboratory_evidence
-        WHERE session_id = ? AND evidence_status != 'superseded'
-        ORDER BY created_at
+        SELECT evidence.*,
+          (SELECT review.decision FROM teacher_lab_evidence_reviews review
+            WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_decision,
+          (SELECT review.feedback FROM teacher_lab_evidence_reviews review
+            WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_feedback,
+          (SELECT review.created_at FROM teacher_lab_evidence_reviews review
+            WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_at
+        FROM laboratory_evidence evidence
+        WHERE evidence.session_id = ? AND evidence.evidence_status != 'superseded'
+        ORDER BY evidence.created_at
       `).all(session.id)
       const notebookEntries = evidence.flatMap((item) => {
         const measurement = measurements.find((candidate) => candidate.id === item.id)
@@ -4019,6 +4472,36 @@ const route = async (req, res) => {
       WHERE c.teacher_user_id = ? AND session.ended_at IS NULL
         AND (datetime(session.starts_at) >= datetime('now') OR session.started_at IS NOT NULL)
     `).get(user.id).count
+    const supportPrompts = db.prepare(`
+      SELECT class.id AS class_id, class.name AS class_name,
+        learner.id AS student_user_id, learner.display_name AS student_name,
+        topic.name AS topic, subject.name AS subject_name,
+        mastery.mastery_score, mastery.attempts, mastery.last_assessed_at,
+        COUNT(*) OVER() AS total_count
+      FROM institution_classes class
+      JOIN institution_memberships teacher_membership
+        ON teacher_membership.institution_id = class.institution_id
+        AND teacher_membership.user_id = class.teacher_user_id
+        AND teacher_membership.role IN ('teacher', 'lecturer', 'tutor')
+      JOIN institution_class_students roster ON roster.class_id = class.id
+      JOIN institution_memberships learner_membership
+        ON learner_membership.institution_id = class.institution_id
+        AND learner_membership.user_id = roster.student_user_id
+        AND learner_membership.role = 'student'
+      JOIN users learner ON learner.id = roster.student_user_id
+      JOIN learner_mastery mastery
+        ON mastery.user_id = learner.id
+        AND mastery.mastery_score < 50
+        AND mastery.attempts >= 2
+      JOIN subjects subject
+        ON subject.id = mastery.subject_id AND subject.user_id = learner.id
+      JOIN learning_topics topic
+        ON topic.id = mastery.topic_id AND topic.subject_id = subject.id
+      WHERE class.teacher_user_id = ?
+      ORDER BY mastery.mastery_score, mastery.last_assessed_at, learner.display_name, topic.name, class.name
+      LIMIT 12
+    `).all(user.id)
+    const supportPromptCount = supportPrompts[0]?.total_count || 0
     send(res, 200, {
       summary: {
         assignedClasses: classes.length,
@@ -4027,10 +4510,16 @@ const route = async (req, res) => {
         upcomingClasses: allUpcomingClasses,
         attendanceSessionsThisWeek,
         draftLessonPlans,
+        supportPromptCount,
       },
       classes,
       pendingMarking,
       upcomingClasses,
+      supportPrompts: supportPrompts.map(({ total_count, ...prompt }) => ({
+        ...prompt,
+        source: 'learner_mastery',
+        recommended_follow_up: 'Review recent work with this learner and agree on a short practice step.',
+      })),
     })
     return
   }
@@ -4274,6 +4763,108 @@ const route = async (req, res) => {
     if (!result.changes) throw fail(409, 'Virtual-lab assignment changed while saving.')
     recordAudit(user.id, `teacher.lab_assignment_${status}`, 'teacher_lab_assignment', assignment.id)
     send(res, 200, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(assignment.id) })
+    return
+  }
+  const teacherLabSubmissionsMatch = path.match(/^\/api\/teacher\/lab-assignments\/([^/]+)\/submissions$/)
+  if (teacherLabSubmissionsMatch && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const assignment = db.prepare(`SELECT assignment.* FROM teacher_lab_assignments assignment
+      WHERE assignment.id = ? AND assignment.teacher_user_id = ?`)
+      .get(teacherLabSubmissionsMatch[1], user.id)
+    if (!assignment) throw fail(404, 'Virtual-lab assignment not found.')
+    assignedTeacherClass(user.id, assignment.class_id)
+    const submissions = db.prepare(`
+      SELECT session.id AS session_id, session.user_id AS student_user_id, student.display_name AS student_name,
+        student.email AS student_email, session.submitted_at, evidence.id AS evidence_id,
+        evidence.title, evidence.observation, evidence.conclusion, evidence.evidence_status,
+        (SELECT review.decision FROM teacher_lab_evidence_reviews review
+          WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_decision,
+        (SELECT review.feedback FROM teacher_lab_evidence_reviews review
+          WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_feedback,
+        (SELECT review.created_at FROM teacher_lab_evidence_reviews review
+          WHERE review.evidence_id = evidence.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_at
+      FROM laboratory_sessions session
+      JOIN institution_class_students roster
+        ON roster.class_id = ? AND roster.student_user_id = session.user_id
+      JOIN users student ON student.id = session.user_id
+      JOIN laboratory_evidence evidence ON evidence.session_id = session.id
+      WHERE session.teacher_lab_assignment_id = ? AND session.status = 'submitted'
+        AND evidence.evidence_status != 'superseded'
+      ORDER BY session.submitted_at DESC, student.display_name, evidence.created_at
+    `).all(assignment.class_id, assignment.id)
+    send(res, 200, { submissions })
+    return
+  }
+  const teacherLabEvidenceReviewMatch = path.match(/^\/api\/teacher\/lab-evidence\/([^/]+)\/review$/)
+  if (teacherLabEvidenceReviewMatch && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const evidence = db.prepare(`
+      SELECT evidence.*, session.id AS session_id, session.user_id AS student_user_id,
+        session.status AS session_status, session.teacher_lab_assignment_id,
+        assignment.class_id, assignment.teacher_user_id, class.institution_id
+      FROM laboratory_evidence evidence
+      JOIN laboratory_sessions session ON session.id = evidence.session_id
+      JOIN teacher_lab_assignments assignment ON assignment.id = session.teacher_lab_assignment_id
+      JOIN institution_classes class ON class.id = assignment.class_id
+      WHERE evidence.id = ?
+    `).get(teacherLabEvidenceReviewMatch[1])
+    if (!evidence || evidence.teacher_user_id !== user.id) throw fail(404, 'Submitted lab evidence not found.')
+    assignedTeacherClass(user.id, evidence.class_id)
+    if (evidence.session_status !== 'submitted') throw fail(409, 'Only submitted practical evidence can be reviewed.')
+    const body = await readBody(req)
+    if (!['verified', 'needs_revision'].includes(body.decision)) {
+      throw fail(400, 'Choose verified or needs revision.')
+    }
+    const feedback = cleanOptionalString(body.feedback, 2000)
+    if (body.decision === 'needs_revision' && !feedback) {
+      throw fail(400, 'Add feedback explaining what the learner should revise.')
+    }
+    const id = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`INSERT INTO teacher_lab_evidence_reviews
+        (id, evidence_id, reviewer_user_id, decision, feedback) VALUES (?, ?, ?, ?, ?)`)
+        .run(id, evidence.id, user.id, body.decision, feedback)
+      db.prepare(`UPDATE laboratory_evidence
+        SET evidence_status = ?, verified_by = ?, verified_at = CURRENT_TIMESTAMP
+        WHERE id = ?`)
+        .run(body.decision === 'verified' ? 'verified' : 'rejected', user.id, evidence.id)
+      if (body.decision === 'verified') {
+        const existingEvidence = db.prepare(`SELECT id FROM learner_evidence
+          WHERE user_id = ? AND evidence_type = 'practical' AND source_id = ?`)
+          .get(evidence.student_user_id, evidence.session_id)
+        if (existingEvidence) {
+          db.prepare(`UPDATE learner_evidence SET evidence_status = 'verified', verified_by = ?,
+            verified_at = CURRENT_TIMESTAMP, summary = ?, metadata_json = ?
+            WHERE id = ?`).run(user.id, feedback || evidence.observation, JSON.stringify({
+              sessionId: evidence.session_id,
+              laboratoryEvidenceId: evidence.id,
+              conclusion: evidence.conclusion,
+            }), existingEvidence.id)
+        } else {
+          db.prepare(`INSERT INTO learner_evidence
+            (id, user_id, institution_id, evidence_type, evidence_status, title, summary,
+             source_id, recorded_by, verified_by, verified_at, metadata_json)
+            VALUES (?, ?, ?, 'practical', 'verified', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)`)
+            .run(randomUUID(), evidence.student_user_id, evidence.institution_id, evidence.title,
+              feedback || evidence.observation, evidence.session_id, evidence.recorded_by, user.id,
+              JSON.stringify({ sessionId: evidence.session_id, laboratoryEvidenceId: evidence.id, conclusion: evidence.conclusion }))
+        }
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'teacher.lab_evidence_reviewed', 'laboratory_evidence', evidence.id, {
+      decision: body.decision,
+      sessionId: evidence.session_id,
+      studentUserId: evidence.student_user_id,
+    })
+    send(res, 200, {
+      evidence: db.prepare('SELECT * FROM laboratory_evidence WHERE id = ?').get(evidence.id),
+      review: db.prepare('SELECT * FROM teacher_lab_evidence_reviews WHERE id = ?').get(id),
+    })
     return
   }
   if (method === 'POST' && path === '/api/teacher/curricula/assignment') {
@@ -5003,6 +5594,48 @@ const route = async (req, res) => {
     }
     throw fail(404, 'Online class attendance action not found.')
   }
+  if (method === 'GET' && path === '/api/assessment-questions') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const priorAssessments = db.prepare(`
+      SELECT cat.questions_json, class.institution_id
+      FROM timed_class_assessments cat
+      JOIN institution_classes class ON class.id = cat.class_id
+      JOIN institution_memberships membership ON membership.institution_id = class.institution_id
+        AND membership.user_id = ? AND membership.role IN ('teacher', 'lecturer', 'tutor')
+      WHERE cat.teacher_user_id = ? AND class.teacher_user_id = ?
+    `).all(user.id, user.id, user.id)
+    const saveQuestion = db.prepare(`
+      INSERT OR IGNORE INTO assessment_questions
+        (id, owner_user_id, institution_id, question_type, prompt, content_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    for (const assessment of priorAssessments) {
+      for (const question of JSON.parse(assessment.questions_json)) {
+        saveQuestion.run(
+          randomUUID(),
+          user.id,
+          assessment.institution_id,
+          question.type || 'multiple-choice',
+          question.prompt,
+          JSON.stringify(question),
+        )
+      }
+    }
+    const questions = db.prepare(`
+      SELECT id, question_type, prompt, content_json
+      FROM assessment_questions
+      WHERE active = 1 AND owner_user_id = ?
+      ORDER BY created_at DESC
+      LIMIT 200
+    `).all(user.id).map((question) => ({
+      id: question.id,
+      questionType: question.question_type,
+      prompt: question.prompt,
+      content: JSON.parse(question.content_json),
+    }))
+    send(res, 200, { questions })
+    return
+  }
   if (method === 'GET' && path === '/api/teacher/class-cats') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
     const assessments = db.prepare(`
@@ -5013,7 +5646,7 @@ const route = async (req, res) => {
             AND sm.user_id = cs.student_user_id AND sm.role = 'student'
           WHERE cs.class_id = c.id) AS assigned_students,
         (SELECT COUNT(*) FROM timed_class_attempts a WHERE a.assessment_id = cat.id AND a.submitted_at IS NOT NULL) AS completed_attempts,
-        (SELECT COALESCE(ROUND(100.0 * SUM(a.score) / NULLIF(SUM(a.total), 0)), 0)
+        (SELECT COALESCE(ROUND(100.0 * SUM(COALESCE(a.revised_score, a.score)) / NULLIF(SUM(a.total), 0)), 0)
           FROM timed_class_attempts a WHERE a.assessment_id = cat.id AND a.submitted_at IS NOT NULL) AS average_score
       FROM timed_class_assessments cat
       JOIN institution_classes c ON c.id = cat.class_id
@@ -5095,6 +5728,23 @@ const route = async (req, res) => {
     `).run(id, classCatsMatch[1], user.id, title, subject, topic, instructions, duration, opensAt.toISOString(), JSON.stringify(questions))
     const insertCatAsset = db.prepare('INSERT OR IGNORE INTO class_cat_assets (assessment_id, asset_id) VALUES (?, ?)')
     for (const assetId of imageAssetIds) insertCatAsset.run(id, assetId)
+    db.prepare(`
+      INSERT INTO assessment_versions (id, assessment_type, assessment_id, owner_user_id, version, questions_json)
+      VALUES (?, 'timed-cat', ?, ?, 1, ?)
+    `).run(randomUUID(), id, user.id, JSON.stringify(questions))
+    const institution = db.prepare(`
+      SELECT c.institution_id
+      FROM institution_classes c
+      WHERE c.id = ?
+    `).get(classCatsMatch[1])
+    const insertQuestion = db.prepare(`
+      INSERT OR IGNORE INTO assessment_questions
+        (id, owner_user_id, institution_id, question_type, prompt, content_json)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `)
+    for (const question of questions) {
+      insertQuestion.run(randomUUID(), user.id, institution?.institution_id || null, question.type, question.prompt, JSON.stringify(question))
+    }
     recordAudit(user.id, 'class.timed_cat_created', 'timed_class_assessment', id, { classId: classCatsMatch[1] })
     send(res, 201, { assessment: { id, title, subject, topic, duration_minutes: duration, opens_at: opensAt.toISOString() } })
     return
@@ -5104,7 +5754,8 @@ const route = async (req, res) => {
     const assessments = db.prepare(`
       SELECT cat.id, cat.title, cat.subject, cat.topic, cat.instructions, cat.duration_minutes,
         cat.opens_at, cat.created_at, c.id AS class_id, c.name AS class_name, i.name AS institution_name,
-        attempt.id AS attempt_id, attempt.started_at, attempt.submitted_at, attempt.score, attempt.total
+        attempt.id AS attempt_id, attempt.started_at, attempt.submitted_at,
+        COALESCE(attempt.revised_score, attempt.score) AS score, attempt.total
       FROM timed_class_assessments cat
       JOIN institution_classes c ON c.id = cat.class_id
       JOIN institutions i ON i.id = c.institution_id
@@ -5137,15 +5788,39 @@ const route = async (req, res) => {
     if (Date.now() < new Date(assessment.opens_at).getTime()) throw fail(409, 'This CAT is not open yet.')
     const existing = db.prepare('SELECT * FROM timed_class_attempts WHERE assessment_id = ? AND student_user_id = ?').get(assessment.id, user.id)
     if (existing) {
-      if (!existing.submitted_at && timedCatExpired(assessment, existing)) gradeTimedCatAttempt(assessment, existing)
-      send(res, 200, { attempt: db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(existing.id) })
+      if (!existing.form_json) {
+        const legacyForm = timedCatQuestions(assessment)
+        db.prepare('UPDATE timed_class_attempts SET form_json = ? WHERE id = ?')
+          .run(JSON.stringify(legacyForm), existing.id)
+      }
+      if (!existing.submitted_at && timedCatExpired(assessment, existing)) gradeTimedCatAttempt(assessment, existing, 'time_expired')
+      const resumed = db.prepare(`
+        SELECT id, started_at, submitted_at, score, total
+        FROM timed_class_attempts WHERE id = ?
+      `).get(existing.id)
+      send(res, 200, { attempt: resumed })
       return
     }
-    const questions = timedCatQuestions(assessment)
+    const form = buildTimedCatAttemptForm(assessment)
     const id = randomUUID()
-    db.prepare('INSERT INTO timed_class_attempts (id, assessment_id, student_user_id, total) VALUES (?, ?, ?, ?)')
-      .run(id, assessment.id, user.id, questions.length)
-    send(res, 201, { attempt: db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(id) })
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`
+        INSERT INTO timed_class_attempts
+          (id, assessment_id, student_user_id, total, form_json)
+        VALUES (?, ?, ?, ?, ?)
+      `).run(id, assessment.id, user.id, form.length, JSON.stringify(form))
+      appendAssessmentEvent(id, 'attempt_started', 'student', { questionCount: form.length })
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    const createdAttempt = db.prepare(`
+      SELECT id, started_at, submitted_at, score, total
+      FROM timed_class_attempts WHERE id = ?
+    `).get(id)
+    send(res, 201, { attempt: createdAttempt })
     return
   }
   const classCatAttemptMatch = path.match(/^\/api\/class-cat-attempts\/([^/]+)$/)
@@ -5163,13 +5838,19 @@ const route = async (req, res) => {
     `).get(classCatAttemptMatch[1], user.id)
     if (!attempt) throw fail(404, 'CAT attempt not found.')
     if (!attempt.submitted_at && timedCatExpired(attempt, attempt)) {
-      gradeTimedCatAttempt(attempt, attempt)
+      gradeTimedCatAttempt(attempt, attempt, 'time_expired')
       attempt.submitted_at = db.prepare('SELECT submitted_at FROM timed_class_attempts WHERE id = ?').get(attempt.id).submitted_at
       attempt.score = db.prepare('SELECT score FROM timed_class_attempts WHERE id = ?').get(attempt.id).score
     }
     if (method === 'PATCH') {
       if (attempt.submitted_at) {
-        send(res, 200, { submitted: true, score: attempt.score, total: attempt.total })
+        send(res, 200, {
+          submitted: true,
+          score: attempt.revised_score ?? attempt.score,
+          total: attempt.total,
+          submittedAt: attempt.submitted_at,
+          integrity: assessmentEventTrail(attempt.id, attempt.submitted_at),
+        })
         return
       }
       const body = await readBody(req)
@@ -5181,8 +5862,24 @@ const route = async (req, res) => {
           throw fail(400, 'One or more saved answers are invalid.')
         }
       }
-      db.prepare('UPDATE timed_class_attempts SET answers_json = ? WHERE id = ? AND submitted_at IS NULL')
-        .run(JSON.stringify(body.answers), attempt.id)
+      const answersJson = JSON.stringify(body.answers)
+      if (answersJson !== attempt.answers_json) {
+        db.exec('BEGIN IMMEDIATE')
+        try {
+          const updated = db.prepare('UPDATE timed_class_attempts SET answers_json = ? WHERE id = ? AND submitted_at IS NULL')
+            .run(answersJson, attempt.id)
+          if (updated.changes) {
+            appendAssessmentEvent(attempt.id, 'answer_saved', 'student', {
+              answeredCount: Object.keys(body.answers).length,
+              questionCount: questions.length,
+            })
+          }
+          db.exec('COMMIT')
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
+      }
       send(res, 200, { saved: true })
       return
     }
@@ -5217,9 +5914,10 @@ const route = async (req, res) => {
         answers: JSON.parse(attempt.answers_json),
         startedAt: attempt.started_at,
         submittedAt: attempt.submitted_at,
-        score: attempt.score,
+        score: attempt.revised_score ?? attempt.score,
         total: attempt.total,
         expiresAt: new Date(new Date(`${attempt.started_at.replace(' ', 'T')}Z`).getTime() + attempt.duration_minutes * 60_000).toISOString(),
+        integrity: assessmentEventTrail(attempt.id, attempt.submitted_at),
       },
     })
     return
@@ -5242,9 +5940,220 @@ const route = async (req, res) => {
       send(res, 200, { submitted: true, score: attempt.score, total: attempt.total, submittedAt: attempt.submitted_at })
       return
     }
-    const graded = gradeTimedCatAttempt(attempt, attempt)
+    const submissionReason = timedCatExpired(attempt, attempt) ? 'time_expired' : 'manual'
+    const graded = gradeTimedCatAttempt(attempt, attempt, submissionReason)
     recordAudit(user.id, 'class.timed_cat_submitted', 'timed_class_attempt', attempt.id, { score: graded.score, total: graded.total })
     send(res, 200, { submitted: true, score: graded.score, total: graded.total, submittedAt: graded.submitted_at })
+    return
+  }
+  const catAttemptsReviewMatch = path.match(/^\/api\/class-cats\/([^/]+)\/attempts$/)
+  if (catAttemptsReviewMatch && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const cat = db.prepare('SELECT * FROM timed_class_assessments WHERE id = ?').get(catAttemptsReviewMatch[1])
+    if (!cat || !classTeacherIsCurrent(user.id, cat.class_id)) throw fail(403, 'Only the assigned teacher can review these attempts.')
+    const attempts = db.prepare(`
+      SELECT a.id, a.student_user_id, u.display_name, u.email, a.score, a.original_score,
+        a.revised_score, a.total, a.started_at, a.submitted_at
+      FROM timed_class_attempts a
+      JOIN users u ON u.id = a.student_user_id
+      WHERE a.assessment_id = ?
+      ORDER BY u.display_name, u.email
+    `).all(cat.id)
+    send(res, 200, { attempts })
+    return
+  }
+  const catAttemptReviewMatch = path.match(/^\/api\/class-cats\/([^/]+)\/attempts\/([^/]+)$/)
+  if (catAttemptReviewMatch && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const cat = db.prepare('SELECT * FROM timed_class_assessments WHERE id = ?').get(catAttemptReviewMatch[1])
+    if (!cat || !classTeacherIsCurrent(user.id, cat.class_id)) throw fail(403, 'Only the assigned teacher can review this attempt.')
+    const attempt = db.prepare(`
+      SELECT a.*, u.display_name, u.email
+      FROM timed_class_attempts a
+      JOIN users u ON u.id = a.student_user_id
+      WHERE a.assessment_id = ? AND a.student_user_id = ?
+    `).get(cat.id, catAttemptReviewMatch[2])
+    if (!attempt) throw fail(404, 'CAT attempt not found.')
+    if (!attempt.submitted_at) throw fail(409, 'This CAT attempt is not submitted yet.')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      appendAssessmentEvent(attempt.id, 'teacher_reviewed', 'teacher')
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    const form = attempt.form_json ? JSON.parse(attempt.form_json) : timedCatQuestions(cat)
+    const answers = JSON.parse(attempt.answers_json || '{}')
+    send(res, 200, {
+      attempt: {
+        id: attempt.id,
+        studentUserId: attempt.student_user_id,
+        studentName: attempt.display_name,
+        studentEmail: attempt.email,
+        score: attempt.revised_score ?? attempt.score,
+        originalScore: attempt.original_score ?? attempt.score,
+        revisedScore: attempt.revised_score,
+        total: attempt.total,
+        startedAt: attempt.started_at,
+        submittedAt: attempt.submitted_at,
+      },
+      integrity: assessmentEventTrail(attempt.id, attempt.submitted_at),
+      review: form.map((question, index) => ({
+        prompt: question.prompt,
+        type: question.type,
+        options: question.options,
+        pairs: question.pairs,
+        selected: answers[index],
+        correct: timedCatAnswerCorrect(question, answers[index]),
+        answer: question.answer,
+        pairsAnswer: question.pairs?.map((pair) => pair.answer),
+        explanation: question.explanation,
+      })),
+    })
+    return
+  }
+  const catAttemptAppealMatch = path.match(/^\/api\/class-cat-attempts\/([^/]+)\/appeal$/)
+  if (method === 'GET' && path === '/api/assessment-appeals/mine') {
+    requireRole(user.id, ['student'])
+    const appeals = db.prepare(`
+      SELECT appeal.*, cat.title AS assessment_title
+      FROM assessment_appeals appeal
+      JOIN timed_class_assessments cat ON cat.id = appeal.assessment_id
+      WHERE appeal.student_user_id = ?
+      ORDER BY appeal.created_at DESC
+    `).all(user.id)
+    send(res, 200, { appeals })
+    return
+  }
+  if (catAttemptAppealMatch && method === 'POST') {
+    requireRole(user.id, ['student'])
+    const attempt = db.prepare(`
+      SELECT a.*, cat.class_id
+      FROM timed_class_attempts a
+      JOIN timed_class_assessments cat ON cat.id = a.assessment_id
+      WHERE a.id = ? AND a.student_user_id = ?
+    `).get(catAttemptAppealMatch[1], user.id)
+    if (!attempt) throw fail(404, 'CAT attempt not found.')
+    if (!attempt.submitted_at) throw fail(409, 'Only submitted CAT attempts can be appealed.')
+    const body = await readBody(req)
+    const reason = cleanString(body.reason, 2000)
+    if (!reason) throw fail(400, 'Explain why this CAT mark should be reviewed.')
+    const id = randomUUID()
+    let appeal
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const saved = db.prepare(`
+        INSERT INTO assessment_appeals
+          (id, assessment_type, assessment_id, attempt_id, student_user_id, reason, original_score, original_total)
+        VALUES (?, 'timed-cat', ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(assessment_type, attempt_id, student_user_id) DO UPDATE SET
+          reason = excluded.reason,
+          status = 'open',
+          resolution = NULL,
+          resolved_by = NULL,
+          resolved_at = NULL
+        WHERE assessment_appeals.status IN ('open', 'declined')
+      `).run(id, attempt.assessment_id, attempt.id, user.id, reason, attempt.revised_score ?? attempt.original_score ?? attempt.score, attempt.total)
+      if (!saved.changes) throw fail(409, 'This appeal is already under review or has been decided.')
+      appeal = db.prepare(`
+        SELECT * FROM assessment_appeals
+        WHERE assessment_type = 'timed-cat' AND attempt_id = ? AND student_user_id = ?
+      `).get(attempt.id, user.id)
+      appendAssessmentEvent(attempt.id, 'appeal_opened', 'student')
+      recordAudit(user.id, 'assessment.appeal_opened', 'assessment_appeal', appeal.id, { assessmentId: attempt.assessment_id, attemptId: attempt.id })
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    send(res, 201, { appeal })
+    return
+  }
+  if (method === 'GET' && path === '/api/assessment-appeals') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const appeals = db.prepare(`
+      SELECT appeal.*, cat.class_id, cat.title AS assessment_title,
+        u.display_name AS student_name, u.email AS student_email
+      FROM assessment_appeals appeal
+      JOIN timed_class_assessments cat ON cat.id = appeal.assessment_id
+      JOIN institution_classes c ON c.id = cat.class_id
+      JOIN users u ON u.id = appeal.student_user_id
+      WHERE cat.teacher_user_id = ? AND c.teacher_user_id = ?
+        AND EXISTS (
+          SELECT 1 FROM institution_memberships membership
+          WHERE membership.institution_id = c.institution_id
+            AND membership.user_id = ? AND membership.role IN ('teacher', 'lecturer', 'tutor')
+        )
+      ORDER BY CASE appeal.status WHEN 'open' THEN 0 WHEN 'under_review' THEN 1 ELSE 2 END,
+        appeal.created_at DESC
+    `).all(user.id, user.id, user.id)
+    send(res, 200, { appeals })
+    return
+  }
+  const assessmentAppealReviewMatch = path.match(/^\/api\/assessment-appeals\/([^/]+)$/)
+  if (assessmentAppealReviewMatch && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const appeal = db.prepare(`
+      SELECT appeal.*, cat.class_id
+      FROM assessment_appeals appeal
+      JOIN timed_class_assessments cat ON cat.id = appeal.assessment_id
+      WHERE appeal.id = ?
+    `).get(assessmentAppealReviewMatch[1])
+    if (!appeal) throw fail(404, 'Assessment appeal not found.')
+    if (!classTeacherIsCurrent(user.id, appeal.class_id)) throw fail(403, 'Only the assigned teacher can decide this appeal.')
+    if (!['open', 'under_review'].includes(appeal.status)) throw fail(409, 'This appeal has already been reviewed.')
+    const body = await readBody(req)
+    if (!['under_review', 'resolved', 'declined'].includes(body.status)) throw fail(400, 'Unsupported appeal decision.')
+    const attempt = db.prepare('SELECT * FROM timed_class_attempts WHERE id = ?').get(appeal.attempt_id)
+    if (!attempt) throw fail(404, 'CAT attempt not found.')
+    let revisionScore = attempt.revised_score ?? attempt.original_score ?? attempt.score
+    if (body.status === 'resolved') {
+      revisionScore = Number(body.revisionScore)
+      if (!Number.isInteger(revisionScore) || revisionScore < 0 || revisionScore > attempt.total) {
+        throw fail(400, 'The revised score must be between 0 and the attempt total.')
+      }
+    }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`
+        INSERT INTO assessment_appeal_decisions
+          (id, appeal_id, teacher_user_id, status, resolution, revision_score)
+        VALUES (?, ?, ?, ?, ?, ?)
+      `).run(
+        randomUUID(),
+        appeal.id,
+        user.id,
+        body.status,
+        cleanOptionalString(body.resolution, 2000) || null,
+        body.status === 'resolved' ? revisionScore : null,
+      )
+      db.prepare(`
+        UPDATE assessment_appeals
+        SET status = ?, resolution = ?, resolved_by = ?,
+          revision_score = ?, resolved_at = CASE WHEN ? IN ('resolved', 'declined') THEN CURRENT_TIMESTAMP ELSE resolved_at END
+        WHERE id = ?
+      `).run(body.status, cleanOptionalString(body.resolution, 2000) || null, user.id, body.status === 'resolved' ? revisionScore : null, body.status, appeal.id)
+      appendAssessmentEvent(attempt.id, 'appeal_decision', 'teacher', { status: body.status })
+      if (body.status === 'resolved') {
+        db.prepare(`
+          UPDATE timed_class_attempts
+          SET original_score = COALESCE(original_score, score),
+            revised_score = ?
+          WHERE id = ?
+        `).run(revisionScore, attempt.id)
+      }
+      recordAudit(user.id, `assessment.appeal_${body.status}`, 'assessment_appeal', appeal.id, {
+        assessmentId: appeal.assessment_id,
+        attemptId: appeal.attempt_id,
+        revisionScore: body.status === 'resolved' ? revisionScore : null,
+      })
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    send(res, 200, { appeal: db.prepare('SELECT * FROM assessment_appeals WHERE id = ?').get(appeal.id) })
     return
   }
   if (method === 'GET' && path === '/api/guardian/invitations') {
@@ -5923,6 +6832,22 @@ const route = async (req, res) => {
     }
     if (!authorized) {
       authorized = Boolean(db.prepare(`
+        SELECT 1 FROM portfolio_assets attachment
+        JOIN learner_portfolios portfolio ON portfolio.id = attachment.portfolio_id
+        JOIN institution_class_students roster ON roster.student_user_id = portfolio.user_id
+        JOIN institution_classes class
+          ON class.id = roster.class_id AND class.institution_id = portfolio.institution_id
+        JOIN institution_memberships teacher_membership
+          ON teacher_membership.institution_id = class.institution_id
+          AND teacher_membership.user_id = class.teacher_user_id
+          AND teacher_membership.role IN ('teacher', 'lecturer', 'tutor')
+        WHERE attachment.asset_id = ? AND class.teacher_user_id = ?
+          AND portfolio.status IN ('submitted', 'verified', 'needs_revision')
+        LIMIT 1
+      `).get(asset.id, user.id))
+    }
+    if (!authorized) {
+      authorized = Boolean(db.prepare(`
         SELECT 1 FROM assignment_assets attachment
         JOIN assignments assignment ON assignment.id = attachment.assignment_id
         JOIN institution_classes class ON class.id = assignment.class_id
@@ -6194,7 +7119,8 @@ const route = async (req, res) => {
         activeTasks: activeTaskCount,
       },
       upcoming: db.prepare(`
-        SELECT tasks.*, subjects.name AS subject_name FROM tasks
+        SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision, subjects.name AS subject_name FROM tasks
+        LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
         LEFT JOIN subjects ON subjects.id = tasks.subject_id
         WHERE tasks.user_id = ? AND tasks.completed = 0 ORDER BY tasks.due_date LIMIT 4
       `).all(user.id),
@@ -6230,7 +7156,8 @@ const route = async (req, res) => {
         WHERE n.user_id = ? ORDER BY n.updated_at DESC LIMIT 40
       `).all(user.id) },
       tasks: { tasks: db.prepare(`
-        SELECT tasks.*, subjects.name AS subject_name FROM tasks
+        SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision, subjects.name AS subject_name FROM tasks
+        LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
         LEFT JOIN subjects ON subjects.id = tasks.subject_id
         WHERE tasks.user_id = ? ORDER BY tasks.completed, tasks.due_date LIMIT 100
       `).all(user.id) },
@@ -6315,7 +7242,11 @@ const route = async (req, res) => {
       SELECT COUNT(*) AS count, COALESCE(AVG(CAST(score AS REAL) / NULLIF(total, 0) * 100), 0) AS average
       FROM attempts WHERE user_id = ? AND submitted_at IS NOT NULL
     `).get(user.id)
-    const upcoming = db.prepare('SELECT tasks.*, subjects.name AS subject_name FROM tasks LEFT JOIN subjects ON subjects.id = tasks.subject_id WHERE tasks.user_id = ? AND tasks.completed = 0 ORDER BY tasks.due_date LIMIT 4').all(user.id)
+    const upcoming = db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision, subjects.name AS subject_name
+      FROM tasks
+      LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+      LEFT JOIN subjects ON subjects.id = tasks.subject_id
+      WHERE tasks.user_id = ? AND tasks.completed = 0 ORDER BY tasks.due_date LIMIT 4`).all(user.id)
     const activeTaskCount = db.prepare('SELECT COUNT(*) AS count FROM tasks WHERE user_id = ? AND completed = 0').get(user.id).count
     const recent = db.prepare(`
       SELECT a.id, a.score, a.total, a.submitted_at, e.title, s.name AS subject_name
@@ -6434,10 +7365,16 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const content = cleanString(body.content, 6000)
     const image = body.imageDataUrl === undefined ? null : parseImageDataUrl(body.imageDataUrl, 512 * 1024)
+    const useUploadedNotes = body.useUploadedNotes === true
     if (!content && !image) throw fail(400, 'Write a question or attach an image for your tutor.')
     const prompt = content || 'Please help me understand the attached image.'
     const privacyRefusal = privateOtherUserDataRequest(content) ? privateOtherUserDataRefusal : null
-    if (!process.env.OPENAI_API_KEY && !privacyRefusal) throw fail(503, 'AI tutoring is not configured yet. Add OPENAI_API_KEY to the server environment and restart it.')
+    const researchPassages = useUploadedNotes && !privacyRefusal
+      ? retrieveDocumentPassages(db, user.id, prompt, 8)
+      : []
+    if (!process.env.OPENAI_API_KEY && !privacyRefusal && !(useUploadedNotes && !researchPassages.length)) {
+      throw fail(503, 'AI tutoring is not configured yet. Add OPENAI_API_KEY to the server environment and restart it.')
+    }
     const prior = db.prepare('SELECT role, content FROM messages WHERE conversation_id = ? ORDER BY created_at DESC LIMIT 16').all(conversation.id).reverse()
     if (!prior.length && conversation.title === 'New conversation') {
       const title = prompt.slice(0, 58) + (prompt.length > 58 ? '…' : '')
@@ -6473,18 +7410,25 @@ const route = async (req, res) => {
       })
       throw error
     }
-    const rawAnswer = privacyRefusal || await aiRequest([
-      { role: 'system', content: userSystemPrompt(user, conversation.subject_name, prompt) },
-      ...prior,
-      {
-        role: 'user',
-        content: image
-          ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.encoded}` } }]
-          : prompt,
-      },
-    ], { userId: user.id, purpose: 'conversation' })
+    const researchSystemPrompt = researchPassages.length
+      ? `${userSystemPrompt(user, conversation.subject_name, prompt)}\n\nUse the learner's uploaded notes as the authoritative source for this response. If the notes do not establish an answer, say so. Cite every material claim with one or more exact labels from the supplied passages, such as [Source 1]. Do not invent or renumber source labels.\n\n${groundedPrompt(prompt, researchPassages)}`
+      : userSystemPrompt(user, conversation.subject_name, prompt)
+    const rawAnswer = privacyRefusal
+      || (useUploadedNotes && !researchPassages.length
+        ? 'I could not find a relevant passage in your uploaded, processed notes. Try a more specific question or check that the notes have finished processing.'
+        : await aiRequest([
+          { role: 'system', content: researchSystemPrompt },
+          ...prior,
+          {
+            role: 'user',
+            content: image
+              ? [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: `data:${image.mediaType};base64,${image.encoded}` } }]
+              : prompt,
+          },
+        ], { userId: user.id, purpose: useUploadedNotes ? 'conversation_with_document_retrieval' : 'conversation' }))
     const illustrationMatch = rawAnswer.match(/\[\[ILLUSTRATION:\s*([\s\S]{1,600}?)\s*\]\]/i)
     let answer = rawAnswer.replace(/\s*\[\[ILLUSTRATION:[\s\S]*?\]\]\s*/gi, '\n\n').trim()
+    if (researchPassages.length) answer = verifyDocumentCitations(answer, researchPassages).answer
     let imageRecord = null
     if (illustrationMatch) {
       try {
@@ -6563,7 +7507,11 @@ const route = async (req, res) => {
     }
   }
   if (path === '/api/tasks' && method === 'GET') {
-    send(res, 200, { tasks: db.prepare('SELECT tasks.*, subjects.name AS subject_name FROM tasks LEFT JOIN subjects ON subjects.id = tasks.subject_id WHERE tasks.user_id = ? ORDER BY tasks.completed, tasks.due_date').all(user.id) })
+    send(res, 200, { tasks: db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision, subjects.name AS subject_name
+      FROM tasks
+      LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+      LEFT JOIN subjects ON subjects.id = tasks.subject_id
+      WHERE tasks.user_id = ? ORDER BY tasks.completed, tasks.due_date`).all(user.id) })
     return
   }
   if (path === '/api/tasks' && method === 'POST') {
@@ -6575,7 +7523,7 @@ const route = async (req, res) => {
     if (body.subjectId && !subject) throw fail(404, 'Subject not found.')
     const id = randomUUID()
     db.prepare('INSERT INTO tasks (id, user_id, subject_id, title, task_type, due_date) VALUES (?, ?, ?, ?, ?, ?)').run(id, user.id, subject?.id || null, title, type, dueDate)
-    send(res, 201, { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(id) })
+    send(res, 201, { task: db.prepare('SELECT *, 1 AS revision FROM tasks WHERE id = ?').get(id) })
     return
   }
   if (path === '/api/timetable' && method === 'GET') {
@@ -6631,7 +7579,10 @@ const route = async (req, res) => {
   }
   const taskMatch = path.match(/^\/api\/tasks\/([^/]+)$/)
   if (taskMatch) {
-    const task = db.prepare('SELECT * FROM tasks WHERE id = ? AND user_id = ?').get(taskMatch[1], user.id)
+    const task = db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision
+      FROM tasks
+      LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+      WHERE tasks.id = ? AND tasks.user_id = ?`).get(taskMatch[1], user.id)
     if (!task) throw fail(404, 'Study task not found.')
     if (method === 'DELETE') {
       db.prepare('DELETE FROM tasks WHERE id = ?').run(task.id)
@@ -6641,25 +7592,62 @@ const route = async (req, res) => {
     if (method === 'PATCH') {
       const body = await readBody(req)
       if (typeof body.completed !== 'boolean') throw fail(400, 'A completion status is required.')
-      db.prepare('UPDATE tasks SET completed = ? WHERE id = ?').run(Number(body.completed), task.id)
-      if (body.completed) {
-        recordLearnerActivity(db, {
-          userId: user.id,
-          subjectId: task.subject_id,
-          activityType: 'study_task_completion',
-          sourceType: 'study_task',
-          sourceId: task.id,
-          title: task.title,
-          verificationStatus: 'recorded',
-          facts: { taskType: task.task_type, selfReportedCompletion: true },
-        })
+      db.exec('BEGIN IMMEDIATE')
+      try {
+        const current = db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision
+          FROM tasks
+          LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+          WHERE tasks.id = ? AND tasks.user_id = ?`).get(task.id, user.id)
+        if (!current) throw fail(404, 'Study task not found.')
+        const completionChanged = Number(current.completed) !== Number(body.completed)
+        if (completionChanged) {
+          db.prepare('UPDATE tasks SET completed = ? WHERE id = ? AND user_id = ?')
+            .run(Number(body.completed), current.id, user.id)
+          db.prepare(`INSERT INTO task_sync_revisions (task_id, user_id, revision) VALUES (?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET user_id = excluded.user_id, revision = excluded.revision`)
+            .run(current.id, user.id, Number(current.revision) + 1)
+          if (body.completed) {
+            recordLearnerActivity(db, {
+              userId: user.id,
+              subjectId: current.subject_id,
+              activityType: 'study_task_completion',
+              sourceType: 'study_task',
+              sourceId: current.id,
+              title: current.title,
+              verificationStatus: 'recorded',
+              facts: { taskType: current.task_type, selfReportedCompletion: true },
+            })
+          }
+        }
+        db.exec('COMMIT')
+      } catch (error) {
+        db.exec('ROLLBACK')
+        throw error
       }
-      send(res, 200, { task: db.prepare('SELECT * FROM tasks WHERE id = ?').get(task.id) })
+      send(res, 200, { task: db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision
+        FROM tasks
+        LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+        WHERE tasks.id = ? AND tasks.user_id = ?`).get(task.id, user.id) })
       return
     }
   }
   if (path === '/api/assessments' && method === 'GET') {
-    send(res, 200, { assessments: db.prepare('SELECT e.id, e.title, e.topic, e.difficulty, e.duration_minutes, e.created_at, s.name AS subject_name FROM assessments e LEFT JOIN subjects s ON s.id = e.subject_id WHERE e.user_id = ? ORDER BY e.created_at DESC').all(user.id) })
+    personalAssessmentMaintenance()
+    send(res, 200, {
+      assessments: db.prepare(`
+        SELECT e.id, e.title, e.topic, e.difficulty, e.duration_minutes, e.created_at,
+          s.name AS subject_name,
+          EXISTS (
+            SELECT 1 FROM attempts active
+            WHERE active.assessment_id = e.id AND active.user_id = e.user_id
+              AND active.submitted_at IS NULL
+          ) AS has_active_attempt
+        FROM assessments e
+        LEFT JOIN subjects s ON s.id = e.subject_id
+        WHERE e.user_id = ?
+        ORDER BY e.created_at DESC
+      `).all(user.id),
+    })
     return
   }
   if (path === '/api/assessments/generate' && method === 'POST') {
@@ -6688,17 +7676,30 @@ const route = async (req, res) => {
     }
     const id = randomUUID()
     const title = `${topic} · ${difficulty} practice`
-    db.prepare('INSERT INTO assessments (id, user_id, subject_id, title, topic, difficulty, duration_minutes, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, user.id, subject.id, title, topic, difficulty, duration, JSON.stringify(questions))
+    const questionsJson = JSON.stringify(questions)
+    db.prepare('INSERT INTO assessments (id, user_id, subject_id, title, topic, difficulty, duration_minutes, questions_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?)').run(id, user.id, subject.id, title, topic, difficulty, duration, questionsJson)
+    db.prepare(`
+      INSERT INTO assessment_versions (id, assessment_type, assessment_id, owner_user_id, version, questions_json)
+      VALUES (?, 'personal', ?, ?, 1, ?)
+    `).run(randomUUID(), id, user.id, questionsJson)
+    const insertQuestion = db.prepare(`
+      INSERT INTO assessment_questions
+        (id, owner_user_id, question_type, prompt, content_json)
+      VALUES (?, ?, 'multiple-choice', ?, ?)
+    `)
+    for (const question of questions) insertQuestion.run(randomUUID(), user.id, question.prompt, JSON.stringify(question))
     send(res, 201, { assessment: { id, title, topic, difficulty, duration_minutes: duration, question_count: questions.length } })
     return
   }
   const assessmentMatch = path.match(/^\/api\/assessments\/([^/]+)$/)
   if (assessmentMatch && method === 'GET') {
+    personalAssessmentMaintenance()
     const assessment = db.prepare('SELECT * FROM assessments WHERE id = ? AND user_id = ?').get(assessmentMatch[1], user.id)
     if (!assessment) throw fail(404, 'Assessment not found.')
     const completed = db.prepare('SELECT * FROM attempts WHERE assessment_id = ? AND user_id = ? AND submitted_at IS NOT NULL ORDER BY submitted_at DESC LIMIT 1').get(assessment.id, user.id)
+    const { questions_json: questionsJson, ...assessmentDetails } = assessment
     send(res, 200, {
-      assessment: { ...assessment, questions: JSON.parse(assessment.questions_json).map(({ prompt, options }) => ({ prompt, options })) },
+      assessment: { ...assessmentDetails, questions: JSON.parse(questionsJson).map(({ prompt, options }) => ({ prompt, options })) },
       completed: completed ? { score: completed.score, total: completed.total, submitted_at: completed.submitted_at } : null,
     })
     return
@@ -6707,12 +7708,44 @@ const route = async (req, res) => {
   if (assessmentAttemptMatch && method === 'POST') {
     const assessment = db.prepare('SELECT * FROM assessments WHERE id = ? AND user_id = ?').get(assessmentAttemptMatch[1], user.id)
     if (!assessment) throw fail(404, 'Assessment not found.')
+    personalAssessmentMaintenance()
     const questions = JSON.parse(assessment.questions_json)
-    const existing = db.prepare('SELECT id FROM attempts WHERE assessment_id = ? AND user_id = ? AND submitted_at IS NULL').get(assessment.id, user.id)
-    if (existing) throw fail(409, 'You already have an active attempt for this assessment.')
-    const id = randomUUID()
-    db.prepare('INSERT INTO attempts (id, assessment_id, user_id, total) VALUES (?, ?, ?, ?)').run(id, assessment.id, user.id, questions.length)
-    send(res, 201, { attempt: { id, total: questions.length } })
+    db.exec('BEGIN IMMEDIATE')
+    let attempt
+    let created = false
+    try {
+      attempt = db.prepare('SELECT * FROM attempts WHERE assessment_id = ? AND user_id = ? AND submitted_at IS NULL')
+        .get(assessment.id, user.id)
+      if (!attempt) {
+        const id = randomUUID()
+        const form = buildAssessmentAttemptForm('personal', assessment)
+        db.prepare('INSERT INTO attempts (id, assessment_id, user_id, total, form_json) VALUES (?, ?, ?, ?, ?)')
+          .run(id, assessment.id, user.id, form.length, JSON.stringify(form))
+        attempt = db.prepare('SELECT * FROM attempts WHERE id = ?').get(id)
+        created = true
+      } else if (!attempt.form_json) {
+        db.prepare('UPDATE attempts SET form_json = ? WHERE id = ?')
+          .run(assessment.questions_json, attempt.id)
+        attempt.form_json = assessment.questions_json
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    const expiresAt = storedDateMs(attempt.started_at) + assessment.duration_minutes * 60_000
+    if (!Number.isFinite(expiresAt)) throw fail(500, 'The assessment attempt start time could not be read.')
+    const attemptQuestions = JSON.parse(attempt.form_json || assessment.questions_json)
+    send(res, created ? 201 : 200, {
+      attempt: {
+        id: attempt.id,
+        total: attempt.total,
+        answers: JSON.parse(attempt.answers_json || '{}'),
+        started_at: attempt.started_at,
+        expires_at: new Date(expiresAt).toISOString(),
+        questions: attemptQuestions.map(({ prompt, options }) => ({ prompt, options })),
+      },
+    })
     return
   }
   const attemptMatch = path.match(/^\/api\/attempts\/([^/]+)$/)
@@ -6720,66 +7753,27 @@ const route = async (req, res) => {
     const attempt = db.prepare('SELECT * FROM attempts WHERE id = ? AND user_id = ?').get(attemptMatch[1], user.id)
     if (!attempt) throw fail(404, 'Assessment attempt not found.')
     if (attempt.submitted_at) throw fail(409, 'This assessment has already been submitted.')
-    const elapsed = Date.now() - new Date(`${attempt.started_at.replace(' ', 'T')}Z`).getTime()
     const duration = db.prepare('SELECT duration_minutes FROM assessments WHERE id = ?').get(attempt.assessment_id).duration_minutes
-    if (elapsed > duration * 60_000) throw fail(409, 'This assessment time has expired. Submit it to receive your result.')
+    if (!Number.isFinite(duration) || Date.now() >= storedDateMs(attempt.started_at) + duration * 60_000) {
+      send(res, 200, { ok: true, submitted: true, result: completePracticeAttempt(attempt.id, user.id) })
+      return
+    }
     const body = await readBody(req)
-    if (!body.answers || typeof body.answers !== 'object' || Array.isArray(body.answers)) throw fail(400, 'Answers must be provided as an object.')
-    db.prepare('UPDATE attempts SET answers_json = ? WHERE id = ?').run(JSON.stringify(body.answers), attempt.id)
+    const questions = JSON.parse(db.prepare('SELECT questions_json FROM assessments WHERE id = ?').get(attempt.assessment_id).questions_json)
+    const { answers, invalidCount } = normalizePracticeAnswerMap(body.answers, questions.length)
+    if (invalidCount) throw fail(400, 'One or more answers are invalid.')
+    const updated = db.prepare('UPDATE attempts SET answers_json = ? WHERE id = ? AND submitted_at IS NULL')
+      .run(JSON.stringify(answers), attempt.id)
+    if (!updated.changes) throw fail(409, 'This assessment has already expired or been submitted.')
     send(res, 200, { ok: true })
     return
   }
   const attemptSubmitMatch = path.match(/^\/api\/attempts\/([^/]+)\/submit$/)
   if (attemptSubmitMatch && method === 'POST') {
-    const attempt = db.prepare(`
-      SELECT a.*, e.questions_json, e.title, e.topic, e.subject_id, subject.name AS subject_name
-      FROM attempts a
-      JOIN assessments e ON e.id = a.assessment_id
-      LEFT JOIN subjects subject ON subject.id = e.subject_id
-      WHERE a.id = ? AND a.user_id = ?
-    `).get(attemptSubmitMatch[1], user.id)
+    const attempt = db.prepare('SELECT id FROM attempts WHERE id = ? AND user_id = ?')
+      .get(attemptSubmitMatch[1], user.id)
     if (!attempt) throw fail(404, 'Assessment attempt not found.')
-    if (attempt.submitted_at) throw fail(409, 'This assessment has already been submitted.')
-    const duration = db.prepare('SELECT duration_minutes FROM assessments WHERE id = ?').get(attempt.assessment_id).duration_minutes
-    const elapsed = Date.now() - new Date(`${attempt.started_at.replace(' ', 'T')}Z`).getTime()
-    const expired = elapsed > duration * 60_000
-    const questions = JSON.parse(attempt.questions_json)
-    const answers = JSON.parse(attempt.answers_json)
-    for (const key of Object.keys(answers)) {
-      const index = Number(key)
-      if (!Number.isInteger(index) || index < 0 || index >= questions.length || !Number.isInteger(Number(answers[key])) || Number(answers[key]) < 0 || Number(answers[key]) > 3) {
-        throw fail(400, 'One or more submitted answers are invalid.')
-      }
-    }
-    const score = questions.reduce((total, question, index) => total + (Number(answers[index]) === question.answer ? 1 : 0), 0)
-    db.prepare('UPDATE attempts SET score = ?, submitted_at = CURRENT_TIMESTAMP WHERE id = ?').run(score, attempt.id)
-    recordLearnerActivity(db, {
-      userId: user.id,
-      subjectId: attempt.subject_id,
-      activityType: 'practice_assessment',
-      sourceType: 'assessment_attempt',
-      sourceId: attempt.id,
-      title: attempt.title,
-      score,
-      maxScore: questions.length,
-      verificationStatus: 'verified',
-      facts: { topic: attempt.topic, subject: attempt.subject_name, score, maximumScore: questions.length, timedOut: expired },
-    })
-    recordAssessmentMastery(user.id, {
-      id: attempt.assessment_id,
-      subject_id: db.prepare('SELECT subject_id FROM assessments WHERE id = ?').get(attempt.assessment_id).subject_id,
-      topic: db.prepare('SELECT topic FROM assessments WHERE id = ?').get(attempt.assessment_id).topic,
-    }, score, questions.length)
-    recordAudit(user.id, expired ? 'assessment.auto_expired_submission' : 'assessment.submitted', 'attempt', attempt.id, { score, total: questions.length })
-    const review = questions.map((question, index) => ({
-      prompt: question.prompt,
-      options: question.options,
-      selected: Number.isInteger(Number(answers[index])) ? Number(answers[index]) : null,
-      answer: question.answer,
-      explanation: question.explanation,
-      correct: Number(answers[index]) === question.answer,
-    }))
-    send(res, 200, { score, total: questions.length, percent: Math.round(score / questions.length * 100), review })
+    send(res, 200, completePracticeAttempt(attempt.id, user.id))
     return
   }
   if (path === '/api/intelligence/profile' && method === 'GET') {
@@ -6886,14 +7880,132 @@ const route = async (req, res) => {
     const deviceId = typeof body.deviceId === 'string' ? cleanString(body.deviceId, 180) : ''
     const operation = typeof body.operation === 'string' ? cleanString(body.operation, 80) : ''
     const entityType = typeof body.entityType === 'string' ? cleanString(body.entityType, 80) : ''
-    if (!deviceId || !operation || !entityType || !body.payload || typeof body.payload !== 'object') throw fail(400, 'Sync operation, device, entity and payload are required.')
-    const id = randomUUID()
-    db.prepare(`INSERT INTO platform_sync_outbox
-      (id, user_id, device_id, operation, entity_type, entity_id, payload_json, base_revision)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, user.id, deviceId, operation, entityType,
-      typeof body.entityId === 'string' ? cleanString(body.entityId, 180) : null,
-      JSON.stringify(body.payload), typeof body.baseRevision === 'string' ? cleanString(body.baseRevision, 180) : null)
-    send(res, 202, { queued: true, syncId: id })
+    const syncId = typeof body.syncId === 'string' ? cleanString(body.syncId, 180) : ''
+    const entityId = typeof body.entityId === 'string' ? cleanString(body.entityId, 180) : ''
+    const baseRevision = Number(body.baseRevision)
+    if (!syncId || syncId.length < 8 || !deviceId || !entityId || !Number.isSafeInteger(baseRevision) || baseRevision < 1 ||
+        !body.payload || typeof body.payload !== 'object' || Array.isArray(body.payload)) {
+      throw fail(400, 'A sync ID, device, entity, positive base revision and payload are required.')
+    }
+    if (entityType !== 'task' || operation !== 'set_completed' ||
+        Object.keys(body.payload).length !== 1 || typeof body.payload.completed !== 'boolean') {
+      throw fail(400, 'Only study-task completion can be synchronized. Exams, payments and other actions remain online-only.')
+    }
+
+    const payloadJson = JSON.stringify({ completed: body.payload.completed })
+    const readSyncResult = (record) => ({
+      syncId: record.id,
+      status: record.status,
+      serverRevision: record.server_revision === null ? null : Number(record.server_revision),
+      conflict: record.conflict_json ? JSON.parse(record.conflict_json) : null,
+    })
+    const prior = db.prepare('SELECT * FROM platform_sync_outbox WHERE id = ?').get(syncId)
+    if (prior) {
+      const isSameRequest = prior.user_id === user.id && prior.device_id === deviceId &&
+        prior.operation === operation && prior.entity_type === entityType && prior.entity_id === entityId &&
+        prior.base_revision === String(baseRevision) && prior.payload_json === payloadJson
+      if (!isSameRequest) throw fail(409, 'This sync ID was already used for a different request.')
+      send(res, 202, { operation: readSyncResult(prior) })
+      return
+    }
+
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const concurrentPrior = db.prepare('SELECT * FROM platform_sync_outbox WHERE id = ?').get(syncId)
+      if (concurrentPrior) {
+        const isSameRequest = concurrentPrior.user_id === user.id && concurrentPrior.device_id === deviceId &&
+          concurrentPrior.operation === operation && concurrentPrior.entity_type === entityType &&
+          concurrentPrior.entity_id === entityId && concurrentPrior.base_revision === String(baseRevision) &&
+          concurrentPrior.payload_json === payloadJson
+        if (!isSameRequest) throw fail(409, 'This sync ID was already used for a different request.')
+        db.exec('COMMIT')
+        send(res, 202, { operation: readSyncResult(concurrentPrior) })
+        return
+      }
+
+      db.prepare(`INSERT INTO platform_sync_outbox
+        (id, user_id, device_id, operation, entity_type, entity_id, payload_json, base_revision)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(syncId, user.id, deviceId, operation, entityType,
+        entityId, payloadJson, String(baseRevision))
+
+      const task = db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision
+        FROM tasks
+        LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+        WHERE tasks.id = ? AND tasks.user_id = ?`).get(entityId, user.id)
+      let status = 'rejected'
+      let serverRevision = null
+      let conflict = null
+      if (!task) {
+        conflict = { message: 'This study task is no longer available in your account.' }
+      } else if (Number(task.revision) !== baseRevision) {
+        status = 'conflict'
+        conflict = {
+          message: 'This study task changed elsewhere. Choose whether to keep your completion or use the current version.',
+          current: task,
+        }
+        serverRevision = Number(task.revision)
+      } else {
+        const updated = db.prepare('UPDATE tasks SET completed = ? WHERE id = ? AND user_id = ?')
+          .run(Number(body.payload.completed), task.id, user.id)
+        if (updated.changes !== 1) {
+          const current = db.prepare(`SELECT tasks.*, COALESCE(task_sync_revisions.revision, 1) AS revision
+            FROM tasks
+            LEFT JOIN task_sync_revisions ON task_sync_revisions.task_id = tasks.id AND task_sync_revisions.user_id = tasks.user_id
+            WHERE tasks.id = ? AND tasks.user_id = ?`).get(entityId, user.id)
+          status = current ? 'conflict' : 'rejected'
+          conflict = current
+            ? { message: 'This study task changed elsewhere. Choose whether to keep your completion or use the current version.', current }
+            : { message: 'This study task is no longer available in your account.' }
+          serverRevision = current ? Number(current.revision) : null
+        } else {
+          status = 'applied'
+          serverRevision = baseRevision + 1
+          db.prepare(`INSERT INTO task_sync_revisions (task_id, user_id, revision) VALUES (?, ?, ?)
+            ON CONFLICT(task_id) DO UPDATE SET user_id = excluded.user_id, revision = excluded.revision`)
+            .run(task.id, user.id, serverRevision)
+          if (body.payload.completed && !task.completed) {
+            recordLearnerActivity(db, {
+              userId: user.id,
+              subjectId: task.subject_id,
+              activityType: 'study_task_completion',
+              sourceType: 'study_task',
+              sourceId: task.id,
+              title: task.title,
+              verificationStatus: 'recorded',
+              facts: { taskType: task.task_type, selfReportedCompletion: true },
+            })
+          }
+        }
+      }
+      db.prepare(`UPDATE platform_sync_outbox
+        SET status = ?, server_revision = ?, conflict_json = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND user_id = ?`)
+        .run(status, serverRevision === null ? null : String(serverRevision), conflict ? JSON.stringify(conflict) : null, syncId, user.id)
+      const saved = db.prepare('SELECT * FROM platform_sync_outbox WHERE id = ? AND user_id = ?').get(syncId, user.id)
+      db.exec('COMMIT')
+      send(res, 202, { operation: readSyncResult(saved) })
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    return
+  }
+  if (path === '/api/intelligence/sync' && method === 'GET') {
+    const operations = db.prepare(`SELECT id, device_id, operation, entity_type, entity_id, status,
+        server_revision, conflict_json, created_at
+      FROM platform_sync_outbox WHERE user_id = ?
+      ORDER BY created_at DESC, rowid DESC LIMIT 50`).all(user.id).map((record) => ({
+      syncId: record.id,
+      deviceId: record.device_id,
+      operation: record.operation,
+      entityType: record.entity_type,
+      entityId: record.entity_id,
+      status: record.status,
+      serverRevision: record.server_revision === null ? null : Number(record.server_revision),
+      conflict: record.conflict_json ? JSON.parse(record.conflict_json) : null,
+      createdAt: record.created_at,
+    }))
+    send(res, 200, { operations })
     return
   }
   if (path === '/api/curricula' && method === 'GET') {
@@ -7047,6 +8159,7 @@ const route = async (req, res) => {
     return
   }
   if (path === '/api/assignments' && method === 'GET') {
+    timedAssignmentMaintenance()
     const memberships = membershipsFor(user.id)
     const visibility = []
     const values = [user.id]
@@ -7070,6 +8183,7 @@ const route = async (req, res) => {
     const assignments = visibility.length
       ? db.prepare(`SELECT a.*, c.name AS class_name,
           own_submission.status AS submission_status, own_submission.submitted_at,
+        own_submission.submission_reason,
           own_submission.score, own_submission.feedback, own_submission.content AS submission_content,
           own_submission.document_id AS submission_document_id, own_submission.started_at AS submission_started_at
         FROM assignments a
@@ -7086,7 +8200,7 @@ const route = async (req, res) => {
             ORDER BY attachment.created_at
           `).all(assignment.id),
           submission_expires_at: assignment.submission_started_at && assignment.time_limit_minutes
-            ? new Date(storedDateMs(assignment.submission_started_at) + assignment.time_limit_minutes * 60_000).toISOString()
+            ? new Date(timedAssignmentDeadlineMs(assignment, { started_at: assignment.submission_started_at })).toISOString()
             : null,
           submission_attachments: db.prepare(`
             SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
@@ -7141,6 +8255,7 @@ const route = async (req, res) => {
     requireRole(user.id, ['student'])
     const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentStartMatch[1])
     if (!assignment || !studentIsInClass(user.id, assignment.class_id)) throw fail(404, 'Assignment not found for one of your classes.')
+    autoSubmitTimedAssignment(assignment.id, user.id)
     if (assignment.status !== 'published') throw fail(409, 'This assignment is not open for submission.')
     if (!assignment.time_limit_minutes) throw fail(409, 'This assignment does not have a timed attempt.')
     if (assignment.due_at && storedDateMs(assignment.due_at) <= Date.now()) throw fail(409, 'The assignment deadline has passed.')
@@ -7166,6 +8281,7 @@ const route = async (req, res) => {
     requireRole(user.id, ['student'])
     const assignment = db.prepare('SELECT * FROM assignments WHERE id = ?').get(assignmentDraftMatch[1])
     if (!assignment || !studentIsInClass(user.id, assignment.class_id)) throw fail(404, 'Assignment not found for one of your classes.')
+    autoSubmitTimedAssignment(assignment.id, user.id)
     const submission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
       .get(assignment.id, user.id)
     if (!submission || submission.submitted_at) throw fail(409, 'Start an open assignment before saving a draft.')
@@ -7191,26 +8307,46 @@ const route = async (req, res) => {
     if (!assignment) throw fail(404, 'Assignment not found.')
     if (!studentIsInClass(user.id, assignment.class_id)) throw fail(403, 'You are not assigned to this class.')
     if (assignment.status !== 'published') throw fail(409, 'This assignment is not open for submission.')
-    if (assignment.due_at && Date.now() > storedDateMs(assignment.due_at)) throw fail(409, 'The assignment deadline has passed.')
-    const existingSubmission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+    autoSubmitTimedAssignment(assignment.id, user.id)
+    let existingSubmission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
       .get(assignment.id, user.id)
+    if (existingSubmission?.submitted_at) {
+      send(res, 200, { submission: existingSubmission })
+      return
+    }
+    if (assignment.due_at && Date.now() >= storedDateMs(assignment.due_at)) throw fail(409, 'The assignment deadline has passed.')
     if (assignment.time_limit_minutes) {
       if (!existingSubmission?.started_at) throw fail(409, 'Start this timed assignment before submitting.')
-      if (storedDateMs(existingSubmission.started_at) + assignment.time_limit_minutes * 60_000 < Date.now()) {
-        throw fail(409, 'The assignment time limit has ended.')
+      if (Date.now() >= timedAssignmentDeadlineMs(assignment, existingSubmission)) {
+        existingSubmission = autoSubmitTimedAssignment(assignment.id, user.id)
+        send(res, 200, { submission: existingSubmission })
+        return
       }
     }
     const body = await readBody(req)
     const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 10)
+    if (assignment.time_limit_minutes && Date.now() >= timedAssignmentDeadlineMs(assignment, existingSubmission)) {
+      const completed = autoSubmitTimedAssignment(assignment.id, user.id)
+      send(res, 200, { submission: completed })
+      return
+    }
     const id = randomUUID()
-    db.prepare(`INSERT INTO assignment_submissions
-      (id, assignment_id, student_user_id, content, document_id, submitted_at, status)
-      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'submitted')
+    const inserted = db.prepare(`INSERT INTO assignment_submissions
+      (id, assignment_id, student_user_id, content, document_id, submitted_at, status, submission_reason)
+      VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP, 'submitted', 'manual')
       ON CONFLICT(assignment_id, student_user_id) DO UPDATE SET
         content = excluded.content, document_id = excluded.document_id,
-        submitted_at = CURRENT_TIMESTAMP, status = 'submitted', score = NULL, feedback = '', marked_by = NULL, marked_at = NULL`).run(
+        submitted_at = CURRENT_TIMESTAMP, status = 'submitted', submission_reason = 'manual',
+        score = NULL, feedback = '', marked_by = NULL, marked_at = NULL
+      WHERE assignment_submissions.submitted_at IS NULL`).run(
       id, assignment.id, user.id, cleanOptionalString(body.content, 100000),
       typeof body.documentId === 'string' ? cleanString(body.documentId, 180) : null)
+    existingSubmission = db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?')
+      .get(assignment.id, user.id)
+    if (!inserted.changes) {
+      send(res, 200, { submission: existingSubmission })
+      return
+    }
     db.prepare('DELETE FROM assignment_assets WHERE assignment_id = ? AND student_user_id = ?').run(assignment.id, user.id)
     const insertSubmissionAsset = db.prepare('INSERT OR IGNORE INTO assignment_assets (assignment_id, asset_id, student_user_id) VALUES (?, ?, ?)')
     for (const assetId of assetIds) insertSubmissionAsset.run(assignment.id, assetId, user.id)
@@ -7628,10 +8764,108 @@ const route = async (req, res) => {
     send(res, 200, { submission: db.prepare('SELECT * FROM assignment_submissions WHERE assignment_id = ? AND student_user_id = ?').get(assignment.id, assignmentMarkMatch[2]) })
     return
   }
+  if (path === '/api/teacher/portfolio-reviews' && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const portfolios = db.prepare(`
+      SELECT portfolio.*, learner.display_name AS student_name, learner.email AS student_email,
+        (SELECT review.decision FROM teacher_portfolio_reviews review
+          WHERE review.portfolio_id = portfolio.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_decision,
+        (SELECT review.feedback FROM teacher_portfolio_reviews review
+          WHERE review.portfolio_id = portfolio.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_feedback
+      FROM learner_portfolios portfolio
+      JOIN institution_class_students roster ON roster.student_user_id = portfolio.user_id
+      JOIN users learner ON learner.id = portfolio.user_id
+      WHERE roster.class_id = ? AND portfolio.institution_id = ? AND portfolio.status = 'submitted'
+      ORDER BY portfolio.submitted_at DESC, learner.display_name
+      LIMIT 100
+    `).all(classRow.id, classRow.institution_id).map((portfolio) => ({
+      ...portfolio,
+      assets: db.prepare(`
+        SELECT asset.id, asset.original_name, asset.media_type, asset.byte_size
+        FROM portfolio_assets attachment JOIN learning_assets asset ON asset.id = attachment.asset_id
+        WHERE attachment.portfolio_id = ? ORDER BY attachment.created_at
+      `).all(portfolio.id),
+    }))
+    send(res, 200, { portfolios })
+    return
+  }
+  const teacherPortfolioReviewMatch = path.match(/^\/api\/teacher\/portfolios\/([^/]+)\/review$/)
+  if (teacherPortfolioReviewMatch && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanString(body.classId, 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const portfolio = db.prepare(`
+      SELECT portfolio.* FROM learner_portfolios portfolio
+      JOIN institution_class_students roster ON roster.student_user_id = portfolio.user_id
+      WHERE portfolio.id = ? AND roster.class_id = ? AND portfolio.institution_id = ?
+    `).get(teacherPortfolioReviewMatch[1], classRow.id, classRow.institution_id)
+    if (!portfolio) throw fail(404, 'Submitted project evidence was not found in this class.')
+    if (portfolio.status !== 'submitted') throw fail(409, 'Only submitted portfolio evidence can be reviewed.')
+    if (!['verified', 'needs_revision'].includes(body.decision)) {
+      throw fail(400, 'Choose verified or needs revision.')
+    }
+    const feedback = cleanOptionalString(body.feedback, 2000)
+    if (body.decision === 'needs_revision' && !feedback) {
+      throw fail(400, 'Add feedback explaining what the learner should revise.')
+    }
+    const reviewId = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`INSERT INTO teacher_portfolio_reviews
+        (id, portfolio_id, reviewer_user_id, decision, feedback) VALUES (?, ?, ?, ?, ?)`)
+        .run(reviewId, portfolio.id, user.id, body.decision, feedback)
+      db.prepare(`UPDATE learner_portfolios SET status = ?, verified_by = ?,
+        verified_at = CASE WHEN ? = 'verified' THEN CURRENT_TIMESTAMP ELSE NULL END,
+        updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .run(body.decision, body.decision === 'verified' ? user.id : null, body.decision, portfolio.id)
+      if (body.decision === 'verified') {
+        const existingEvidence = db.prepare(`SELECT id FROM learner_evidence
+          WHERE user_id = ? AND evidence_type = 'portfolio' AND source_id = ?`)
+          .get(portfolio.user_id, portfolio.id)
+        const summary = feedback || portfolio.reflection || portfolio.description
+        const metadata = JSON.stringify({ portfolioId: portfolio.id, outcomeId: portfolio.outcome_id })
+        if (existingEvidence) {
+          db.prepare(`UPDATE learner_evidence SET evidence_status = 'verified', verified_by = ?,
+            verified_at = CURRENT_TIMESTAMP, summary = ?, metadata_json = ? WHERE id = ?`)
+            .run(user.id, summary, metadata, existingEvidence.id)
+        } else {
+          db.prepare(`INSERT INTO learner_evidence
+            (id, user_id, institution_id, outcome_id, evidence_type, evidence_status, title, summary,
+             source_id, recorded_by, verified_by, verified_at, metadata_json)
+            VALUES (?, ?, ?, ?, 'portfolio', 'verified', ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, ?)`)
+            .run(randomUUID(), portfolio.user_id, portfolio.institution_id, portfolio.outcome_id,
+              portfolio.title, summary, portfolio.id, portfolio.user_id, user.id, metadata)
+        }
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'teacher.portfolio_reviewed', 'learner_portfolio', portfolio.id, {
+      decision: body.decision,
+      studentUserId: portfolio.user_id,
+      reviewId,
+    })
+    send(res, 200, {
+      portfolio: db.prepare('SELECT * FROM learner_portfolios WHERE id = ?').get(portfolio.id),
+      review: db.prepare('SELECT * FROM teacher_portfolio_reviews WHERE id = ?').get(reviewId),
+    })
+    return
+  }
   if (path === '/api/portfolios' && method === 'GET') {
     const portfolios = db.prepare(`
       SELECT portfolio.*, owner.display_name AS owner_name,
-        CASE WHEN portfolio.user_id = ? THEN 1 ELSE 0 END AS is_owner
+        CASE WHEN portfolio.user_id = ? THEN 1 ELSE 0 END AS is_owner,
+        (SELECT review.decision FROM teacher_portfolio_reviews review
+          WHERE review.portfolio_id = portfolio.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_decision,
+        (SELECT review.feedback FROM teacher_portfolio_reviews review
+          WHERE review.portfolio_id = portfolio.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_feedback
       FROM learner_portfolios portfolio
       JOIN users owner ON owner.id = portfolio.user_id
       LEFT JOIN portfolio_collaborators collaborator
@@ -7659,13 +8893,18 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const title = cleanString(body.title, 180)
     if (!title) throw fail(400, 'Portfolio title is required.')
+    const institutionId = typeof body.institutionId === 'string' ? cleanString(body.institutionId, 180) : null
+    if (institutionId && !db.prepare(`SELECT user_id FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role = 'student'`).get(institutionId, user.id)) {
+      throw fail(404, 'Choose an institution where you are enrolled as a learner.')
+    }
     const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 20)
     const id = randomUUID()
     const status = body.submit === true ? 'submitted' : 'draft'
     db.prepare(`INSERT INTO learner_portfolios
       (id, user_id, institution_id, outcome_id, title, description, document_id, status, reflection, submitted_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE NULL END)`).run(
-      id, user.id, typeof body.institutionId === 'string' ? cleanString(body.institutionId, 180) : null,
+      id, user.id, institutionId,
       typeof body.outcomeId === 'string' ? cleanString(body.outcomeId, 180) : null,
       title, typeof body.description === 'string' ? body.description.trim().slice(0, 4000) : '',
       typeof body.documentId === 'string' ? cleanString(body.documentId, 180) : null,
@@ -7690,8 +8929,15 @@ const route = async (req, res) => {
     const title = body.title === undefined ? portfolio.title : cleanString(body.title, 180)
     const description = body.description === undefined ? portfolio.description : cleanOptionalString(body.description, 4000)
     const reflection = body.reflection === undefined ? portfolio.reflection : cleanOptionalString(body.reflection, 10000)
-    db.prepare(`UPDATE learner_portfolios SET title = ?, description = ?, reflection = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ?`).run(title, description, reflection, portfolio.id)
+    const resubmitting = body.submit === true && portfolio.user_id === user.id && ['draft', 'needs_revision'].includes(portfolio.status)
+    db.prepare(`UPDATE learner_portfolios SET title = ?, description = ?, reflection = ?,
+      status = CASE WHEN ? THEN 'submitted' ELSE status END,
+      submitted_at = CASE WHEN ? THEN CURRENT_TIMESTAMP ELSE submitted_at END,
+      verified_by = CASE WHEN ? THEN NULL ELSE verified_by END,
+      verified_at = CASE WHEN ? THEN NULL ELSE verified_at END,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ?`).run(
+      title, description, reflection, resubmitting ? 1 : 0, resubmitting ? 1 : 0,
+      resubmitting ? 1 : 0, resubmitting ? 1 : 0, portfolio.id)
     if (body.assetIds !== undefined) {
       const assetIds = validateOwnedAssetIds(body.assetIds, user.id, 20)
       db.prepare('DELETE FROM portfolio_assets WHERE portfolio_id = ?').run(portfolio.id)
@@ -7909,6 +9155,34 @@ const subscriptionMaintenance = () => {
 }
 const subscriptionMaintenanceTimer = setInterval(subscriptionMaintenance, Number(process.env.SUBSCRIPTION_MAINTENANCE_INTERVAL_MS || 15 * 60 * 1000))
 subscriptionMaintenanceTimer.unref()
+const personalAssessmentMaintenance = () => {
+  try {
+    const expired = db.prepare(`
+      SELECT attempt.id
+      FROM attempts attempt
+      JOIN assessments assessment ON assessment.id = attempt.assessment_id
+      WHERE attempt.submitted_at IS NULL
+        AND datetime(attempt.started_at, '+' || assessment.duration_minutes || ' minutes') <= CURRENT_TIMESTAMP
+      ORDER BY attempt.started_at
+      LIMIT 100
+    `).all()
+    for (const attempt of expired) {
+      try {
+        completePracticeAttempt(attempt.id)
+      } catch (error) {
+        console.error('Personal assessment auto-submission failed:', error.message)
+      }
+    }
+  } catch (error) {
+    console.error('Personal assessment maintenance failed:', error.message)
+  }
+}
+const personalAssessmentMaintenanceTimer = setInterval(
+  personalAssessmentMaintenance,
+  Number(process.env.PERSONAL_ASSESSMENT_MAINTENANCE_INTERVAL_MS || 15_000),
+)
+personalAssessmentMaintenanceTimer.unref()
+personalAssessmentMaintenance()
 const timedCatMaintenance = () => {
   try {
     const expired = db.prepare(`
@@ -7920,7 +9194,7 @@ const timedCatMaintenance = () => {
       ORDER BY a.started_at
       LIMIT 100
     `).all()
-    for (const attempt of expired) gradeTimedCatAttempt(attempt, attempt)
+    for (const attempt of expired) gradeTimedCatAttempt(attempt, attempt, 'time_expired')
   } catch (error) {
     console.error('Timed CAT marking failed:', error.message)
   }
@@ -7928,6 +9202,39 @@ const timedCatMaintenance = () => {
 const timedCatMaintenanceTimer = setInterval(timedCatMaintenance, Number(process.env.TIMED_CAT_MAINTENANCE_INTERVAL_MS || 15_000))
 timedCatMaintenanceTimer.unref()
 timedCatMaintenance()
+const timedAssignmentMaintenance = () => {
+  try {
+    const expired = db.prepare(`
+      SELECT submission.assignment_id, submission.student_user_id
+      FROM assignment_submissions submission
+      JOIN assignments assignment ON assignment.id = submission.assignment_id
+      WHERE submission.submitted_at IS NULL
+        AND submission.started_at IS NOT NULL
+        AND assignment.time_limit_minutes IS NOT NULL
+        AND (
+          datetime(submission.started_at, '+' || assignment.time_limit_minutes || ' minutes') <= CURRENT_TIMESTAMP
+          OR (assignment.due_at IS NOT NULL AND datetime(assignment.due_at) <= CURRENT_TIMESTAMP)
+        )
+      ORDER BY submission.started_at
+      LIMIT 100
+    `).all()
+    for (const submission of expired) {
+      try {
+        autoSubmitTimedAssignment(submission.assignment_id, submission.student_user_id)
+      } catch (error) {
+        console.error('Timed assignment auto-submission failed:', error.message)
+      }
+    }
+  } catch (error) {
+    console.error('Timed assignment maintenance failed:', error.message)
+  }
+}
+const timedAssignmentMaintenanceTimer = setInterval(
+  timedAssignmentMaintenance,
+  Number(process.env.TIMED_ASSIGNMENT_MAINTENANCE_INTERVAL_MS || 15_000),
+)
+timedAssignmentMaintenanceTimer.unref()
+timedAssignmentMaintenance()
 const onlineClassAttendanceMaintenance = () => {
   try {
     finishExpiredOnlineClasses()

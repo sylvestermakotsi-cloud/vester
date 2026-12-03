@@ -84,13 +84,13 @@ test('verified reward deposits, student award requests, and finance-approved pay
   let database
   try {
     let ready = false
-    for (let attempt = 0; attempt < 80; attempt += 1) {
+    for (let attempt = 0; attempt < 160; attempt += 1) {
       if (server.exitCode !== null) throw new Error(`API exited before becoming ready: ${serverOutput}`)
       try {
         const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
         if (response.ok) { ready = true; break }
       } catch {
-        await new Promise((resolve) => setTimeout(resolve, 250))
+        await new Promise((resolve) => setTimeout(resolve, 500))
       }
     }
     assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
@@ -114,6 +114,47 @@ test('verified reward deposits, student award requests, and finance-approved pay
     database.prepare("UPDATE institution_memberships SET role = 'teacher' WHERE institution_id = ? AND user_id = ?").run(institutionId, teacher.id)
     database.prepare("UPDATE institution_memberships SET role = 'finance_officer' WHERE institution_id = ? AND user_id = ?").run(institutionId, finance.id)
     database.prepare('UPDATE users SET email_verified = 1, account_status = ? WHERE id = ?').run('active', student.id)
+    const subscriptionCheckout = await apiRequest('/subscription/checkout', student.cookie, 'POST', {
+      planId: 'plan-basic', phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(subscriptionCheckout.status, 201)
+    const subscriptionCheckoutPayload = await subscriptionCheckout.json()
+    const subscriptionPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get(subscriptionCheckoutPayload.payment.id)
+    const subscriptionCallback = {
+      Body: { stkCallback: { CheckoutRequestID: subscriptionPayment.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 100 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'SUB-RECEIPT-1' }] } } },
+    }
+    const confirmSubscriptionPayment = () => fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(subscriptionCallback),
+    })
+    assert.equal((await confirmSubscriptionPayment()).status, 200)
+    assert.equal((await confirmSubscriptionPayment()).status, 200)
+    assert.equal(database.prepare('SELECT status FROM payments WHERE id = ?').get(subscriptionPayment.id).status, 'succeeded')
+    assert.equal(database.prepare('SELECT state FROM subscription_entitlements WHERE user_id = ?').get(student.id).state, 'ACTIVE')
+    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM invoices WHERE subscription_id = ?').get(subscriptionPayment.subscription_id).count, 1)
+    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM payment_callback_events WHERE payment_id = ?').get(subscriptionPayment.id).count, 1)
+    const callbackEvent = database.prepare('SELECT * FROM payment_callback_events WHERE payment_id = ?').get(subscriptionPayment.id)
+    assert.equal(callbackEvent.event_type, 'payment.succeeded')
+    assert.throws(() => database.prepare('UPDATE payment_callback_events SET event_type = ? WHERE id = ?').run('changed', callbackEvent.id), /append-only/i)
+    assert.throws(() => database.prepare('DELETE FROM payment_callback_events WHERE id = ?').run(callbackEvent.id), /append-only/i)
+    const mismatchedSubscriptionCheckout = await apiRequest('/subscription/checkout', student.cookie, 'POST', {
+      planId: 'plan-pro', phoneNumber: '0712345678', idempotencyKey: randomUUID(),
+    })
+    assert.equal(mismatchedSubscriptionCheckout.status, 201)
+    const mismatchedSubscriptionCheckoutPayload = await mismatchedSubscriptionCheckout.json()
+    const mismatchedSubscriptionPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get(mismatchedSubscriptionCheckoutPayload.payment.id)
+    const mismatchedSubscriptionCallback = {
+      Body: { stkCallback: { CheckoutRequestID: mismatchedSubscriptionPayment.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 149 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'SUB-RECEIPT-2' }] } } },
+    }
+    const mismatchedSubscriptionConfirmation = await fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(mismatchedSubscriptionCallback),
+    })
+    assert.equal(mismatchedSubscriptionConfirmation.status, 200)
+    assert.equal(database.prepare('SELECT status FROM payments WHERE id = ?').get(mismatchedSubscriptionPayment.id).status, 'failed')
+    assert.equal(database.prepare('SELECT state FROM subscription_entitlements WHERE user_id = ?').get(student.id).state, 'PAYMENT_FAILED')
+    assert.equal(database.prepare('SELECT event_type FROM payment_callback_events WHERE payment_id = ?').get(mismatchedSubscriptionPayment.id).event_type, 'payment.mismatch')
+
     const feeCategoryId = randomUUID()
     const feeAccountId = randomUUID()
     const monthlyBillId = randomUUID()

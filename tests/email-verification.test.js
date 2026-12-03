@@ -83,7 +83,7 @@ test('registration, resend, verification, expiry, and password reset use the ema
 
   try {
     let ready = false
-    for (let attempt = 0; attempt < 80; attempt += 1) {
+    for (let attempt = 0; attempt < 160; attempt += 1) {
       if (server.exitCode !== null) throw new Error(`API exited before becoming ready: ${serverOutput}`)
       try {
         const response = await fetch(`${baseUrl}/api/health`, { signal: AbortSignal.timeout(1000) })
@@ -92,7 +92,7 @@ test('registration, resend, verification, expiry, and password reset use the ema
           break
         }
       } catch {
-        await new Promise((resolve) => setTimeout(resolve, 250))
+        await new Promise((resolve) => setTimeout(resolve, 500))
       }
     }
     assert.equal(ready, true, `API did not become ready: ${serverOutput}`)

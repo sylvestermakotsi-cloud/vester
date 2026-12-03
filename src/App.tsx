@@ -54,10 +54,11 @@ type AttendanceSessionRecord = { id: string; class_id: string; class_name?: stri
 type AttendanceRecord = { student_user_id: string; status: 'present' | 'absent' | 'late' | 'excused'; evidence_note?: string }
 type AttendanceDraft = { status: '' | AttendanceRecord['status']; note: string }
 type TeacherCommandCentreData = {
-  summary: { assignedClasses: number; learners: number; submissionsToMark: number; upcomingClasses: number; attendanceSessionsThisWeek: number; draftLessonPlans: number }
+  summary: { assignedClasses: number; learners: number; submissionsToMark: number; upcomingClasses: number; attendanceSessionsThisWeek: number; draftLessonPlans: number; supportPromptCount: number }
   classes: Array<{ id: string; name: string; academic_level: string; student_count: number }>
   pendingMarking: Array<{ id: string; title: string; due_at?: string; class_id: string; class_name: string; pending_count: number }>
   upcomingClasses: Array<{ id: string; title: string; starts_at: string; duration_minutes: number; started_at?: string; class_name: string; institution_name: string }>
+  supportPrompts: Array<{ class_id: string; class_name: string; student_user_id: string; student_name: string; topic: string; subject_name: string; mastery_score: number; attempts: number; last_assessed_at: string | null; source: string; recommended_follow_up: string }>
 }
 type TeacherLessonPlanContent = {
   title: string
@@ -127,9 +128,34 @@ type GeneratedStudyMaterial = {
   links?: Array<{ from: string; to: string; label: string }>
 }
 type StudyMaterialResult = { document: { title: string }; tool: string; material: GeneratedStudyMaterial }
-type Task = { id: string; title: string; task_type: string; due_date?: string; completed: number; subject_id?: string; subject_name?: string }
+type Task = { id: string; title: string; task_type: string; due_date?: string; completed: number; revision: number; subject_id?: string; subject_name?: string }
+type TaskSyncConflict = { message: string; current?: Task }
+type TaskSyncOperation = {
+  syncId: string
+  deviceId: string
+  operation: 'set_completed'
+  entityType: 'task'
+  entityId: string
+  taskTitle?: string
+  baseRevision: number
+  payload: { completed: boolean }
+  status: 'queued' | 'syncing' | 'conflict' | 'rejected'
+  conflict?: TaskSyncConflict | null
+  error?: string
+}
+type TaskSyncReceipt = {
+  syncId: string
+  deviceId: string
+  operation: string
+  entityType: string
+  entityId: string | null
+  status: 'pending' | 'applied' | 'conflict' | 'rejected'
+  serverRevision: number | null
+  conflict: TaskSyncConflict | null
+  createdAt: string
+}
 type TimetableEntry = { id: string; title: string; entry_type: 'class' | 'rest'; weekday: number; start_time: string; end_time: string; reminder_minutes: number; subject_id?: string; subject_name?: string }
-type Assessment = { id: string; title: string; topic: string; difficulty: string; duration_minutes: number; subject_name?: string; created_at: string }
+type Assessment = { id: string; title: string; topic: string; difficulty: string; duration_minutes: number; subject_name?: string; created_at: string; has_active_attempt?: boolean }
 type Attempt = { id: string; score: number; total: number; submitted_at: string; title: string; topic: string; subject_name?: string }
 type Mastery = { id: string; subject_id: string; subject_name: string; topic_id: string; topic: string; objective: string; mastery_score: number; attempts: number; last_assessed_at?: string; prerequisiteBlocked?: boolean; nextAction?: string; reason?: string; estimatedMinutes?: number }
 type LearningRecommendation = Mastery & {
@@ -399,6 +425,10 @@ function App() {
   const [notes, setNotes] = useState<Note[]>([])
   const [documents, setDocuments] = useState<AcademicDocument[]>([])
   const [tasks, setTasks] = useState<Task[]>([])
+  const [taskSyncQueue, setTaskSyncQueue] = useState<TaskSyncOperation[]>([])
+  const [taskSyncReceipts, setTaskSyncReceipts] = useState<TaskSyncReceipt[]>([])
+  const [taskSyncOnline, setTaskSyncOnline] = useState(navigator.onLine)
+  const [taskSyncError, setTaskSyncError] = useState('')
   const [timetable, setTimetable] = useState<TimetableEntry[]>([])
   const [remindersEnabled, setRemindersEnabled] = useState(false)
   const [assessments, setAssessments] = useState<Assessment[]>([])
@@ -419,6 +449,12 @@ function App() {
   const sessionAnimationTimer = useRef<number | null>(null)
   const toastTimer = useRef<number | null>(null)
   const toastSequence = useRef(0)
+  const taskSyncQueueRef = useRef<TaskSyncOperation[]>([])
+  const taskSyncLock = useRef(false)
+  const taskSyncDeviceId = useRef('')
+  const taskSyncUserId = useRef<string | null>(null)
+  const taskSyncQueueReadable = useRef(true)
+  const flushTaskSyncQueueRef = useRef<() => Promise<void>>(async () => {})
 
   useEffect(() => {
     pageScrollRef.current?.scrollTo({
@@ -517,7 +553,11 @@ function App() {
       setConversations(conversationData.conversations)
       setNotes(noteData.notes)
       setDocuments(documentData.documents)
-      setTasks(taskData.tasks)
+      setTasks(taskData.tasks.map((task) => {
+        const queuedChange = taskSyncQueueRef.current.find((operation) =>
+          operation.entityId === task.id && (operation.status === 'queued' || operation.status === 'syncing'))
+        return queuedChange ? { ...task, completed: Number(queuedChange.payload.completed) } : task
+      }))
       setTimetable(timetableData.entries)
       setAssessments(examData.assessments)
       setAttempts(progressData.attempts)
@@ -530,6 +570,231 @@ function App() {
       else notify(error instanceof Error ? error.message : 'Could not load your learning data.', 'error')
     }
   }, [notify, signOut])
+  const persistTaskSyncQueue = useCallback((queue: TaskSyncOperation[]) => {
+    if (!user?.id || taskSyncUserId.current !== user.id) throw new Error('Sign in before saving offline study-task changes.')
+    localStorage.setItem(`vester-task-sync-${user.id}`, JSON.stringify(queue))
+    taskSyncQueueRef.current = queue
+    setTaskSyncQueue(queue)
+  }, [user?.id])
+  const refreshTasks = useCallback(async () => {
+    const result = await API<{ tasks: Task[] }>('/tasks')
+    setTasks(result.tasks)
+  }, [])
+  const flushTaskSyncQueue = useCallback(async () => {
+    if (!user?.id || !navigator.onLine || taskSyncLock.current) return
+    const ownerId = user.id
+    taskSyncLock.current = true
+    setTaskSyncError('')
+    try {
+      for (const queuedOperation of [...taskSyncQueueRef.current]) {
+        if (taskSyncUserId.current !== ownerId) return
+        if (queuedOperation.status !== 'queued') continue
+        persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
+          ? { ...operation, status: 'syncing', error: undefined }
+          : operation))
+        try {
+          const result = await API<{ operation: { syncId: string; status: string; serverRevision: number | null; conflict: TaskSyncConflict | null } }>(
+            '/intelligence/sync',
+            request('POST', {
+              syncId: queuedOperation.syncId,
+              deviceId: queuedOperation.deviceId,
+              operation: queuedOperation.operation,
+              entityType: queuedOperation.entityType,
+              entityId: queuedOperation.entityId,
+              baseRevision: queuedOperation.baseRevision,
+              payload: queuedOperation.payload,
+            }),
+          )
+          if (taskSyncUserId.current !== ownerId) return
+          const serverOperation = result.operation
+          if (serverOperation.status === 'applied') {
+            const serverRevision = serverOperation.serverRevision
+            if (serverRevision !== null) {
+              setTasks((current) => current.map((task) => task.id === queuedOperation.entityId
+                ? { ...task, completed: Number(queuedOperation.payload.completed), revision: serverRevision }
+                : task))
+            }
+            persistTaskSyncQueue(taskSyncQueueRef.current.filter((operation) => operation.syncId !== queuedOperation.syncId))
+          } else if (serverOperation.status === 'conflict' || serverOperation.status === 'rejected') {
+            persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
+              ? { ...operation, status: serverOperation.status as 'conflict' | 'rejected', conflict: serverOperation.conflict }
+              : operation))
+            if (serverOperation.conflict?.current) {
+              const currentTask = serverOperation.conflict.current
+              setTasks((current) => current.map((task) => task.id === currentTask.id ? { ...task, ...currentTask } : task))
+            }
+          } else {
+            persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
+              ? { ...operation, status: 'queued', error: 'The server has not finished applying this change yet.' }
+              : operation))
+            break
+          }
+        } catch (error) {
+          persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
+            ? { ...operation, status: 'queued', error: error instanceof Error ? error.message : 'Could not sync this study task.' }
+            : operation))
+          setTaskSyncError(error instanceof Error ? error.message : 'Could not sync study tasks.')
+          break
+        }
+      }
+      await refreshTasks()
+      const { operations } = await API<{ operations: TaskSyncReceipt[] }>('/intelligence/sync')
+      setTaskSyncReceipts(operations)
+      setTaskSyncError('')
+    } catch (error) {
+      if (taskSyncUserId.current === ownerId) {
+        setTaskSyncError(error instanceof Error ? error.message : 'Could not refresh study-task sync status.')
+      }
+    } finally {
+      taskSyncLock.current = false
+      if (taskSyncUserId.current !== ownerId && taskSyncUserId.current && navigator.onLine) {
+        void flushTaskSyncQueueRef.current()
+      }
+    }
+  }, [persistTaskSyncQueue, refreshTasks, user?.id])
+  useEffect(() => {
+    flushTaskSyncQueueRef.current = flushTaskSyncQueue
+  }, [flushTaskSyncQueue])
+  useEffect(() => {
+    taskSyncUserId.current = user?.id || null
+    if (!user?.id) {
+      taskSyncQueueRef.current = []
+      taskSyncDeviceId.current = ''
+      taskSyncQueueReadable.current = true
+      setTaskSyncQueue([])
+      setTaskSyncReceipts([])
+      setTaskSyncError('')
+      return
+    }
+    taskSyncQueueRef.current = []
+    taskSyncQueueReadable.current = false
+    setTaskSyncQueue([])
+    try {
+      const deviceKey = `vester-task-sync-device-${user.id}`
+      let deviceId = localStorage.getItem(deviceKey)
+      if (!deviceId) {
+        deviceId = crypto.randomUUID()
+        localStorage.setItem(deviceKey, deviceId)
+      }
+      taskSyncDeviceId.current = deviceId
+      const serializedQueue = localStorage.getItem(`vester-task-sync-${user.id}`)
+      const restoredQueue: TaskSyncOperation[] = serializedQueue ? JSON.parse(serializedQueue) : []
+      if (!Array.isArray(restoredQueue) || restoredQueue.some((operation) =>
+        !operation || typeof operation.syncId !== 'string' || typeof operation.entityId !== 'string' ||
+        typeof operation.baseRevision !== 'number' || typeof operation.payload?.completed !== 'boolean')) {
+        throw new Error('The saved study-task sync queue is unreadable. It has not been removed.')
+      }
+      const recoveredQueue = restoredQueue.map((operation) => operation.status === 'syncing'
+        ? { ...operation, status: 'queued' as const }
+        : operation)
+      taskSyncQueueRef.current = recoveredQueue
+      taskSyncQueueReadable.current = true
+      setTaskSyncQueue(recoveredQueue)
+      setTaskSyncError('')
+    } catch (error) {
+      setTaskSyncError(error instanceof Error ? error.message : 'Could not read the saved study-task sync queue.')
+    }
+    setTaskSyncOnline(navigator.onLine)
+    const updateReceipts = () => {
+      void API<{ operations: TaskSyncReceipt[] }>('/intelligence/sync')
+        .then(({ operations }) => setTaskSyncReceipts(operations))
+        .catch((error) => setTaskSyncError(error instanceof Error ? error.message : 'Could not load sync history.'))
+    }
+    const handleOnline = () => {
+      setTaskSyncOnline(true)
+      void flushTaskSyncQueueRef.current()
+    }
+    const handleOffline = () => setTaskSyncOnline(false)
+    window.addEventListener('online', handleOnline)
+    window.addEventListener('offline', handleOffline)
+    if (navigator.onLine) {
+      updateReceipts()
+      void flushTaskSyncQueueRef.current()
+    }
+    return () => {
+      window.removeEventListener('online', handleOnline)
+      window.removeEventListener('offline', handleOffline)
+    }
+  }, [user?.id])
+  const toggleStudyTask = useCallback(async (task: Task) => {
+    if (!user?.id || taskSyncUserId.current !== user.id || !taskSyncDeviceId.current) {
+      notify('Sign in before changing study-task completion.', 'error')
+      return
+    }
+    if (!taskSyncQueueReadable.current) {
+      notify('The saved study-task sync queue could not be read, so this change was not saved.', 'error')
+      return
+    }
+    if (taskSyncQueueRef.current.some((operation) => operation.entityId === task.id)) {
+      notify('This study task already has a change waiting to sync or resolve.', 'info')
+      return
+    }
+    const operation: TaskSyncOperation = {
+      syncId: crypto.randomUUID(),
+      deviceId: taskSyncDeviceId.current,
+      operation: 'set_completed',
+      entityType: 'task',
+      entityId: task.id,
+      taskTitle: task.title,
+      baseRevision: task.revision,
+      payload: { completed: !task.completed },
+      status: 'queued',
+    }
+    try {
+      persistTaskSyncQueue([...taskSyncQueueRef.current, operation])
+      setTasks((current) => current.map((item) => item.id === task.id
+        ? { ...item, completed: Number(operation.payload.completed) }
+        : item))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not save this study-task change on this device.', 'error')
+      return
+    }
+    if (navigator.onLine) {
+      await flushTaskSyncQueue()
+      const waiting = taskSyncQueueRef.current.find((item) => item.syncId === operation.syncId)
+      if (!waiting) notify(operation.payload.completed ? 'Study task completed.' : 'Study task reopened.', 'success')
+      else if (waiting.status === 'conflict' || waiting.status === 'rejected') notify('This study-task change needs your attention in the planner.', 'info')
+      else notify('Study-task change saved on this device and waiting to sync.', 'info')
+    } else {
+      notify('Study-task change saved on this device. It will sync when you are online.', 'info')
+    }
+  }, [flushTaskSyncQueue, notify, persistTaskSyncQueue, user?.id])
+  const resolveTaskSync = useCallback(async (syncId: string, resolution: 'keep_local' | 'use_server') => {
+    const operation = taskSyncQueueRef.current.find((item) => item.syncId === syncId)
+    if (!operation) return
+    if (resolution === 'keep_local') {
+      const currentTask = operation.conflict?.current
+      if (!currentTask) {
+        notify('The current server version is unavailable, so this change cannot be retried safely.', 'error')
+        return
+      }
+      const retry: TaskSyncOperation = {
+        ...operation,
+        syncId: crypto.randomUUID(),
+        baseRevision: currentTask.revision,
+        status: 'queued',
+        conflict: undefined,
+        error: undefined,
+      }
+      try {
+        persistTaskSyncQueue(taskSyncQueueRef.current.map((item) => item.syncId === syncId ? retry : item))
+        setTasks((current) => current.map((task) => task.id === retry.entityId
+          ? { ...task, completed: Number(retry.payload.completed) }
+          : task))
+      } catch (error) {
+        notify(error instanceof Error ? error.message : 'Could not save the conflict resolution.', 'error')
+        return
+      }
+      if (navigator.onLine) await flushTaskSyncQueue()
+      return
+    }
+    try {
+      persistTaskSyncQueue(taskSyncQueueRef.current.filter((item) => item.syncId !== syncId))
+      await refreshTasks()
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Could not use the current server version.', 'error')
+    }
+  }, [flushTaskSyncQueue, notify, persistTaskSyncQueue, refreshTasks])
   useEffect(() => {
     if (!user || activeRole !== 'student' || page !== 'progress' || premiumAccessRestricted) return
     let active = true
@@ -809,7 +1074,18 @@ function App() {
           <div className="page-content" key={page}>
           {restrictedAiPage && <AIServiceAccessGate onNavigate={navigate} />}
           {premiumAccessRestricted && activeRole === 'student' && !restrictedAiPage && !['billing', 'payments'].includes(page) && <section className="premium-access-banner panel" role="status"><ShieldAlert size={20} /><div><strong>Your AI trial has ended</strong><p>AI tutor, AI classrooms, virtual labs, generated exams, class CATs and chat are paused. Your notes, planner, library, study videos, billing and academic rewards remain available.</p></div><Button variant="secondary" onClick={() => navigate('payments')}>Choose a plan <ArrowRight size={14} /></Button></section>}
-          {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={async (task) => { try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await refreshData(); notify(task.completed ? 'Study task reopened.' : 'Study task completed.', 'success') } catch (error) { notify(error instanceof Error ? error.message : 'Could not update this study task.', 'error') } }} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
+          {activeRole === 'student' && (!taskSyncOnline || taskSyncQueue.length > 0 || Boolean(taskSyncError)) && <section className="task-sync-banner panel" role="status">
+            <Activity size={19} />
+            <div><strong>{!taskSyncOnline ? 'You’re offline' : taskSyncQueue.some((operation) => operation.status === 'conflict' || operation.status === 'rejected') ? 'Study-task changes need attention' : taskSyncQueue.length ? 'Study-task changes are waiting to sync' : 'Study-task sync needs attention'}</strong>
+              <p>{!taskSyncOnline
+                ? 'Only study-task completion can be saved on this device for later sync. Exams, payments and other changes still need a connection.'
+                : taskSyncQueue.length
+                  ? `${taskSyncQueue.length} study-task ${taskSyncQueue.length === 1 ? 'change is' : 'changes are'} on this device. Review sync status in your planner.`
+                  : taskSyncError}</p>
+            </div>
+            <Button variant="secondary" onClick={() => navigate('planner')}>Review sync</Button>
+          </section>}
+          {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} pendingTaskIds={taskSyncQueue.map((operation) => operation.entityId)} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={toggleStudyTask} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
           {page === 'dashboard' && <DashboardExperienceLinks
             role={activeRole}
             memberships={memberships}
@@ -828,14 +1104,28 @@ function App() {
           {page === 'teacher-lab-assignments' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLabAssignmentsPage onNotify={notify} />}
           {page === 'student-lab-assignments' && activeRole === 'student' && <StudentLabAssignmentsPage onNotify={notify} />}
           {activeRole === 'super_admin' && page.startsWith('super-') && <SuperAdminPage section={page.slice('super-'.length)} />}
-          {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} onNavigate={navigate} />}
+          {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
           {page === 'tutor' && !institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && !restrictedAiPage && <TutorPage user={user} conversations={conversations} subjects={subjects} onRefresh={refreshData} onError={notify} />}
           {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <Suspense fallback={<LazyPageFallback label="Loading class chats…" />}><ChatPage api={API} userId={user.id} onError={notify} /></Suspense>)}
           {page === 'subjects' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <SubjectsPage subjects={subjects} onAdd={() => setModal('subject')} onDelete={async (id) => { try { await API(`/subjects/${id}`, request('DELETE')); await refreshData(); notify('Subject removed.', 'success') } catch (e) { notify((e as Error).message, 'error') } }} />)}
-          {page === 'exams' && !restrictedAiPage && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : activeRole === 'student' && <ExamsPage subjects={subjects} assessments={assessments} onGenerate={() => setModal('exam')} onRefresh={refreshData} onError={notify} />)}
+          {page === 'exams' && !restrictedAiPage && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : activeRole === 'student' && <ExamsPage subjects={subjects} assessments={assessments} onGenerate={() => setModal('exam')} onRefresh={refreshData} onError={notify} />)}
           {page === 'notes' && (activeRole === 'super_admin' ? <SuperAdminPage section="audit" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <NotesPage notes={notes} documents={documents} search={search} onCreate={() => setModal('note')} onRefresh={refreshData} onError={notify} />)}
-          {page === 'planner' && activeRole === 'student' && <PlannerPage tasks={tasks} subjects={subjects} onCreate={() => setModal('task')} onRefresh={refreshData} onError={notify} />}
+          {page === 'planner' && activeRole === 'student' && <PlannerPage
+            tasks={tasks}
+            subjects={subjects}
+            onCreate={() => setModal('task')}
+            onRefresh={refreshData}
+            onError={notify}
+            onToggleTask={toggleStudyTask}
+            pendingTaskIds={taskSyncQueue.map((operation) => operation.entityId)}
+            syncOnline={taskSyncOnline}
+            syncQueue={taskSyncQueue}
+            syncReceipts={taskSyncReceipts}
+            syncError={taskSyncError}
+            onRetrySync={() => void flushTaskSyncQueue()}
+            onResolveSync={(syncId, resolution) => void resolveTaskSync(syncId, resolution)}
+          />}
           {page === 'timetable' && activeRole === 'student' && <TimetablePage entries={timetable} remindersEnabled={remindersEnabled} onRemindersChange={async () => {
             if (remindersEnabled) {
               setRemindersEnabled(false)
@@ -862,7 +1152,7 @@ function App() {
             try { await API(`/timetable/${id}`, request('DELETE')); await refreshData(); notify('Timetable entry removed.', 'success') }
             catch (error) { notify((error as Error).message, 'error') }
           }} />}
-          {page === 'progress' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} onNavigate={navigate} /> : activeRole === 'student' && <ProgressPage attempts={attempts} mastery={mastery} subjects={subjects} metrics={dashboard?.metrics} activities={activityOverviews} />)}
+          {page === 'progress' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : activeRole === 'student' && <ProgressPage attempts={attempts} mastery={mastery} subjects={subjects} metrics={dashboard?.metrics} activities={activityOverviews} />)}
           {page === 'academic-rewards' && !restrictedAiPage && (activeRole === 'teacher' || activeRole === 'lecturer' || activeRole === 'tutor' ? <AcademicRewardsTeacher /> : activeRole === 'student' ? <AcademicRewardsStudent /> : activeRole === 'super_admin' ? <SuperAdminPage section="rewards" /> : null)}
           {page === 'billing' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="statement" memberships={memberships} onError={notify} />}
           {page === 'payments' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="payment" memberships={memberships} onError={notify} />}
@@ -872,9 +1162,9 @@ function App() {
           {page === 'online-classes' && <OnlineClassesPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} onNotify={notify} />}
           {page === 'assignments' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <AssignmentsPage role={activeRole} onNotify={notify} />}
           {page === 'attendance' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherAttendancePage onNotify={notify} />}
-          {page === 'projects' && activeRole === 'student' && <ProjectsResearchPage onError={notify} />}
+          {page === 'projects' && activeRole === 'student' && <ProjectsResearchPage memberships={memberships} onError={notify} />}
           {page === 'class-cats' && !restrictedAiPage && <ClassCatsPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} />}
-          {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} onError={notify} />)}
+          {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} memberships={memberships} onError={notify} />)}
           {page === 'settings' && (activeRole === 'super_admin' ? <SuperAdminPage section="config" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : <SettingsPage user={user} role={activeRole} aiConfigured={aiConfigured} onAiConfiguredChange={setAiConfigured} onError={notify} onSave={async (updates) => { const result = await API<{ user: User }>('/profile', request('PATCH', updates)); setUser(result.user); const access = await refreshAccess(); if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false); else { setDashboard(null); setSubjects([]); setAttempts([]); setMastery([]) } notify('Your preferences have been saved.', 'success') }} />)}
         </div><footer className="page-footer"><span>Built for curious minds.</span><span>University Tutor AI <i>·</i> Learn a little more every day</span></footer></div>
       </main>
@@ -1445,10 +1735,17 @@ function TeacherSharedResourcesPage({ onNotify }: { onNotify: (message: string, 
 function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
   type LabDefinition = { id: string; discipline: string; code: string; title: string; description: string }
   type LabAssignment = { id: string; class_id: string; title: string; instructions: string; due_at?: string | null; status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type LabSubmission = { session_id: string; student_user_id: string; student_name: string; student_email: string; submitted_at: string; evidence_id: string; title: string; observation: string; conclusion: string; evidence_status: string; latest_review_decision?: string | null; latest_review_feedback?: string | null }
+  type PortfolioSubmission = { id: string; user_id: string; title: string; description: string; reflection: string; status: string; student_name: string; student_email: string; latest_review_feedback?: string | null; assets?: LearningAsset[] }
   const [classes, setClasses] = useState<InstitutionClass[]>([])
   const [classId, setClassId] = useState('')
   const [definitions, setDefinitions] = useState<LabDefinition[]>([])
   const [assignments, setAssignments] = useState<LabAssignment[]>([])
+  const [labSubmissions, setLabSubmissions] = useState<Record<string, LabSubmission[]>>({})
+  const [portfolioSubmissions, setPortfolioSubmissions] = useState<PortfolioSubmission[]>([])
+  const [openReviewAssignmentId, setOpenReviewAssignmentId] = useState('')
+  const [reviewFeedback, setReviewFeedback] = useState<Record<string, string>>({})
+  const [loadingReviewId, setLoadingReviewId] = useState('')
   const [definitionId, setDefinitionId] = useState('')
   const [title, setTitle] = useState('')
   const [instructions, setInstructions] = useState('')
@@ -1475,6 +1772,8 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       setDefinitions(catalog.definitions)
       setDefinitionId((current) => catalog.definitions.some((item) => item.id === current) ? current : catalog.definitions[0]?.id || '')
       setAssignments(assignmentResult.assignments)
+      const { portfolios } = await API<{ portfolios: PortfolioSubmission[] }>(`/teacher/portfolio-reviews?classId=${encodeURIComponent(targetClassId)}`)
+      setPortfolioSubmissions(portfolios)
       setError('')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load the lab catalogue or assignments.') }
   }
@@ -1507,6 +1806,50 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       onNotify(status === 'published' ? 'Practical published to the class.' : `Practical ${status}.`, 'success')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this practical.') }
   }
+  const loadLabSubmissions = async (assignment: LabAssignment) => {
+    if (openReviewAssignmentId === assignment.id) {
+      setOpenReviewAssignmentId('')
+      return
+    }
+    setOpenReviewAssignmentId(assignment.id)
+    setLoadingReviewId(assignment.id)
+    try {
+      const result = await API<{ submissions: LabSubmission[] }>(`/teacher/lab-assignments/${assignment.id}/submissions`)
+      setLabSubmissions((current) => ({ ...current, [assignment.id]: result.submissions }))
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load practical submissions.') }
+    finally { setLoadingReviewId('') }
+  }
+  const reviewLabEvidence = async (assignment: LabAssignment, submission: LabSubmission, decision: 'verified' | 'needs_revision') => {
+    const feedback = reviewFeedback[submission.evidence_id]?.trim() || ''
+    if (decision === 'needs_revision' && !feedback) {
+      setError('Add feedback before returning practical work for revision.')
+      return
+    }
+    setLoadingReviewId(submission.evidence_id)
+    try {
+      await API(`/teacher/lab-evidence/${submission.evidence_id}/review`, request('POST', { decision, feedback }))
+      const result = await API<{ submissions: LabSubmission[] }>(`/teacher/lab-assignments/${assignment.id}/submissions`)
+      setLabSubmissions((current) => ({ ...current, [assignment.id]: result.submissions }))
+      onNotify(decision === 'verified' ? 'Practical evidence verified and added to learner progress.' : 'Practical returned with revision feedback.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this practical review.') }
+    finally { setLoadingReviewId('') }
+  }
+  const reviewPortfolio = async (portfolio: PortfolioSubmission, decision: 'verified' | 'needs_revision') => {
+    const feedback = reviewFeedback[portfolio.id]?.trim() || ''
+    if (decision === 'needs_revision' && !feedback) {
+      setError('Add feedback before returning portfolio work for revision.')
+      return
+    }
+    setLoadingReviewId(portfolio.id)
+    try {
+      await API(`/teacher/portfolios/${portfolio.id}/review`, request('POST', { classId, decision, feedback }))
+      const { portfolios } = await API<{ portfolios: PortfolioSubmission[] }>(`/teacher/portfolio-reviews?classId=${encodeURIComponent(classId)}`)
+      setPortfolioSubmissions(portfolios)
+      onNotify(decision === 'verified' ? 'Portfolio evidence verified and added to learner progress.' : 'Portfolio returned with revision feedback.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this portfolio review.') }
+    finally { setLoadingReviewId('') }
+  }
   return <>
     <PageHeading eyebrow="VIRTUAL PRACTICALS" title="Virtual lab assignments" description="Create a guided practical for an assigned class. Published steps and submission are saved to each learner’s lab record." />
     {error && <section className="panel form-alert" role="alert">{error}</section>}
@@ -1531,15 +1874,35 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
         <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
         {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
         {assignment.status === 'draft' && <Button onClick={() => void setStatus(assignment, 'published')}>Publish to class <ArrowRight size={14} /></Button>}
-        {assignment.status === 'published' && <Button variant="quiet" onClick={() => void setStatus(assignment, 'archived')}>Archive</Button>}
+        {assignment.status === 'published' && <div className="workflow-review-controls"><Button variant="secondary" onClick={() => void loadLabSubmissions(assignment)}>{loadingReviewId === assignment.id ? 'Loading…' : openReviewAssignmentId === assignment.id ? 'Hide submissions' : 'Review submissions'} <ClipboardCheck size={14} /></Button><Button variant="quiet" onClick={() => void setStatus(assignment, 'archived')}>Archive</Button></div>}
+        {openReviewAssignmentId === assignment.id && <div className="workflow-review-list">{(labSubmissions[assignment.id] || []).map((submission) => <article className="workflow-review-item" key={submission.evidence_id}>
+          <div className="workflow-card-heading"><div><strong>{submission.student_name || submission.student_email}</strong><small>{formattedDate(submission.submitted_at)} · {submission.evidence_status.replaceAll('_', ' ')}</small></div></div>
+          <p><strong>Observation:</strong> {submission.observation || 'No observation recorded.'}</p>
+          {submission.conclusion && <p><strong>Conclusion:</strong> {submission.conclusion}</p>}
+          {submission.latest_review_feedback && <p className="connection-hint">Previous feedback: {submission.latest_review_feedback}</p>}
+          {submission.evidence_status !== 'verified' && <><label>Feedback<textarea value={reviewFeedback[submission.evidence_id] || ''} onChange={(event) => setReviewFeedback((current) => ({ ...current, [submission.evidence_id]: event.target.value }))} maxLength={2000} rows={2} placeholder="Feedback for the learner" /></label><div className="workflow-review-controls"><Button variant="secondary" disabled={loadingReviewId === submission.evidence_id} onClick={() => void reviewLabEvidence(assignment, submission, 'needs_revision')}>Return for revision</Button><Button disabled={loadingReviewId === submission.evidence_id} onClick={() => void reviewLabEvidence(assignment, submission, 'verified')}>Verify evidence <Check size={14} /></Button></div></>}
+        </article>)}
+          {!(labSubmissions[assignment.id] || []).length && <p className="connection-hint">No practical submissions have been received yet.</p>}
+        </div>}
       </article>)}</section> : <section className="panel connection-hint">No practicals for this class yet.</section>}
+      {classes.length > 0 && <section className="panel workflow-panel">
+        <div className="panel-heading"><div><span className="eyebrow">PROJECT & CAREER EVIDENCE</span><h3>Review learner portfolios</h3></div><Brain size={18} /></div>
+        {portfolioSubmissions.length ? <div className="workflow-review-list">{portfolioSubmissions.map((portfolio) => <article className="workflow-review-item" key={portfolio.id}>
+          <div className="workflow-card-heading"><div><strong>{portfolio.student_name || portfolio.student_email}</strong><small>{portfolio.status.replaceAll('_', ' ')}</small></div></div>
+          <h4>{portfolio.title}</h4><p>{portfolio.description || 'No project description provided.'}</p>{portfolio.reflection && <blockquote>{portfolio.reflection}</blockquote>}
+          {portfolio.assets?.length ? <div className="portfolio-asset-grid">{portfolio.assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span></div>)}</div> : null}
+          {portfolio.latest_review_feedback && <p className="connection-hint">Previous feedback: {portfolio.latest_review_feedback}</p>}
+          <label>Feedback<textarea value={reviewFeedback[portfolio.id] || ''} onChange={(event) => setReviewFeedback((current) => ({ ...current, [portfolio.id]: event.target.value }))} maxLength={2000} rows={2} placeholder="Feedback for the learner" /></label>
+          <div className="workflow-review-controls"><Button variant="secondary" disabled={loadingReviewId === portfolio.id} onClick={() => void reviewPortfolio(portfolio, 'needs_revision')}>Return for revision</Button><Button disabled={loadingReviewId === portfolio.id} onClick={() => void reviewPortfolio(portfolio, 'verified')}>Verify portfolio <Check size={14} /></Button></div>
+        </article>)}</div> : <p className="connection-hint">Submitted portfolios from learners in this class will appear here for review.</p>}
+      </section>}
     </>}
   </>
 }
 
 function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
   type LabAssignment = { id: string; class_id: string; class_name: string; title: string; instructions: string; due_at?: string | null; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
-  type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null }
+  type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null; evidence?: Array<{ evidence_status: string; latest_review_feedback?: string | null }> }
   const [assignments, setAssignments] = useState<LabAssignment[]>([])
   const [sessions, setSessions] = useState<StudentSession[]>([])
   const [reflections, setReflections] = useState<Record<string, string>>({})
@@ -1561,7 +1924,7 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
   }
   useEffect(() => { void load() }, [])
   const sessionFor = (assignmentId: string) => sessions.find((item) => item.teacher_lab_assignment_id === assignmentId && ['in_progress', 'paused'].includes(item.status))
-  const completedFor = (assignmentId: string) => sessions.some((item) => item.teacher_lab_assignment_id === assignmentId && item.status === 'submitted')
+  const completedSessionFor = (assignmentId: string) => sessions.find((item) => item.teacher_lab_assignment_id === assignmentId && item.status === 'submitted')
   const start = async (assignment: LabAssignment) => {
     setSavingId(assignment.id)
     try {
@@ -1594,7 +1957,8 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     {loading ? <section className="panel teacher-command-state" role="status">Loading assigned practicals…</section>
       : assignments.length ? <section className="workflow-list">{assignments.map((assignment) => {
         const session = sessionFor(assignment.id)
-        const completed = completedFor(assignment.id)
+        const completedSession = completedSessionFor(assignment.id)
+        const completed = Boolean(completedSession)
         return <article className="panel workflow-card" key={assignment.id}>
           <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.class_name} · {assignment.laboratory_title}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${completed ? 'invitation-accepted' : ''}`}>{completed ? 'submitted' : session ? 'in progress' : 'assigned'}</span></div>
           {assignment.instructions && <p className="workflow-resource-description">{assignment.instructions}</p>}
@@ -1603,7 +1967,7 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
           {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
           {!completed && !session && <Button onClick={() => void start(assignment)} disabled={savingId === assignment.id}>{savingId === assignment.id ? 'Starting…' : 'Start practical'} <Play size={14} /></Button>}
           {!completed && session && <div className="workflow-student-submit"><label>Reflection<textarea value={reflections[assignment.id] || ''} onChange={(event) => setReflections((current) => ({ ...current, [assignment.id]: event.target.value }))} rows={4} maxLength={10000} placeholder="Describe what you observed and what you learned from the procedure." required /></label><Button onClick={() => void saveReflection(assignment, session)} disabled={!reflections[assignment.id]?.trim() || savingId === assignment.id}>{savingId === assignment.id ? 'Submitting…' : 'Save reflection and submit'} <Send size={14} /></Button></div>}
-          {completed && <p className="connection-hint">Your practical and reflection have been submitted.</p>}
+          {completed && <div className="connection-hint"><p>Your practical and reflection have been submitted.</p>{completedSession?.evidence?.map((evidence, index) => <p key={`${completedSession.id}-${index}`}><strong>Review: {evidence.evidence_status.replaceAll('_', ' ')}</strong>{evidence.latest_review_feedback ? ` · ${evidence.latest_review_feedback}` : ''}</p>)}</div>}
         </article>
       })}</section> : <section className="panel connection-hint">Your teachers have not published a virtual practical for your class yet.</section>}
   </>
@@ -1854,6 +2218,13 @@ function TeacherCommandCentre({ onNavigate, compact = false }: { onNavigate: (pa
         <section className="panel teacher-command-card teacher-command-focus">
           <div className="panel-heading"><div><span className="eyebrow">LESSON PREPARATION</span><h3>Review your lesson drafts</h3><p>{data.summary.draftLessonPlans} saved draft{data.summary.draftLessonPlans === 1 ? '' : 's'} need teacher review.</p></div><BookOpen size={19} /></div>
           <Button onClick={() => onNavigate('teacher-lessons')}>Open AI Lesson Studio <ArrowRight size={14} /></Button>
+        </section>
+        <section className="panel teacher-command-card">
+          <div className="panel-heading"><div><span className="eyebrow">LEARNER SUPPORT · ADVISORY</span><h3>Topics to review together</h3><p>Prompts use recorded mastery below 50% after at least two attempts. They are not risk scores or conclusions.</p></div><TrendingUp size={19} /></div>
+          {data.supportPrompts.length ? <div className="teacher-command-list">{data.supportPrompts.map((prompt) => <div className="teacher-command-row" key={`${prompt.class_id}-${prompt.student_user_id}-${prompt.topic}`}>
+            <span><strong>{prompt.student_name || 'Learner'} · {prompt.topic}</strong><small>{prompt.class_name} · {prompt.subject_name} · recorded mastery {Math.round(prompt.mastery_score)}% across {prompt.attempts} attempts{prompt.last_assessed_at ? ` · assessed ${formattedDate(prompt.last_assessed_at)}` : ''}</small><small>Source: {prompt.source.replaceAll('_', ' ')}. {prompt.recommended_follow_up}</small></span>
+          </div>)}</div> : <EmptyState icon={<CheckCircle2 size={20} />} title="No mastery prompts right now" text="Prompts appear when recorded mastery is below 50% after at least two attempts." />}
+          {data.summary.supportPromptCount > data.supportPrompts.length && <small className="teacher-support-more">Showing {data.supportPrompts.length} of {data.summary.supportPromptCount} prompts.</small>}
         </section>
       </div>
       {!compact && <section className="panel teacher-command-classes">
@@ -2276,8 +2647,8 @@ function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNoti
 }
 
 type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
-type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
-type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; time_limit_minutes?: number | null; max_score: number; status: string; submission_status?: string; submitted_at?: string; score?: number; feedback?: string; submission_content?: string; submission_started_at?: string; submission_expires_at?: string | null; attachments?: LearningAsset[]; submission_attachments?: LearningAsset[] }
+type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string; latest_review_feedback?: string | null; latest_review_decision?: string | null; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
+type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; time_limit_minutes?: number | null; max_score: number; status: string; submission_status?: string; submission_reason?: 'manual' | 'time_expired' | null; submitted_at?: string; score?: number; feedback?: string; submission_content?: string; submission_started_at?: string; submission_expires_at?: string | null; attachments?: LearningAsset[]; submission_attachments?: LearningAsset[] }
 type AssignmentRubricCriterion = { id: string; name: string; description: string; maxPoints: number }
 type AssignmentRubric = { id: string; assignment_id: string; criteria: AssignmentRubricCriterion[] }
 type AssignmentRubricInput = { id?: string; name: string; description: string; maxPoints: string }
@@ -2336,7 +2707,13 @@ type CatQuestionDraft = {
   pairs: Array<{ prompt: string; answer: number }>
   imageAssetId?: string
   imageAssetName?: string
+  explanation?: string
 }
+type ReusableCatQuestion = { id: string; questionType: CatQuestionDraft['type']; prompt: string; content: Partial<CatQuestionDraft> & { explanation?: string } }
+type CatReviewAttempt = { id: string; student_user_id: string; display_name: string; email: string; score: number | null; original_score: number | null; revised_score: number | null; total: number; submitted_at: string | null }
+type CatIntegrityEvent = { sequence: number; eventType: string; actorRole: 'student' | 'teacher' | 'system'; occurredAt: string; details: Record<string, unknown> }
+type CatIntegrityTrail = { status: 'verified' | 'tampered' | 'unavailable'; coverage: 'complete' | 'partial' | 'in_progress' | 'unavailable'; source: string; limitations: string; events: CatIntegrityEvent[] }
+type CatAppeal = { id: string; attempt_id: string; assessment_title: string; student_name: string; student_email: string; reason: string; status: string; original_score: number; original_total: number; revision_score: number | null; resolution?: string }
 const newCatQuestion = (type: CatQuestionDraft['type'] = 'multiple-choice'): CatQuestionDraft => ({
   type,
   prompt: '',
@@ -2349,6 +2726,16 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [classes, setClasses] = useState<InstitutionClass[]>([])
   const [classId, setClassId] = useState('')
   const [assessments, setAssessments] = useState<TimedCatSummary[]>([])
+  const [questionBank, setQuestionBank] = useState<ReusableCatQuestion[]>([])
+  const [reviewAssessmentId, setReviewAssessmentId] = useState('')
+  const [reviewAttempts, setReviewAttempts] = useState<CatReviewAttempt[]>([])
+  const [selectedReview, setSelectedReview] = useState<{ attempt: { studentName: string; score: number; originalScore: number; total: number }; integrity: CatIntegrityTrail; review: Array<{ prompt: string; options?: string[]; selected?: CatAnswer; correct: boolean; answer?: CatAnswer; explanation?: string }> } | null>(null)
+  const [appeals, setAppeals] = useState<CatAppeal[]>([])
+  const [myAppeals, setMyAppeals] = useState<CatAppeal[]>([])
+  const [appealReason, setAppealReason] = useState('')
+  const [appealAttemptId, setAppealAttemptId] = useState('')
+  const [appealResolution, setAppealResolution] = useState('')
+  const [appealRevisionScore, setAppealRevisionScore] = useState('')
   const [error, setError] = useState('')
   const [title, setTitle] = useState('')
   const [subject, setSubject] = useState('')
@@ -2363,16 +2750,24 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const load = async () => {
     try {
       if (isTeacher) {
-        const [classResult, assessmentResult] = await Promise.all([
+        const [classResult, assessmentResult, questionResult, appealResult] = await Promise.all([
           API<{ classes: InstitutionClass[] }>('/teacher/classes'),
           API<{ assessments: TimedCatSummary[] }>('/teacher/class-cats'),
+          API<{ questions: ReusableCatQuestion[] }>('/assessment-questions'),
+          API<{ appeals: CatAppeal[] }>('/assessment-appeals'),
         ])
         setClasses(classResult.classes)
         setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
         setAssessments(assessmentResult.assessments)
+        setQuestionBank(questionResult.questions)
+        setAppeals(appealResult.appeals)
       } else {
-        const result = await API<{ assessments: TimedCatSummary[] }>('/student/class-cats')
+        const [result, appealResult] = await Promise.all([
+          API<{ assessments: TimedCatSummary[] }>('/student/class-cats'),
+          API<{ appeals: CatAppeal[] }>('/assessment-appeals/mine'),
+        ])
         setAssessments(result.assessments)
+        setMyAppeals(appealResult.appeals)
       }
       setError('')
     } catch (reason) {
@@ -2385,7 +2780,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     try {
       await API(`/classes/${classId}/cats`, request('POST', {
         title, subject, topic, instructions, durationMinutes, opensAt: new Date(opensAt).toISOString(),
-        questions: questions.map(({ imageAssetName, ...question }) => ({ ...question, explanation: '' })),
+        questions: questions.map(({ imageAssetName, ...question }) => ({ ...question, explanation: question.explanation || '' })),
       }))
       setTitle('')
       setTopic('')
@@ -2403,6 +2798,20 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     setQuestions((current) => current.map((item, itemIndex) => itemIndex === index
       ? { ...newCatQuestion(type), prompt: item.prompt, imageAssetId: item.imageAssetId, imageAssetName: item.imageAssetName }
       : item))
+  }
+  const reuseQuestion = (index: number, questionId: string) => {
+    const savedQuestion = questionBank.find((item) => item.id === questionId)
+    if (!savedQuestion) return
+    const content = savedQuestion.content
+    setQuestions((current) => current.map((item, itemIndex) => itemIndex === index ? {
+      ...newCatQuestion(savedQuestion.questionType),
+      ...content,
+      type: savedQuestion.questionType,
+      prompt: savedQuestion.prompt,
+      options: Array.isArray(content.options) ? [...content.options] : newCatQuestion(savedQuestion.questionType).options,
+      pairs: Array.isArray(content.pairs) ? content.pairs.map((pair) => ({ ...pair })) : [],
+      imageAssetName: undefined,
+    } as CatQuestionDraft : item))
   }
   const uploadQuestionImage = async (index: number, file?: File) => {
     if (!file) return
@@ -2423,6 +2832,51 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       setError(reason instanceof Error ? reason.message : 'Could not start this CAT.')
     }
   }
+  const loadCatReview = async (id: string) => {
+    try {
+      const result = await API<{ attempts: CatReviewAttempt[] }>(`/class-cats/${id}/attempts`)
+      setReviewAssessmentId(id)
+      setReviewAttempts(result.attempts)
+      setSelectedReview(null)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load CAT attempts.')
+    }
+  }
+  const viewCatAttempt = async (studentId: string) => {
+    try {
+      const result = await API<NonNullable<typeof selectedReview>>(`/class-cats/${reviewAssessmentId}/attempts/${studentId}`)
+      setSelectedReview(result)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not review this CAT attempt.')
+    }
+  }
+  const decideAppeal = async (appeal: CatAppeal, status: 'under_review' | 'resolved' | 'declined') => {
+    try {
+      await API(`/assessment-appeals/${appeal.id}`, request('POST', {
+        status,
+        resolution: appealResolution,
+        ...(status === 'resolved' ? { revisionScore: Number(appealRevisionScore) } : {}),
+      }))
+      const result = await API<{ appeals: CatAppeal[] }>('/assessment-appeals')
+      setAppeals(result.appeals)
+      setAppealResolution('')
+      setAppealRevisionScore('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not record this appeal decision.')
+    }
+  }
+  const submitCatAppeal = async (event: FormEvent) => {
+    event.preventDefault()
+    try {
+      await API(`/class-cat-attempts/${appealAttemptId}/appeal`, request('POST', { reason: appealReason }))
+      setAppealReason('')
+      setAppealAttemptId('')
+      const result = await API<{ appeals: CatAppeal[] }>('/assessment-appeals/mine')
+      setMyAppeals(result.appeals)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not submit this appeal.')
+    }
+  }
   if (activeAttemptId) return <TimedCatAttempt attemptId={activeAttemptId} onDone={() => { setActiveAttemptId(''); void load() }} />
   return <><PageHeading eyebrow="TIMED CLASS ASSESSMENTS" title="Class CATs" description={isTeacher ? 'Create and review timed assessments for learners on your assigned rosters.' : 'Your teacher’s timed CATs appear here. Answers save automatically and each CAT is marked when time ends.'} />
     {error && <div className="form-alert" role="alert">{error}</div>}
@@ -2430,6 +2884,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       {classes.length ? <form className="cat-author-form" onSubmit={createCat}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>CAT title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Weekly science CAT" /></label><label>Subject<input maxLength={100} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Science" /></label><label>Topic<input required maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Topic being assessed" /></label><label>Opens at<input required type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={5} max={180} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="cat-instructions">Instructions<textarea maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Instructions shown before the CAT" /></label>
         {questions.map((question, index) => <fieldset className="cat-question-editor" key={index}>
           <legend>Question {index + 1}</legend>
+          {questionBank.length > 0 && <label>Reuse a saved question<select value="" onChange={(event) => reuseQuestion(index, event.target.value)}><option value="">Choose from your question bank</option>{questionBank.map((savedQuestion) => <option value={savedQuestion.id} key={savedQuestion.id}>{savedQuestion.prompt.slice(0, 100)}</option>)}</select></label>}
           <label>Question type<select value={question.type} onChange={(event) => chooseQuestionType(index, event.target.value as CatQuestionDraft['type'])}>
             <option value="multiple-choice">Multiple choice</option><option value="true-false">True or false</option><option value="short-answer">Short answer</option><option value="matching">Matching dropdowns</option>
           </select></label>
@@ -2455,14 +2910,78 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       </form> : <div className="connection-hint">An institution administrator will assign classes before you can author a CAT.</div>}
     </section>}
     <section className="panel cat-list-panel"><div className="panel-heading"><div><span className="eyebrow">{isTeacher ? 'CLASS ASSESSMENTS' : 'YOUR ASSESSMENTS'}</span><h3>{isTeacher ? 'CAT results' : 'Available CATs'}</h3></div><ClipboardCheck size={18} /></div>
-      {loading ? <div className="connection-hint">Loading CATs...</div> : assessments.length ? assessments.map((assessment) => <article className="cat-list-row" key={assessment.id}><div><strong>{assessment.title}</strong><small>{assessment.class_name} · {assessment.subject || assessment.topic} · {assessment.duration_minutes} min · opens {new Date(assessment.opens_at).toLocaleString()}</small>{isTeacher ? <small>{assessment.completed_attempts}/{assessment.assigned_students} submitted · class average {assessment.average_score}%</small> : <small>{assessment.state === 'completed' ? `Marked: ${assessment.score}/${assessment.total}` : assessment.state === 'in_progress' ? 'In progress · resume any time before the timer ends' : assessment.state === 'upcoming' ? 'Not open yet' : 'Ready when you are'}</small>}{assessment.instructions && <p>{assessment.instructions}</p>}</div>{!isTeacher && <Button disabled={assessment.state === 'upcoming' || assessment.state === 'completed'} onClick={() => void startCat(assessment.id)}>{assessment.state === 'in_progress' ? 'Resume CAT' : 'Start CAT'} <ArrowRight size={14} /></Button>}</article>) : <EmptyState icon={<ClipboardCheck size={19} />} title="No class CATs yet" text={isTeacher ? 'Create a timed CAT for one of your assigned classes.' : 'Your teacher has not assigned a timed CAT yet.'} />}
+      {loading ? <div className="connection-hint">Loading CATs...</div> : assessments.length ? assessments.map((assessment) => <article className="cat-list-row" key={assessment.id}><div><strong>{assessment.title}</strong><small>{assessment.class_name} · {assessment.subject || assessment.topic} · {assessment.duration_minutes} min · opens {new Date(assessment.opens_at).toLocaleString()}</small>{isTeacher ? <small>{assessment.completed_attempts}/{assessment.assigned_students} submitted · class average {assessment.average_score}%</small> : <small>{assessment.state === 'completed' ? `Marked: ${assessment.score}/${assessment.total}` : assessment.state === 'in_progress' ? 'In progress · resume any time before the timer ends' : assessment.state === 'upcoming' ? 'Not open yet' : 'Ready when you are'}</small>}{assessment.instructions && <p>{assessment.instructions}</p>}</div>{isTeacher ? <Button variant="secondary" onClick={() => void loadCatReview(assessment.id)}>Review attempts <ArrowRight size={14} /></Button> : <Button disabled={assessment.state === 'upcoming' || assessment.state === 'completed'} onClick={() => void startCat(assessment.id)}>{assessment.state === 'in_progress' ? 'Resume CAT' : 'Start CAT'} <ArrowRight size={14} /></Button>}</article>) : <EmptyState icon={<ClipboardCheck size={19} />} title="No class CATs yet" text={isTeacher ? 'Create a timed CAT for one of your assigned classes.' : 'Your teacher has not assigned a timed CAT yet.'} />}
     </section>
+    {isTeacher && reviewAssessmentId && <section className="panel cat-list-panel">
+      <div className="panel-heading"><div><span className="eyebrow">INDIVIDUAL REVIEW</span><h3>Learner attempts</h3></div><ShieldCheck size={18} /></div>
+      {reviewAttempts.map((attempt) => <article className="cat-list-row" key={attempt.id}>
+        <div><strong>{attempt.display_name || attempt.email}</strong><small>{attempt.email} · {attempt.submitted_at ? `Score ${attempt.revised_score ?? attempt.score}/${attempt.total}` : 'Not submitted'}</small></div>
+        <Button variant="secondary" disabled={!attempt.submitted_at} onClick={() => void viewCatAttempt(attempt.student_user_id)}>Review answers</Button>
+      </article>)}
+      {!reviewAttempts.length && <div className="connection-hint">No learner attempts yet.</div>}
+      {selectedReview && <CatIntegrityTimeline integrity={selectedReview.integrity} />}
+      {selectedReview && <div className="answer-review">{selectedReview.review.map((item, index) => <article className={`answer-review-item ${item.correct ? 'review-correct' : 'review-incorrect'}`} key={index}>
+        <strong>{index + 1}. {item.prompt}</strong>
+        <span>{item.correct ? 'Correct' : 'Incorrect'} · learner answered {JSON.stringify(item.selected ?? null)} · answer {JSON.stringify(item.answer ?? null)}</span>
+        {item.explanation && <p>{item.explanation}</p>}
+      </article>)}</div>}
+    </section>}
+    {isTeacher && <section className="panel cat-list-panel">
+      <div className="panel-heading"><div><span className="eyebrow">MARK REVIEW</span><h3>CAT appeals</h3></div><ShieldCheck size={18} /></div>
+      {appeals.length ? appeals.map((appeal) => <article className="cat-list-row" key={appeal.id}>
+        <div><strong>{appeal.student_name || appeal.student_email} · {appeal.assessment_title}</strong><small>Original mark {appeal.original_score}/{appeal.original_total} · {appeal.status.replaceAll('_', ' ')}</small><p>{appeal.reason}</p>{appeal.resolution && <small>Decision: {appeal.resolution}</small>}</div>
+        {['open', 'under_review'].includes(appeal.status) && <div className="cat-navigation">
+          <label>Decision note<input value={appealResolution} onChange={(event) => setAppealResolution(event.target.value)} maxLength={2000} /></label>
+          <label>Revised score<input type="number" min={0} max={appeal.original_total} value={appealRevisionScore} onChange={(event) => setAppealRevisionScore(event.target.value)} /></label>
+          {appeal.status === 'open' && <Button variant="secondary" onClick={() => void decideAppeal(appeal, 'under_review')}>Start review</Button>}
+          <Button onClick={() => void decideAppeal(appeal, 'resolved')} disabled={!appealResolution.trim() || appealRevisionScore === ''}>Resolve</Button>
+          <Button variant="secondary" onClick={() => void decideAppeal(appeal, 'declined')} disabled={!appealResolution.trim()}>Decline</Button>
+        </div>}
+      </article>) : <div className="connection-hint">No CAT appeals need review.</div>}
+    </section>}
+    {!isTeacher && <section className="panel cat-list-panel">
+      <div className="panel-heading"><div><span className="eyebrow">MARK REVIEW</span><h3>Appeal a CAT result</h3></div><ShieldCheck size={18} /></div>
+      <form className="inline-create" onSubmit={(event) => void submitCatAppeal(event)}>
+        <select required value={appealAttemptId} onChange={(event) => setAppealAttemptId(event.target.value)} aria-label="CAT result to appeal">
+          <option value="">Select a completed CAT</option>
+          {assessments.filter((item) => item.state === 'completed' && item.attempt_id).map((item) => <option value={item.attempt_id} key={item.attempt_id}>{item.title} · {item.score}/{item.total}</option>)}
+        </select>
+        <textarea required maxLength={2000} value={appealReason} onChange={(event) => setAppealReason(event.target.value)} placeholder="Explain why you believe the mark needs review." />
+        <Button type="submit" disabled={!appealAttemptId || !appealReason.trim()}>Submit appeal <ArrowRight size={14} /></Button>
+      </form>
+      {myAppeals.map((appeal) => <article className="cat-list-row" key={appeal.id}><div><strong>{appeal.assessment_title}</strong><small>{appeal.status.replaceAll('_', ' ')} · Original mark {appeal.original_score}/{appeal.original_total}</small><p>{appeal.reason}</p>{appeal.resolution && <small>Teacher decision: {appeal.resolution}</small>}</div></article>)}
+    </section>}
   </>
+}
+
+function CatIntegrityTimeline({ integrity }: { integrity: CatIntegrityTrail }) {
+  const labels: Record<string, string> = {
+    attempt_started: 'Assessment started',
+    answer_saved: 'Answer checkpoint saved',
+    attempt_submitted: 'Submitted by learner',
+    attempt_timed_out: 'Submitted automatically at timeout',
+    teacher_reviewed: 'Teacher opened individual review',
+    appeal_opened: 'Student requested mark review',
+    appeal_decision: 'Teacher recorded an appeal decision',
+  }
+  const statusLabel = integrity.status === 'verified'
+    ? 'Sequence verified'
+    : integrity.status === 'tampered' ? 'Sequence check failed' : 'No event history available'
+  return <section className="panel cat-integrity-panel">
+    <div className="panel-heading"><div><span className="eyebrow">TRANSPARENT RECORD</span><h3>Assessment event history</h3></div><ShieldCheck size={18} /></div>
+    <strong className={`cat-integrity-status cat-integrity-${integrity.status}`}>{statusLabel}</strong>
+    {integrity.events.length ? <ol className="cat-integrity-events">{integrity.events.map((event) => <li key={event.sequence}>
+      <span>{labels[event.eventType] || event.eventType.replaceAll('_', ' ')}</span>
+      {event.eventType === 'appeal_decision' && typeof event.details.status === 'string' && <small>{event.details.status.replaceAll('_', ' ')}</small>}
+      <small>{event.actorRole} · {new Date(event.occurredAt).toLocaleString()}</small>
+    </li>)}</ol> : <p className="cat-integrity-note">This attempt predates event logging or has no recorded events.</p>}
+    <p className="cat-integrity-note">{integrity.source} · {integrity.coverage.replaceAll('_', ' ')} history. {integrity.limitations}</p>
+  </section>
 }
 
 function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () => void }) {
   const [assessment, setAssessment] = useState<{ title: string; subject: string; topic: string; instructions: string; durationMinutes: number; questions: TimedCatQuestion[] } | null>(null)
-  const [attempt, setAttempt] = useState<{ id: string; answers: Record<string, CatAnswer>; startedAt: string; submittedAt?: string; score?: number; total: number; expiresAt: string } | null>(null)
+  const [attempt, setAttempt] = useState<{ id: string; answers: Record<string, CatAnswer>; startedAt: string; submittedAt?: string; score?: number; total: number; expiresAt: string; integrity: CatIntegrityTrail } | null>(null)
   const [answers, setAnswers] = useState<Record<string, CatAnswer>>({})
   const [currentQuestion, setCurrentQuestion] = useState(0)
   const [reviewing, setReviewing] = useState(false)
@@ -2523,8 +3042,14 @@ function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () 
     const timer = window.setTimeout(async () => {
       try {
         setSaving(true)
-        const result = await API<{ submitted: true; score: number; total: number } | { saved: true }>(`/class-cat-attempts/${attempt.id}`, request('PATCH', { answers }))
-        if ('submitted' in result) setAttempt((current) => current ? { ...current, submittedAt: new Date().toISOString(), score: result.score, total: result.total } : current)
+        const result = await API<{ submitted: true; score: number; total: number; submittedAt: string; integrity: CatIntegrityTrail } | { saved: true }>(`/class-cat-attempts/${attempt.id}`, request('PATCH', { answers }))
+        if ('submitted' in result) setAttempt((current) => current ? {
+          ...current,
+          submittedAt: result.submittedAt,
+          score: result.score,
+          total: result.total,
+          integrity: result.integrity,
+        } : current)
       } catch (reason) {
         setError(reason instanceof Error ? reason.message : 'Could not autosave CAT answers.')
       } finally { setSaving(false) }
@@ -2544,6 +3069,7 @@ function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () 
     {!attempt.submittedAt && assessment.instructions && <section className="panel cat-instructions-card"><strong>Instructions</strong><p>{assessment.instructions}</p></section>}
     {error && <div className="form-alert" role="alert">{error}</div>}
     {attempt.submittedAt && <section className="panel cat-result-card"><CheckCircle2 size={20} /><div><span className="eyebrow">CAT MARKED</span><h3>{attempt.score}/{attempt.total}</h3><p>Your answers were saved and marked automatically.</p></div>{reviewing ? <Button variant="secondary" onClick={() => setReviewing(false)}>View results</Button> : <Button variant="secondary" onClick={() => { setCurrentQuestion(0); setReviewing(true) }}>Review answers</Button>}<Button variant="quiet" onClick={onDone}>Back to CATs</Button></section>}
+    {attempt.submittedAt && <CatIntegrityTimeline integrity={attempt.integrity} />}
     {(!attempt.submittedAt || reviewing) && <><div className="cat-progress-meta"><span>{reviewing ? 'Review' : 'Question'} {currentQuestion + 1} of {assessment.questions.length}</span><span>{Object.keys(answers).length}/{assessment.questions.length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(currentQuestion + 1) / assessment.questions.length * 100}%` }} /></div>
       <section className="panel cat-take-question">
         <span className="eyebrow">QUESTION {String(currentQuestion + 1).padStart(2, '0')} OF {assessment.questions.length} · {question.type.replaceAll('-', ' ')}</span>
@@ -2686,6 +3212,81 @@ function GuardianInvitationsPanel() {
 
 type AdminMember = { user_id: string; email: string; display_name: string; role: Role; created_at: string }
 
+function AdminActionQueue({ institutionId, students, requesterId }: { institutionId: string; students: AdminMember[]; requesterId: string }) {
+  type ActionRequest = {
+    id: string; requester_user_id: string; requester_name: string; subject_user_id: string; subject_name: string;
+    action_type: string; action_title: string; status: string; created_at: string; result_json: string
+  }
+  const [requests, setRequests] = useState<ActionRequest[]>([])
+  const [studentId, setStudentId] = useState('')
+  const [title, setTitle] = useState('')
+  const [dueDate, setDueDate] = useState('')
+  const [loading, setLoading] = useState(false)
+  const [busyId, setBusyId] = useState('')
+  const [error, setError] = useState('')
+  const load = async () => {
+    if (!institutionId) { setRequests([]); return }
+    setLoading(true)
+    setRequests([])
+    try {
+      const result = await API<{ requests: ActionRequest[] }>(`/agent/requests?institutionId=${encodeURIComponent(institutionId)}`)
+      setRequests(result.requests)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load the institution action queue.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { void load() }, [institutionId])
+  useEffect(() => {
+    if (!studentId) setStudentId(students.find((student) => student.role === 'student')?.user_id || '')
+  }, [studentId, students])
+  const submit = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !students.some((student) => student.user_id === studentId) || !title.trim() || loading) return
+    setLoading(true)
+    try {
+      await API('/agent/requests', request('POST', {
+        institutionId,
+        subjectUserId: studentId,
+        actionType: 'create_study_task',
+        idempotencyKey: crypto.randomUUID(),
+        payload: { title: title.trim(), dueDate: dueDate || null },
+      }))
+      setTitle('')
+      setDueDate('')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit this task for approval.') }
+    finally { setLoading(false) }
+  }
+  const review = async (id: string, decision: 'approve' | 'reject') => {
+    setBusyId(id)
+    try {
+      await API(`/agent/requests/${id}/${decision}`, request('POST'))
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not review this action request.') }
+    finally { setBusyId('') }
+  }
+  return <section className="panel workflow-panel admin-action-queue">
+    <div className="panel-heading"><div><span className="eyebrow">HUMAN-APPROVED ACTIONS</span><h3>Study-task request queue</h3></div><ShieldCheck size={18} /></div>
+    <p>Task requests are validated against this institution. A different authorized reviewer must approve before a learner task is created.</p>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    <form className="teacher-studio-form workflow-form" onSubmit={(event) => void submit(event)}>
+      <label>Learner<select value={students.some((student) => student.user_id === studentId) ? studentId : ''} onChange={(event) => setStudentId(event.target.value)} required><option value="">Select a student</option>{students.filter((student) => student.role === 'student').map((student) => <option key={student.user_id} value={student.user_id}>{student.display_name || student.email}</option>)}</select></label>
+      <label>Due date (optional)<input type="date" value={dueDate} onChange={(event) => setDueDate(event.target.value)} /></label>
+      <label className="teacher-studio-wide">Task title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={200} required placeholder="e.g. Revise linear equations" /></label>
+      <div className="teacher-studio-wide"><Button type="submit" disabled={loading || !institutionId || !students.some((student) => student.user_id === studentId) || !title.trim()}>{loading ? 'Saving…' : 'Request approval'} <ArrowRight size={14} /></Button></div>
+    </form>
+    {loading && !requests.length ? <p className="connection-hint">Loading action requests…</p> : requests.length ? <div className="workflow-review-list">{requests.map((item) => {
+      const actionTitle = item.action_title || item.action_type.replaceAll('_', ' ')
+      const isRequester = item.requester_user_id === requesterId
+      return <article className="workflow-review-item" key={item.id}>
+        <div className="workflow-card-heading"><div><strong>{actionTitle}</strong><small>For {item.subject_name || 'learner'} · requested by {item.requester_name || 'institution staff'} · {formattedDate(item.created_at)}</small></div><span className={`invitation-status ${item.status === 'executed' ? 'invitation-accepted' : ''}`}>{item.status.replaceAll('_', ' ')}</span></div>
+        {item.status === 'executed' && <p className="connection-hint">Approved task was created for the learner.</p>}
+        {item.status === 'pending' && <div className="workflow-review-controls"><Button variant="secondary" disabled={busyId === item.id || isRequester} onClick={() => void review(item.id, 'reject')}>Reject</Button><Button disabled={busyId === item.id || isRequester} onClick={() => void review(item.id, 'approve')}>{isRequester ? 'Awaiting another reviewer' : 'Approve and create task'} <Check size={14} /></Button></div>}
+      </article>
+    })}</div> : !error && <p className="connection-hint">No action requests have been submitted for this institution.</p>}
+  </section>
+}
+
 function SuperAdminAiAccessPanel({ institutionId }: { institutionId: string }) {
   const [students, setStudents] = useState<Array<{ user_id: string; email: string; display_name: string; grant_active: number; expires_at?: string; revoked_at?: string | null }>>([])
   const [days, setDays] = useState(30)
@@ -2727,7 +3328,7 @@ function SuperAdminAiAccessPanel({ institutionId }: { institutionId: string }) {
   </section>
 }
 
-function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNavigate: (page: string) => void }) {
+function AdminDashboardPage({ role: activeRole, requesterId, onNavigate }: { role: Role; requesterId: string; onNavigate: (page: string) => void }) {
   const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
   const [members, setMembers] = useState<AdminMember[]>([])
   const [classes, setClasses] = useState<InstitutionClass[]>([])
@@ -2950,6 +3551,7 @@ function AdminDashboardPage({ role: activeRole, onNavigate }: { role: Role; onNa
       </div>}
     </section>
     <div className="admin-progress-grid">{selectedStudentId && studentProgress ? <LearnerProgressPanel progress={studentProgress} /> : <section className="panel admin-progress-placeholder"><span className="eyebrow">SCHOOL-WIDE PROGRESS</span><h3>Review learner progress</h3><p>Select a student from a class roster or student table to view assessment results, recent practice, and topic mastery.</p></section>}<section className="panel portal-note admin-permissions"><span className="eyebrow">ROLE RESPONSIBILITIES</span><h3>{role.label}</h3><p>{activeRole === 'finance_officer' ? 'Monitor billing activity, subscriptions and payment follow-up for this institution.' : activeRole === 'safeguarding_officer' ? 'Keep learner support workflows private, documented and ready for authorised follow-up.' : activeRole === 'admissions_officer' ? 'Coordinate applicant onboarding and connect new learners to the right programme.' : activeRole === 'registrar' ? 'Maintain accurate enrolment, programme and academic records.' : 'Coordinate institution users, class assignments, progress reports and student chat access.'}</p><Button variant="quiet" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button></section></div>
+    {['administrator', 'registrar', 'safeguarding_officer'].includes(activeRole) && <AdminActionQueue institutionId={institutionId} students={students} requesterId={requesterId} />}
   </>
 }
 
@@ -3713,7 +4315,7 @@ function LazyPageFallback({ label }: { label: string }) {
   </div>
 }
 
-function DashboardPage({ user, data, tasks, attempts, mastery, onNavigate, onCreateSubject, onOpenVideos, onToggleTask }: { user: User; data: Dashboard | null; tasks: Task[]; attempts: Attempt[]; mastery: Mastery[]; onNavigate: (page: string) => void; onCreateSubject: () => void; onOpenVideos: (topic: string) => void; onToggleTask: (task: Task) => void }) {
+function DashboardPage({ user, data, tasks, attempts, mastery, pendingTaskIds, onNavigate, onCreateSubject, onOpenVideos, onToggleTask }: { user: User; data: Dashboard | null; tasks: Task[]; attempts: Attempt[]; mastery: Mastery[]; pendingTaskIds: string[]; onNavigate: (page: string) => void; onCreateSubject: () => void; onOpenVideos: (topic: string) => void; onToggleTask: (task: Task) => void }) {
   const [now, setNow] = useState(() => new Date())
   const [learningPlan, setLearningPlan] = useState<LearningPlan | null>(null)
   useEffect(() => {
@@ -3737,6 +4339,7 @@ function DashboardPage({ user, data, tasks, attempts, mastery, onNavigate, onCre
   const focusTopic = learningPlan?.recommendations[0] || mastery.filter((item) => item.mastery_score < 70).slice().sort((left, right) => left.mastery_score - right.mastery_score)[0]
   const nextRecommendations = learningPlan?.recommendations.slice(1, 4) || []
   const todayKey = new Intl.DateTimeFormat('en-CA', { timeZone: EAST_AFRICA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+  const upcomingTasks = tasks.filter((task) => !task.completed).slice(0, 3)
   const practicedToday = attempts.filter((attempt) => {
     const submittedAt = new Date(`${attempt.submitted_at.replace(' ', 'T')}Z`)
     return new Intl.DateTimeFormat('en-CA', { timeZone: EAST_AFRICA_TIME_ZONE, year: 'numeric', month: '2-digit', day: '2-digit' }).format(submittedAt) === todayKey
@@ -3770,7 +4373,7 @@ function DashboardPage({ user, data, tasks, attempts, mastery, onNavigate, onCre
         <button className="panel-footer-link" onClick={() => onNavigate('subjects')}>All subjects <ArrowRight size={14} /></button>
       </section>
       <section className="panel focus-panel"><div className="panel-heading"><div><span className="eyebrow">A GENTLE NUDGE</span><h3>Your next small step</h3></div><span className="sparkle-soft"><Target size={17} /></span></div>
-        {data?.upcoming.length ? <div className="focus-list">{data.upcoming.slice(0, 3).map((task) => <div className={`focus-item ${task.completed ? 'focus-item-complete' : ''}`} key={task.id}><button className={`focus-task-toggle ${task.completed ? 'done' : ''}`} onClick={() => onToggleTask(task)} aria-label={`${task.completed ? 'Reopen' : 'Complete'} ${task.title}`} title={task.completed ? 'Reopen task' : 'Mark complete'}><Check size={13} /></button><div><strong>{task.title}</strong><small>{task.subject_name || task.task_type}{task.due_date ? ` · ${friendlyDate(task.due_date)}` : ''}</small></div></div>)}</div> : <EmptyState icon={<BookOpen size={18} />} title="Make a little room to learn" text="Set a gentle reminder for your next study session." action={<Button variant="secondary" onClick={() => onNavigate('planner')}>Plan a study session <ArrowRight size={14} /></Button>} />}
+        {upcomingTasks.length ? <div className="focus-list">{upcomingTasks.map((task) => <div className="focus-item" key={task.id}><button className="focus-task-toggle" disabled={pendingTaskIds.includes(task.id)} onClick={() => onToggleTask(task)} aria-label={`Complete ${task.title}`} title={pendingTaskIds.includes(task.id) ? 'This task has a change waiting to sync' : 'Mark complete'}><Check size={13} /></button><div><strong>{task.title}</strong><small>{task.subject_name || task.task_type}{task.due_date ? ` · ${friendlyDate(task.due_date)}` : ''}</small></div></div>)}</div> : <EmptyState icon={<BookOpen size={18} />} title="Make a little room to learn" text="Set a gentle reminder for your next study session." action={<Button variant="secondary" onClick={() => onNavigate('planner')}>Plan a study session <ArrowRight size={14} /></Button>} />}
         <button className="panel-footer-link" onClick={() => onNavigate('planner')}>Open planner <ArrowRight size={14} /></button>
       </section>
     </div>
@@ -3819,7 +4422,7 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
   const [error, setError] = useState('')
   const draftTimers = useRef<Record<string, number>>({})
   const isEducator = ['teacher', 'lecturer', 'tutor'].includes(role)
-  const load = async () => {
+  const load = useCallback(async () => {
     try {
       const [assignmentResult, classResult] = await Promise.all([
         API<{ assignments: AssignmentItem[] }>('/assignments'),
@@ -3834,12 +4437,23 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not load assignments.')
     } finally { setLoading(false) }
-  }
-  useEffect(() => { void load() }, [role])
+  }, [isEducator])
+  useEffect(() => { void load() }, [load])
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [])
+  useEffect(() => {
+    if (isEducator) return
+    const nextExpiry = assignments
+      .filter((assignment) => assignment.time_limit_minutes && assignment.submission_status !== 'submitted' && assignment.submission_expires_at)
+      .map((assignment) => Date.parse(assignment.submission_expires_at!))
+      .filter((expiresAt) => Number.isFinite(expiresAt))
+      .sort((left, right) => left - right)[0]
+    if (nextExpiry === undefined) return
+    const timer = window.setTimeout(() => { void load() }, Math.max(0, nextExpiry - Date.now()) + 250)
+    return () => window.clearTimeout(timer)
+  }, [assignments, isEducator, load])
   const createAssignment = async (event: FormEvent) => {
     event.preventDefault()
     if (!classId || !title.trim() || !instructions.trim() || saving) return
@@ -4187,9 +4801,9 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
             })}
             {!reviews[assignment.id]?.length && <div className="connection-hint">No submissions yet.</div>}
           </div>}
-          {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>Submitted{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form">
+          {role === 'student' && assignment.submission_status === 'submitted' ? <div className="assignment-submitted" role="status"><CheckCircle2 size={16} /><span>{assignment.submission_reason === 'time_expired' ? 'Automatically submitted when time expired' : 'Submitted'}{assignment.submitted_at ? ` · ${formattedDate(assignment.submitted_at)}` : ''}{assignment.score !== undefined ? ` · score ${assignment.score}/${assignment.max_score}` : ''}{assignment.feedback ? ` · ${assignment.feedback}` : ''}</span></div> : role === 'student' && assignment.status === 'published' ? <div className="assignment-submit-form">
             {assignment.time_limit_minutes && !assignment.submission_started_at ? <Button onClick={() => void startAssignment(assignment)} disabled={busyAssignmentId === assignment.id}>{busyAssignmentId === assignment.id ? 'Starting…' : 'Start timed assignment'} <Clock3 size={14} /></Button> : <>
-              {assignment.time_limit_minutes && assignment.submission_expires_at && <div className={`assignment-countdown ${new Date(assignment.submission_expires_at).getTime() <= clock ? 'expired' : ''}`}>{new Date(assignment.submission_expires_at).getTime() <= clock ? 'Time limit ended' : `Time remaining ${Math.floor((new Date(assignment.submission_expires_at).getTime() - clock) / 60000)}:${String(Math.floor(((new Date(assignment.submission_expires_at).getTime() - clock) % 60000) / 1000)).padStart(2, '0')}`} · {draftStatus[assignment.id] || 'Draft autosaves'}</div>}
+              {assignment.time_limit_minutes && assignment.submission_expires_at && <div className={`assignment-countdown ${new Date(assignment.submission_expires_at).getTime() <= clock ? 'expired' : ''}`}>{new Date(assignment.submission_expires_at).getTime() <= clock ? 'Time expired · checking submission status…' : `Time remaining ${Math.floor((new Date(assignment.submission_expires_at).getTime() - clock) / 60000)}:${String(Math.floor(((new Date(assignment.submission_expires_at).getTime() - clock) % 60000) / 1000)).padStart(2, '0')}`} · {draftStatus[assignment.id] || 'Draft autosaves'}</div>}
               <label className="sr-only" htmlFor={`assignment-${assignment.id}`}>Your response for ${assignment.title}</label><textarea id={`assignment-${assignment.id}`} maxLength={100000} value={submissions[assignment.id] || ''} onChange={(event) => { const content = event.target.value; setSubmissions((current) => ({ ...current, [assignment.id]: content })); queueDraftSave(assignment, content, submissionAssets[assignment.id] || []) }} placeholder="Write your response…" />
               <label className="assignment-file-picker">Attach files<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event, assignment.id)} /></label>
               {(submissionAssets[assignment.id] || []).map((asset) => <span className="assignment-attached-file" key={asset.id}>{asset.original_name}<button type="button" onClick={() => { const next = (submissionAssets[assignment.id] || []).filter((item) => item.id !== asset.id); setSubmissionAssets((current) => ({ ...current, [assignment.id]: next })); queueDraftSave(assignment, submissions[assignment.id] || '', next) }}>Remove</button></span>)}
@@ -4359,12 +4973,14 @@ function TeacherAttendancePage({ onNotify }: { onNotify: (message: string, kind?
   </>
 }
 
-function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: ToastKind) => void }) {
+function ProjectsResearchPage({ memberships, onError }: { memberships: InstitutionMembership[]; onError: (message: string, kind?: ToastKind) => void }) {
   const [entries, setEntries] = useState<LearnerPortfolioEntry[]>([])
   const [invitations, setInvitations] = useState<Array<{ portfolio_id: string; title: string; owner_name: string; owner_email: string }>>([])
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [reflection, setReflection] = useState('')
+  const [institutionId, setInstitutionId] = useState(() => memberships.find((item) => item.role === 'student')?.institution_id || '')
+  const [revisionDrafts, setRevisionDrafts] = useState<Record<string, { title: string; description: string; reflection: string }>>({})
   const [assets, setAssets] = useState<LearningAsset[]>([])
   const [inviteEmails, setInviteEmails] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -4405,7 +5021,7 @@ function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: T
     if (!title.trim() || saving) return
     setSaving(true)
     try {
-      await API('/portfolios', request('POST', { title, description, reflection, assetIds: assets.map((asset) => asset.id), submit: publish }))
+      await API('/portfolios', request('POST', { title, description, reflection, institutionId: institutionId || undefined, assetIds: assets.map((asset) => asset.id), submit: publish }))
       setTitle('')
       setDescription('')
       setReflection('')
@@ -4433,6 +5049,15 @@ function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: T
       onError(status === 'accepted' ? 'Project invitation accepted.' : 'Project invitation declined.', 'success')
     } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not update this invitation.', 'error') }
   }
+  const resubmitRevision = async (entry: LearnerPortfolioEntry) => {
+    const revision = revisionDrafts[entry.id] || { title: entry.title, description: entry.description, reflection: entry.reflection }
+    try {
+      await API(`/portfolios/${entry.id}`, request('PATCH', { ...revision, submit: true }))
+      setRevisionDrafts((current) => { const next = { ...current }; delete next[entry.id]; return next })
+      await load()
+      onError('Revised project evidence was resubmitted for teacher review.', 'success')
+    } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not resubmit this project.', 'error') }
+  }
   return <>
     <PageHeading eyebrow="PROJECTS & RESEARCH" title="Project portfolio" description="Capture project work and reflect on what you learned. Entries are saved to your learner portfolio; they do not automatically change grades or official academic records." />
     <section className="panel project-entry-panel">
@@ -4441,6 +5066,7 @@ function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: T
         <label>Project title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Renewable energy field study" /></label>
         <label>What did you work on?<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Describe the question, project, methods, or contribution." /></label>
         <label>Reflection<textarea maxLength={10000} value={reflection} onChange={(event) => setReflection(event.target.value)} placeholder="What did you learn? What would you improve next time?" /></label>
+        {memberships.some((item) => item.role === 'student') && <label>Institution for teacher review<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}><option value="">Keep this portfolio private</option>{memberships.filter((item) => item.role === 'student').map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>}
         <div className="project-upload-controls"><label>Upload files, photos, or videos<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event)} /></label><label>Take a photo<input type="file" accept="image/*" capture="environment" onChange={(event) => void uploadFiles(event)} /></label></div>
         {assets.length > 0 && <div className="portfolio-asset-grid">{assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span><button type="button" onClick={() => setAssets((current) => current.filter((item) => item.id !== asset.id))}>Remove</button></div>)}</div>}
         <div className="project-entry-actions"><Button type="button" variant="secondary" disabled={saving || uploading || !title.trim()} onClick={() => void submit(false)}>{saving ? 'Saving…' : 'Save draft'} <FileText size={14} /></Button><Button type="submit" disabled={saving || uploading || !title.trim()}>{saving ? 'Submitting…' : 'Submit to my portfolio'} <ArrowRight size={14} /></Button></div>
@@ -4454,6 +5080,13 @@ function ProjectsResearchPage({ onError }: { onError: (message: string, kind?: T
         <div><h4>{entry.title}{entry.owner_name && !entry.is_owner ? ` · shared by ${entry.owner_name}` : ''}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}
           {entry.assets?.length ? <div className="portfolio-asset-grid">{entry.assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span></div>)}</div> : null}
           {entry.collaborators?.length ? <div className="portfolio-collaborators"><strong>Collaborators</strong>{entry.collaborators.map((person) => <span key={person.user_id}>{person.display_name || person.email} · {person.status}</span>)}</div> : null}
+              {entry.latest_review_feedback && <p className="connection-hint"><strong>Teacher feedback:</strong> {entry.latest_review_feedback}</p>}
+              {entry.status === 'needs_revision' && entry.is_owner === 1 && <div className="workflow-student-submit">
+                <label>Revise title<input maxLength={180} value={revisionDrafts[entry.id]?.title ?? entry.title} onChange={(event) => setRevisionDrafts((current) => ({ ...current, [entry.id]: { title: event.target.value, description: current[entry.id]?.description ?? entry.description, reflection: current[entry.id]?.reflection ?? entry.reflection } }))} /></label>
+                <label>Revise project description<textarea maxLength={4000} value={revisionDrafts[entry.id]?.description ?? entry.description} onChange={(event) => setRevisionDrafts((current) => ({ ...current, [entry.id]: { title: current[entry.id]?.title ?? entry.title, description: event.target.value, reflection: current[entry.id]?.reflection ?? entry.reflection } }))} /></label>
+                <label>Revise reflection<textarea maxLength={10000} value={revisionDrafts[entry.id]?.reflection ?? entry.reflection} onChange={(event) => setRevisionDrafts((current) => ({ ...current, [entry.id]: { title: current[entry.id]?.title ?? entry.title, description: current[entry.id]?.description ?? entry.description, reflection: event.target.value } }))} /></label>
+                <Button onClick={() => void resubmitRevision(entry)}>Resubmit for review <Send size={14} /></Button>
+              </div>}
           {entry.is_owner && <form className="project-invite-form" onSubmit={(event) => { event.preventDefault(); void invite(entry) }}><label>Invite a student<input type="email" required value={inviteEmails[entry.id] || ''} onChange={(event) => setInviteEmails((current) => ({ ...current, [entry.id]: event.target.value }))} placeholder="Friend’s account email" /></label><Button type="submit" variant="secondary">Invite <UserPlus size={14} /></Button></form>}
         </div>
         <span className={`project-entry-status status-${entry.status}`}>{entry.status.replaceAll('_', ' ')}</span>
@@ -5596,10 +6229,24 @@ function StudyVideosPage({ subjects, initialTopic = '' }: { subjects: Subject[];
   </>
 }
 
-function FinancePage({ role, onError }: { role: Role; onError: (message: string) => void }) {
+function FinancePage({ role, memberships, onError }: { role: Role; memberships: InstitutionMembership[]; onError: (message: string) => void }) {
   const [data, setData] = useState<{ summary: { payments: number; collected_minor: number; pending_minor: number; subscription_revenue_minor?: number }; outstanding: { outstanding_minor: number }; recent: Array<{ id: string; display_name: string; category_name: string; amount_minor: number; currency: string; status: string; payment_reference: string }> } | null>(null)
-  useEffect(() => { API<typeof data>(role === 'super_admin' ? '/super-admin/finance' : '/finance/overview').then(setData).catch((error) => onError(error instanceof Error ? error.message : 'Could not load finance data.')) }, [])
-  return <><PageHeading eyebrow={role === 'super_admin' ? 'GLOBAL FINANCE OVERSIGHT' : 'INSTITUTION FINANCE'} title={role === 'super_admin' ? 'Finance oversight' : 'Finance dashboard'} description="Track collections, outstanding balances, reconciliation and verified payment activity." /><div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Collected" value={money(data?.summary.collected_minor || 0)} note="Verified institution payments" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Pending" value={money(data?.summary.pending_minor || 0)} note="Awaiting provider result" tint="amber" /><MetricCard icon={<TrendingUp size={17} />} label="Outstanding" value={money(data?.outstanding.outstanding_minor || 0)} note="Across student accounts" tint="rose" /><MetricCard icon={<FileText size={17} />} label={role === 'super_admin' ? 'Platform revenue' : 'Transactions'} value={role === 'super_admin' ? money(data?.summary.subscription_revenue_minor || 0) : data?.summary.payments || 0} note={role === 'super_admin' ? 'VESTER subscriptions only' : 'Payment records'} tint="violet" /></div><section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">RECONCILIATION</span><h3>Recent collections</h3></div></div><div className="billing-table">{data?.recent.map((payment) => <div className="billing-row" key={payment.id}><span><strong>{payment.display_name || 'Student'}</strong><small>{payment.category_name} · {payment.payment_reference}</small></span><span><strong>{money(payment.amount_minor, payment.currency)}</strong><small className={`payment-status status-${payment.status}`}>{payment.status}</small></span><span className="billing-state-action">{payment.status === 'successful' ? 'Reconciled' : 'Review'}</span></div>)}</div></section>{['administrator', 'finance_officer'].includes(role) && <RewardFinancePanel />}</>
+  const financeMemberships = memberships.filter((item) => institutionAdminRoles.includes(item.role as Role))
+  const [institutionId, setInstitutionId] = useState(() => financeMemberships[0]?.institution_id || '')
+  useEffect(() => {
+    const firstFinanceMembership = memberships.find((item) => institutionAdminRoles.includes(item.role as Role))
+    if (!institutionId && firstFinanceMembership) setInstitutionId(firstFinanceMembership.institution_id)
+  }, [memberships, institutionId])
+  useEffect(() => {
+    if (!institutionId) return
+    setData(null)
+    API<typeof data>(`/finance/overview?institutionId=${encodeURIComponent(institutionId)}`)
+      .then(setData)
+      .catch((error) => onError(error instanceof Error ? error.message : 'Could not load finance data.'))
+  }, [institutionId, onError])
+  return <><PageHeading eyebrow="INSTITUTION FINANCE" title="Finance dashboard" description="Track collections, outstanding balances, reconciliation and verified payment activity." />
+    {financeMemberships.length > 1 && <label className="billing-institution-select"><span>Institution finance account</span><select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}>{financeMemberships.map((membership) => <option key={membership.institution_id} value={membership.institution_id}>{membership.institution_name}</option>)}</select></label>}
+    <div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Collected" value={money(data?.summary.collected_minor || 0)} note="Verified institution payments" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Pending" value={money(data?.summary.pending_minor || 0)} note="Awaiting provider result" tint="amber" /><MetricCard icon={<TrendingUp size={17} />} label="Outstanding" value={money(data?.outstanding.outstanding_minor || 0)} note="Across student accounts" tint="rose" /><MetricCard icon={<FileText size={17} />} label="Transactions" value={data?.summary.payments || 0} note="Payment records" tint="violet" /></div><section className="panel billing-panel"><div className="panel-heading"><div><span className="eyebrow">RECONCILIATION</span><h3>Recent collections</h3></div></div><div className="billing-table">{data?.recent.map((payment) => <div className="billing-row" key={payment.id}><span><strong>{payment.display_name || 'Student'}</strong><small>{payment.category_name} · {payment.payment_reference}</small></span><span><strong>{money(payment.amount_minor, payment.currency)}</strong><small className={`payment-status status-${payment.status}`}>{payment.status}</small></span><span className="billing-state-action">{payment.status === 'successful' ? 'Reconciled' : 'Review'}</span></div>)}</div></section>{['administrator', 'finance_officer'].includes(role) && <RewardFinancePanel />}</>
 }
 
 function RewardFinancePanel() {
@@ -5918,6 +6565,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
   const [subjectId, setSubjectId] = useState('')
   const [input, setInput] = useState('')
   const [attachedImage, setAttachedImage] = useState<string | null>(null)
+  const [useUploadedNotes, setUseUploadedNotes] = useState(false)
   const [imageLoading, setImageLoading] = useState(false)
   const [busy, setBusy] = useState(false)
   const [voiceMode, setVoiceMode] = useState(false)
@@ -5964,7 +6612,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
         activeId = created.conversation.id
         setConversationId(activeId)
       }
-      const result = await API<{ userMessage: Message; assistantMessage: Message }>(`/conversations/${activeId}/messages`, request('POST', { content: prompt, imageDataUrl: imageDataUrl || undefined }))
+      const result = await API<{ userMessage: Message; assistantMessage: Message }>(`/conversations/${activeId}/messages`, request('POST', { content: prompt, imageDataUrl: imageDataUrl || undefined, useUploadedNotes }))
       setMessages((old) => [...old.filter((message) => !message.id.startsWith('draft-')), result.userMessage, result.assistantMessage])
       await onRefresh()
       if (voiceModeRef.current && 'speechSynthesis' in window) {
@@ -6043,6 +6691,7 @@ function TutorPage({ user, conversations, subjects, onRefresh, onError }: { user
             <button type="button" onClick={() => cameraInput.current?.click()} disabled={imageLoading || busy} title="Take a photo with your camera" aria-label="Take a photo"><Camera size={17} /></button>
           </div>
           {imageLoading && <span className="composer-hint composer-preparing" role="status">Preparing image…</span>}
+          <label className="research-mode-toggle"><input type="checkbox" checked={useUploadedNotes} onChange={(event) => setUseUploadedNotes(event.target.checked)} />Use my uploaded notes</label>
           {voiceMode && <span className="voice-ready-label"><span /> Voice ready</span>}<span className="composer-hint">Shift + Enter for a new line</span>
         </div><div className="composer-right"><button type="button" className={`mic-button ${listening ? 'mic-listening' : ''}`} onClick={toggleMic} title={listening ? 'Stop listening' : 'Use voice input'} aria-label={listening ? 'Stop microphone input' : 'Use microphone input'} aria-pressed={listening}><Mic size={17} /></button><button className="send-button" type="submit" disabled={(!input.trim() && !attachedImage) || busy || imageLoading} aria-label="Send message" title="Send message"><Send size={16} /></button></div></div></div><div className="composer-disclaimer"><span><ShieldCheck size={12} /> Your conversations are private</span><span>Images are sent securely to the configured AI provider for analysis.</span></div></form>
       {speaking && <span className="sr-only">Text-to-speech is active.</span>}
@@ -6058,52 +6707,69 @@ function ExamsPage({ subjects, assessments, onGenerate, onRefresh, onError }: { 
   const [selected, setSelected] = useState<Assessment | null>(null)
   const [questions, setQuestions] = useState<Array<{ prompt: string; options: string[] }>>([])
   const [answers, setAnswers] = useState<Record<number, number>>({})
+  const answerSaveQueue = useRef<Promise<void>>(Promise.resolve())
   const [attemptId, setAttemptId] = useState('')
   const [current, setCurrent] = useState(0)
   const [seconds, setSeconds] = useState(0)
-  const [result, setResult] = useState<{ score: number; total: number; percent: number; review: Array<{ prompt: string; options: string[]; selected: number | null; answer: number; explanation: string; correct: boolean }> } | null>(null)
+  const [result, setResult] = useState<{ score: number; total: number; percent: number; submissionReason?: 'manual' | 'time_expired'; review: Array<{ prompt: string; options: string[]; selected: number | null; answer: number; explanation: string; correct: boolean }> } | null>(null)
   const [starting, setStarting] = useState(false)
+  const saveAnswers = useCallback((nextAnswers: Record<number, number>) => {
+    const operation = answerSaveQueue.current.catch(() => undefined).then(async () => {
+      await API(`/attempts/${attemptId}`, request('PATCH', { answers: nextAnswers }))
+    })
+    answerSaveQueue.current = operation
+    return operation
+  }, [attemptId])
   const start = async (assessment: Assessment) => {
     setStarting(true)
     try {
-      const [assessmentData, attemptData] = await Promise.all([
-        API<{ assessment: { questions: Array<{ prompt: string; options: string[] }> } }>(`/assessments/${assessment.id}`),
-        API<{ attempt: { id: string } }>(`/assessments/${assessment.id}/attempts`, request('POST')),
-      ])
+      const attemptData = await API<{ attempt: { id: string; answers: Record<number, number>; expires_at: string; questions: Array<{ prompt: string; options: string[] }> } }>(
+        `/assessments/${assessment.id}/attempts`,
+        request('POST'),
+      )
+      answerSaveQueue.current = Promise.resolve()
       setSelected(assessment)
-      setQuestions(assessmentData.assessment.questions)
-      setAnswers({})
+      setQuestions(attemptData.attempt.questions)
+      setAnswers(attemptData.attempt.answers)
       setAttemptId(attemptData.attempt.id)
       setCurrent(0)
       setResult(null)
-      setSeconds(assessment.duration_minutes * 60)
+      setSeconds(Math.max(0, Math.ceil((Date.parse(attemptData.attempt.expires_at) - Date.now()) / 1000)))
     } catch (error) { onError((error as Error).message) } finally { setStarting(false) }
   }
-  const submit = useCallback(async () => {
+  const submit = useCallback(async (timerExpired = false) => {
     if (!attemptId || result) return
     try {
-      await API(`/attempts/${attemptId}`, request('PATCH', { answers }))
-      const submitted = await API<{ score: number; total: number; percent: number; review: NonNullable<typeof result>['review'] }>(`/attempts/${attemptId}/submit`, request('POST'))
+      if (timerExpired) {
+        await answerSaveQueue.current.catch(() => undefined)
+      } else {
+        try {
+          await saveAnswers(answers)
+        } catch (error) {
+          if (!(error instanceof ApiError && error.status === 409)) throw error
+        }
+      }
+      const submitted = await API<NonNullable<typeof result>>(`/attempts/${attemptId}/submit`, request('POST'))
       setResult(submitted)
       await onRefresh()
     } catch (error) { onError((error as Error).message) }
-  }, [attemptId, answers, result, onRefresh, onError])
+  }, [attemptId, answers, result, onRefresh, onError, saveAnswers])
   useEffect(() => {
     if (!selected || result) return
     const timer = window.setInterval(() => setSeconds((value) => {
-      if (value <= 1) { window.clearInterval(timer); void submit(); return 0 }
+      if (value <= 1) { window.clearInterval(timer); void submit(true); return 0 }
       return value - 1
     }), 1000)
     return () => window.clearInterval(timer)
   }, [selected, result, submit])
   if (selected) {
     const question = questions[current]
-    return <><div className="quiz-top"><button className="back-link" onClick={() => { if (result || window.confirm('Leave this practice? Your current answers will be lost.')) setSelected(null) }}><ArrowLeft size={15} /> Exit practice</button><div><span className="quiz-topic">{selected.subject_name || 'PRACTICE'} <i>·</i> {selected.difficulty}</span><h2>{selected.title}</h2></div><div className={`quiz-timer ${seconds < 60 ? 'timer-low' : ''}`}><Clock3 size={16} />{String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}</div></div>
-      {result ? <section className="result-card"><div className={`result-ring ${result.percent >= 70 ? 'result-good' : 'result-revise'}`}><strong>{result.percent}%</strong><span>{result.score} of {result.total} correct</span></div><span className="eyebrow">{result.percent >= 70 ? 'A SOLID STEP FORWARD' : 'EVERY ANSWER IS A CLUE'}</span><h2>{result.percent >= 70 ? 'Look at you go.' : 'You’re learning as you go.'}</h2><p>{result.percent >= 70 ? 'You’re building a strong foundation. Keep that understanding growing.' : 'Take a moment with the concepts that felt tricky. Understanding grows with practice.'}</p><p className="grading-note"><ShieldCheck size={14} /> Automatically scored against the practice answer key.</p><div className="answer-review">{result.review.map((item, index) => <article className={`answer-review-item ${item.correct ? 'review-correct' : 'review-incorrect'}`} key={index}><strong>{index + 1}. {item.prompt}</strong><span>{item.correct ? 'Correct' : `Correct answer: ${item.options[item.answer]}`}</span><p>{item.explanation}</p></article>)}</div><div className="result-actions"><Button variant="secondary" onClick={() => setSelected(null)}>Back to assessments</Button><Button onClick={() => void start(selected)}>Try again <ArrowRight size={15} /></Button></div></section> :
-      <div className="quiz-layout"><div className="quiz-progress-wrap"><div className="quiz-progress-meta"><span>Question {current + 1} <i>of</i> {questions.length}</span><span>{Object.keys(answers).length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(current + 1) / questions.length * 100}%` }} /></div><div className="quiz-card"><div className="question-count">QUESTION {String(current + 1).padStart(2, '0')}</div><h3>{question?.prompt}</h3><div className="answer-list">{question?.options.map((option, index) => <button key={`${current}-${index}`} className={`answer-option ${answers[current] === index ? 'answer-selected' : ''}`} onClick={() => { const updated = { ...answers, [current]: index }; setAnswers(updated); void API(`/attempts/${attemptId}`, request('PATCH', { answers: updated })).catch((error) => onError((error as Error).message)) }}><span className="answer-letter">{String.fromCharCode(65 + index)}</span>{option}{answers[current] === index && <Check size={16} />}</button>)}</div></div><div className="quiz-navigation"><button className="button-secondary" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)}><ChevronLeft size={15} /> Previous</button>{current < questions.length - 1 ? <Button onClick={() => setCurrent((value) => value + 1)}>Next question <ChevronRight size={15} /></Button> : <Button onClick={() => void submit()}>Finish practice <Check size={15} /></Button>}</div></div><aside className="quiz-side"><span className="eyebrow">YOUR QUESTIONS</span><div className="question-map">{questions.map((_, index) => <button key={index} className={`${index === current ? 'question-current' : ''} ${answers[index] !== undefined ? 'question-answered' : ''}`} onClick={() => setCurrent(index)}>{index + 1}</button>)}</div><p>Take your time. You can move between questions before you finish.</p><div className="practice-privacy"><ShieldCheck size={15} /><span>Your answers save as you go. Answers stay hidden until you finish.</span></div><Button variant="secondary" className="submit-practice" onClick={() => void submit()}>Submit assessment <ArrowRight size={15} /></Button></aside></div>}
+    return <><div className="quiz-top"><button className="back-link" onClick={() => { if (result || window.confirm('Leave this practice? Your saved answers will be available when you resume.')) setSelected(null) }}><ArrowLeft size={15} /> Exit practice</button><div><span className="quiz-topic">{selected.subject_name || 'PRACTICE'} <i>·</i> {selected.difficulty}</span><h2>{selected.title}</h2></div><div className={`quiz-timer ${seconds < 60 ? 'timer-low' : ''}`}><Clock3 size={16} />{String(Math.floor(seconds / 60)).padStart(2, '0')}:{String(seconds % 60).padStart(2, '0')}</div></div>
+      {result ? <section className="result-card"><div className={`result-ring ${result.percent >= 70 ? 'result-good' : 'result-revise'}`}><strong>{result.percent}%</strong><span>{result.score} of {result.total} correct</span></div><span className="eyebrow">{result.percent >= 70 ? 'A SOLID STEP FORWARD' : 'EVERY ANSWER IS A CLUE'}</span><h2>{result.percent >= 70 ? 'Look at you go.' : 'You’re learning as you go.'}</h2><p>{result.percent >= 70 ? 'You’re building a strong foundation. Keep that understanding growing.' : 'Take a moment with the concepts that felt tricky. Understanding grows with practice.'}</p>{result.submissionReason === 'time_expired' && <p className="grading-note">Time ended; your saved answers were submitted automatically.</p>}<p className="grading-note"><ShieldCheck size={14} /> Automatically scored against the practice answer key.</p><div className="answer-review">{result.review.map((item, index) => <article className={`answer-review-item ${item.correct ? 'review-correct' : 'review-incorrect'}`} key={index}><strong>{index + 1}. {item.prompt}</strong><span>{item.correct ? 'Correct' : `Correct answer: ${item.options[item.answer]}`}</span><p>{item.explanation}</p></article>)}</div><div className="result-actions"><Button variant="secondary" onClick={() => setSelected(null)}>Back to assessments</Button><Button onClick={() => void start(selected)}>Try again <ArrowRight size={15} /></Button></div></section> :
+      <div className="quiz-layout"><div className="quiz-progress-wrap"><div className="quiz-progress-meta"><span>Question {current + 1} <i>of</i> {questions.length}</span><span>{Object.keys(answers).length} answered</span></div><div className="quiz-progress"><span style={{ width: `${(current + 1) / questions.length * 100}%` }} /></div><div className="quiz-card"><div className="question-count">QUESTION {String(current + 1).padStart(2, '0')}</div><h3>{question?.prompt}</h3><div className="answer-list">{question?.options.map((option, index) => <button key={`${current}-${index}`} className={`answer-option ${answers[current] === index ? 'answer-selected' : ''}`} onClick={() => { const updated = { ...answers, [current]: index }; setAnswers(updated); void saveAnswers(updated).catch((error) => onError((error as Error).message)) }}><span className="answer-letter">{String.fromCharCode(65 + index)}</span>{option}{answers[current] === index && <Check size={16} />}</button>)}</div></div><div className="quiz-navigation"><button className="button-secondary" disabled={current === 0} onClick={() => setCurrent((value) => value - 1)}><ChevronLeft size={15} /> Previous</button>{current < questions.length - 1 ? <Button onClick={() => setCurrent((value) => value + 1)}>Next question <ChevronRight size={15} /></Button> : <Button onClick={() => void submit()}>Finish practice <Check size={15} /></Button>}</div></div><aside className="quiz-side"><span className="eyebrow">YOUR QUESTIONS</span><div className="question-map">{questions.map((_, index) => <button key={index} className={`${index === current ? 'question-current' : ''} ${answers[index] !== undefined ? 'question-answered' : ''}`} onClick={() => setCurrent(index)}>{index + 1}</button>)}</div><p>Take your time. You can move between questions before you finish.</p><div className="practice-privacy"><ShieldCheck size={15} /><span>Your answers save as you go. Answers stay hidden until you finish.</span></div><Button variant="secondary" className="submit-practice" onClick={() => void submit()}>Submit assessment <ArrowRight size={15} /></Button></aside></div>}
     </>
   }
-  return <><PageHeading eyebrow="PRACTICE THAT MAKES PROGRESS" title="Exams & CATs" description="Try a practice assessment, get a clear result, and turn the hard bits into your next breakthrough." action={<Button onClick={onGenerate} disabled={!subjects.length}><ClipboardCheck size={15} /> Create a practice assessment</Button>} />{!subjects.length && <div className="inline-notice"><BookOpen size={17} /><span>Add a subject before you create an assessment.</span></div>}{assessments.length ? <div className="assessment-grid">{assessments.map((assessment) => <article className="assessment-card" key={assessment.id}><div className="assessment-card-top"><span className="assessment-icon"><Target size={18} /></span><span className={`difficulty-chip ${assessment.difficulty.toLowerCase()}`}>{assessment.difficulty}</span></div><span className="assessment-course">{assessment.subject_name || 'PRACTICE'}</span><h3>{assessment.title}</h3><p>{assessment.topic}</p><div className="assessment-meta"><span><Clock3 size={14} /> {assessment.duration_minutes} min</span><span><Brain size={14} /> AI-generated</span></div><Button variant="secondary" className="take-practice" onClick={() => void start(assessment)} disabled={starting}>Start practice <ArrowRight size={15} /></Button></article>)}</div> : <EmptyState icon={<Target size={20} />} title="Practice is where confidence grows" text="Build a fresh, AI-generated practice set based on one of your subjects and a topic you want to explore." action={subjects.length ? <Button onClick={onGenerate}><ClipboardCheck size={15} /> Create an assessment</Button> : <span>Add a subject to get started.</span>} />}</>
+  return <><PageHeading eyebrow="PRACTICE THAT MAKES PROGRESS" title="Exams & CATs" description="Try a practice assessment, get a clear result, and turn the hard bits into your next breakthrough." action={<Button onClick={onGenerate} disabled={!subjects.length}><ClipboardCheck size={15} /> Create a practice assessment</Button>} />{!subjects.length && <div className="inline-notice"><BookOpen size={17} /><span>Add a subject before you create an assessment.</span></div>}{assessments.length ? <div className="assessment-grid">{assessments.map((assessment) => <article className="assessment-card" key={assessment.id}><div className="assessment-card-top"><span className="assessment-icon"><Target size={18} /></span><span className={`difficulty-chip ${assessment.difficulty.toLowerCase()}`}>{assessment.difficulty}</span></div><span className="assessment-course">{assessment.subject_name || 'PRACTICE'}</span><h3>{assessment.title}</h3><p>{assessment.topic}</p><div className="assessment-meta"><span><Clock3 size={14} /> {assessment.duration_minutes} min</span><span><Brain size={14} /> AI-generated</span></div><Button variant="secondary" className="take-practice" onClick={() => void start(assessment)} disabled={starting}>{assessment.has_active_attempt ? 'Resume practice' : 'Start practice'} <ArrowRight size={15} /></Button></article>)}</div> : <EmptyState icon={<Target size={20} />} title="Practice is where confidence grows" text="Build a fresh, AI-generated practice set based on one of your subjects and a topic you want to explore." action={subjects.length ? <Button onClick={onGenerate}><ClipboardCheck size={15} /> Create an assessment</Button> : <span>Add a subject to get started.</span>} />}</>
 }
 
 function AcademicRewardsStudent() {
@@ -6450,14 +7116,83 @@ function NotesPage({ notes, documents, search, onCreate, onRefresh, onError }: {
   return <><PageHeading eyebrow="YOUR IDEAS, KEPT CLOSE" title="My notes" description="Collect what clicks, keep track of the little insights, and give your future self a head start." action={<Button onClick={() => { setActive(null); onCreate() }}><Plus size={15} /> New note</Button>} /><DocumentLibrary documents={documents} onRefresh={onRefresh} onError={onError} /><div className="notes-layout"><div className="notes-list"><div className="notes-list-heading"><span>ALL NOTES <i>{filtered.length}</i></span><Search size={15} /></div>{filtered.length ? filtered.map((note) => <button key={note.id} className={`note-list-item ${active?.id === note.id ? 'note-item-active' : ''}`} onClick={() => setActive(note)}><span className="note-list-icon"><FileText size={16} /></span><span><strong>{note.title}</strong><small>{note.subject_name || 'Personal note'} · {formattedDate(note.updated_at)}</small><p>{note.content || 'An empty page, ready for your ideas.'}</p></span></button>) : <div className="notes-empty-small">{search ? 'Nothing matches that search.' : 'Your notes will find a home here.'}</div>}</div><div className="note-editor">{active ? <><div className="note-editor-head"><div><span className="eyebrow">{active.subject_name || 'PERSONAL NOTE'}</span><input aria-label="Note title" value={active.title} onChange={(event) => setActive({ ...active, title: event.target.value })} /></div><button className="icon-btn" title="Delete note" onClick={async () => { if (window.confirm('Delete this note permanently?')) { try { await API(`/notes/${active.id}`, request('DELETE')); setActive(null); await onRefresh() } catch (error) { onError((error as Error).message) } } }}><Trash2 size={15} /></button></div><textarea className="note-content-editor" value={active.content} onChange={(event) => setActive({ ...active, content: event.target.value })} placeholder="Start collecting your thoughts…" /><div className="note-editor-footer"><span>Saved notes stay private in your workspace.</span><Button variant="secondary" onClick={() => void save()}>Save changes <Check size={14} /></Button></div></> : <EmptyState icon={<FileText size={20} />} title="A good place for a fresh thought" text="Choose a note from the list, or start a new one and keep your learning close." action={<Button variant="secondary" onClick={onCreate}><Plus size={14} /> Start a note</Button>} />}</div></div></>
 }
 
-function PlannerPage({ tasks, subjects, onCreate, onRefresh, onError }: { tasks: Task[]; subjects: Subject[]; onCreate: () => void; onRefresh: () => Promise<void>; onError: (message: string) => void }) {
+function TaskSyncPanel({ online, queue, receipts, error, onRetry, onResolve }: {
+  online: boolean
+  queue: TaskSyncOperation[]
+  receipts: TaskSyncReceipt[]
+  error: string
+  onRetry: () => void
+  onResolve: (syncId: string, resolution: 'keep_local' | 'use_server') => void
+}) {
+  const attentionCount = queue.filter((operation) => operation.status === 'conflict' || operation.status === 'rejected').length
+  return <section className="task-sync-panel panel" aria-labelledby="task-sync-heading">
+    <div className="task-sync-panel-heading">
+      <div className="task-sync-icon">{online ? <Activity size={17} /> : <RotateCcw size={17} />}</div>
+      <div><span className="eyebrow">STUDY TASK SYNC</span><h3 id="task-sync-heading">{online ? 'Connected' : 'Offline'}</h3></div>
+      <span className={`task-sync-connection ${online ? 'task-sync-connected' : 'task-sync-disconnected'}`}>{online ? 'Online' : 'Offline'}</span>
+    </div>
+    <p className="task-sync-explanation">Only study-task completion is queued for offline sync. Exams, payments and other account changes remain online-only.</p>
+    {error && <p className="task-sync-error" role="alert">{error}</p>}
+    {queue.length > 0 && <div className="task-sync-operations">
+      {queue.map((operation) => <article className="task-sync-operation" key={operation.syncId}>
+        <div className="task-sync-operation-copy">
+          <strong>{operation.payload.completed ? 'Complete' : 'Reopen'}: {operation.taskTitle || 'Study task'}</strong>
+          <span>{operation.status === 'syncing' ? 'Sending to your account…' : operation.status === 'conflict' ? 'Resolve this version conflict' : operation.status === 'rejected' ? 'Server could not apply this change' : operation.error || 'Waiting to sync'}</span>
+          {operation.conflict?.message && <small>{operation.conflict.message}</small>}
+        </div>
+        {operation.status === 'conflict' && operation.conflict?.current
+          ? <div className="task-sync-resolution">
+            <Button variant="secondary" onClick={() => onResolve(operation.syncId, 'keep_local')}>Keep my change</Button>
+            <Button variant="secondary" onClick={() => onResolve(operation.syncId, 'use_server')}>Use server version</Button>
+          </div>
+          : operation.status === 'rejected'
+            ? <Button variant="secondary" onClick={() => onResolve(operation.syncId, 'use_server')}>Dismiss</Button>
+            : null}
+      </article>)}
+      <div className="task-sync-actions">
+        <span>{attentionCount ? `${attentionCount} need${attentionCount === 1 ? 's' : ''} your attention` : `${queue.length} ${queue.length === 1 ? 'change' : 'changes'} queued`}</span>
+        <Button variant="secondary" onClick={onRetry} disabled={!online || queue.some((operation) => operation.status === 'conflict' || operation.status === 'rejected' || operation.status === 'syncing')}>
+          <RotateCcw size={14} /> Sync now
+        </Button>
+      </div>
+    </div>}
+    {queue.length === 0 && <div className="task-sync-empty"><CheckCircle2 size={15} /><span>{online ? 'No study-task changes are waiting.' : 'Changes will sync when your connection returns.'}</span></div>}
+    {receipts.length > 0 && <div className="task-sync-history">
+      <strong>Recent server status</strong>
+      {receipts.slice(0, 4).map((receipt) => <div key={receipt.syncId}>
+        <span>{receipt.entityType === 'task' ? 'Study task' : receipt.entityType}</span>
+        <small className={`sync-status-${receipt.status}`}>{receipt.status}{receipt.serverRevision ? ` · revision ${receipt.serverRevision}` : ''}</small>
+      </div>)}
+    </div>}
+  </section>
+}
+
+function PlannerPage({ tasks, subjects, onCreate, onRefresh, onError, onToggleTask, pendingTaskIds, syncOnline, syncQueue, syncReceipts, syncError, onRetrySync, onResolveSync }: {
+  tasks: Task[]
+  subjects: Subject[]
+  onCreate: () => void
+  onRefresh: () => Promise<void>
+  onError: (message: string) => void
+  onToggleTask: (task: Task) => Promise<void>
+  pendingTaskIds: string[]
+  syncOnline: boolean
+  syncQueue: TaskSyncOperation[]
+  syncReceipts: TaskSyncReceipt[]
+  syncError: string
+  onRetrySync: () => void
+  onResolveSync: (syncId: string, resolution: 'keep_local' | 'use_server') => void
+}) {
   const completed = tasks.filter((task) => task.completed).length
   const pending = tasks.filter((task) => !task.completed)
   const mark = async (task: Task) => {
-    try { await API(`/tasks/${task.id}`, request('PATCH', { completed: !task.completed })); await onRefresh() }
-    catch (error) { onError((error as Error).message) }
+    await onToggleTask(task)
   }
-  return <>  <PageHeading eyebrow="MAKE TIME FOR WHAT MATTERS" title="Study planner" description="A few thoughtful study blocks can go a long way. Plan something achievable, then make it yours." action={<Button onClick={onCreate}><Plus size={15} /> Add to my plan</Button>} /><div className="planner-summary"><div className="planner-summary-icon"><CalendarDays size={20} /></div><div><strong>{pending.length ? `${pending.length} little ${pending.length === 1 ? 'step' : 'steps'} ahead` : 'A fresh page, full of possibility'}</strong><span>{pending.length ? `${completed} completed so far · one thing at a time` : 'Add a study session, assignment or a reminder.'}</span></div><div className="planner-summary-progress"><div className="mini-progress"><span style={{ width: `${tasks.length ? completed / tasks.length * 100 : 0}%` }} /></div><small>{completed} of {tasks.length} done</small></div></div><div className="planner-columns"><section className="panel planner-day-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT'S ON YOUR MIND</span><h3>Your plan</h3></div><span className="today-pill">{formatEastAfricaDate(new Date(), { weekday: 'long', month: 'short', day: 'numeric' })} · EAT</span></div>{tasks.length ? <><div className="planner-task-list">{tasks.map((task) => <div className={`planner-task ${task.completed ? 'task-completed' : ''}`} key={task.id}><button className={`task-check ${task.completed ? 'task-check-done' : ''}`} onClick={() => void mark(task)} aria-label={task.completed ? 'Mark incomplete' : 'Mark completed'}>{task.completed && <Check size={13} />}</button><div className="task-main"><strong>{task.title}</strong><span>{task.subject_name || task.task_type}</span></div><span className="task-kind">{task.task_type}</span>{task.due_date && <time>{friendlyDate(task.due_date)}</time>}<button className="icon-btn delete-task" aria-label="Remove task" onClick={async () => { try { await API(`/tasks/${task.id}`, request('DELETE')); await onRefresh() } catch (error) { onError((error as Error).message) } }}><X size={14} /></button></div>)}</div><button className="add-task-inline" onClick={onCreate}><Plus size={15} /> Add another step</button></> : <EmptyState icon={<CalendarDays size={20} />} title="Let's make a plan that fits you" text="Add a study session, jot down a deadline, or make space for the subject on your mind." action={<Button variant="secondary" onClick={onCreate}>Add to my plan <Plus size={14} /></Button>} />}</section><aside className="planner-side"><section className="panel planner-tip-card"><span className="tip-icon"><CalendarDays size={17} /></span><span className="eyebrow">A GENTLE REMINDER</span><h3>Small plans are still plans.</h3><p>A focused 25-minute session is a lovely place to begin. You can always build from there.</p><button className="subtle-link" onClick={onCreate}>Add a study block <ArrowRight size={14} /></button></section><section className="panel planner-subject-card"><span className="eyebrow">YOUR SUBJECTS</span><h3>Keep your courses close.</h3>{subjects.slice(0, 4).map((subject, index) => <div className="planner-subject" key={subject.id}><span style={{ background: subject.color || subjectColors[index % subjectColors.length] }} /><span>{subject.name}</span><ChevronRight size={13} /></div>)}{!subjects.length && <p className="planner-empty-text">Add a subject to bring your learning into focus.</p>}</section></aside></div></>
+  return <>
+    <PageHeading eyebrow="MAKE TIME FOR WHAT MATTERS" title="Study planner" description="A few thoughtful study blocks can go a long way. Plan something achievable, then make it yours." action={<Button onClick={onCreate}><Plus size={15} /> Add to my plan</Button>} />
+    <TaskSyncPanel online={syncOnline} queue={syncQueue} receipts={syncReceipts} error={syncError} onRetry={onRetrySync} onResolve={onResolveSync} />
+    <div className="planner-summary"><div className="planner-summary-icon"><CalendarDays size={20} /></div><div><strong>{pending.length ? `${pending.length} little ${pending.length === 1 ? 'step' : 'steps'} ahead` : 'A fresh page, full of possibility'}</strong><span>{pending.length ? `${completed} completed so far · one thing at a time` : 'Add a study session, assignment or a reminder.'}</span></div><div className="planner-summary-progress"><div className="mini-progress"><span style={{ width: `${tasks.length ? completed / tasks.length * 100 : 0}%` }} /></div><small>{completed} of {tasks.length} done</small></div></div>
+    <div className="planner-columns"><section className="panel planner-day-panel"><div className="panel-heading"><div><span className="eyebrow">WHAT'S ON YOUR MIND</span><h3>Your plan</h3></div><span className="today-pill">{formatEastAfricaDate(new Date(), { weekday: 'long', month: 'short', day: 'numeric' })} · EAT</span></div>{tasks.length ? <><div className="planner-task-list">{tasks.map((task) => <div className={`planner-task ${task.completed ? 'task-completed' : ''}`} key={task.id}><button className={`task-check ${task.completed ? 'task-check-done' : ''}`} disabled={pendingTaskIds.includes(task.id)} onClick={() => void mark(task)} aria-label={task.completed ? 'Mark incomplete' : 'Mark completed'} title={pendingTaskIds.includes(task.id) ? 'This task has a change waiting to sync' : undefined}>{task.completed && <Check size={13} />}</button><div className="task-main"><strong>{task.title}</strong><span>{task.subject_name || task.task_type}</span></div><span className="task-kind">{task.task_type}</span>{task.due_date && <time>{friendlyDate(task.due_date)}</time>}<button className="icon-btn delete-task" aria-label="Remove task" onClick={async () => { try { await API(`/tasks/${task.id}`, request('DELETE')); await onRefresh() } catch (error) { onError((error as Error).message) } }}><X size={14} /></button></div>)}</div><button className="add-task-inline" onClick={onCreate}><Plus size={15} /> Add another step</button></> : <EmptyState icon={<CalendarDays size={20} />} title="Let's make a plan that fits you" text="Add a study session, jot down a deadline, or make space for the subject on your mind." action={<Button variant="secondary" onClick={onCreate}>Add to my plan <Plus size={14} /></Button>} />}</section><aside className="planner-side"><section className="panel planner-tip-card"><span className="tip-icon"><CalendarDays size={17} /></span><span className="eyebrow">A GENTLE REMINDER</span><h3>Small plans are still plans.</h3><p>A focused 25-minute session is a lovely place to begin. You can always build from there.</p><button className="subtle-link" onClick={onCreate}>Add a study block <ArrowRight size={14} /></button></section><section className="panel planner-subject-card"><span className="eyebrow">YOUR SUBJECTS</span><h3>Keep your courses close.</h3>{subjects.slice(0, 4).map((subject, index) => <div className="planner-subject" key={subject.id}><span style={{ background: subject.color || subjectColors[index % subjectColors.length] }} /><span>{subject.name}</span><ChevronRight size={13} /></div>)}{!subjects.length && <p className="planner-empty-text">Add a subject to bring your learning into focus.</p>}</section></aside></div>
+  </>
 }
 
 function TimetablePage({ entries, remindersEnabled, onRemindersChange, onAdd, onDelete }: { entries: TimetableEntry[]; remindersEnabled: boolean; onRemindersChange: () => Promise<void>; onAdd: () => void; onDelete: (id: string) => Promise<void> }) {

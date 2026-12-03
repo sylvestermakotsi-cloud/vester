@@ -1,57 +1,100 @@
-# Implementation Plan
+# Vester Platform Improvement Plan
 
-**Status:** Architecture audit complete; MySQL 8 selected; application/database migration work has not started.  
-**Source of truth:** [ARCHITECTURE_AUDIT.md](ARCHITECTURE_AUDIT.md) records the current baseline, gaps, dependencies, risks, and detailed migration proposal.
+This plan follows the five ordered phases approved for implementation. It builds on the current SQLite runtime and existing workflows; it does not authorize a production database cutover.
 
-## Phase 0 — Baseline and decisions
+## Status
 
-- Confirm database engine/provider, region/data residency, production topology, offline scope, retention policy, and operational owner.
-- Stabilize the baseline tests; replace timing-based background-worker assertions with observable completion conditions.
-- Define the institution/resource authorization matrix and the ownership rule for existing personal learning records.
-- Take and restore-test an encrypted, consistent SQLite backup; record table counts, referential checks, balances, entitlements, and document hashes.
+**Phase 1 — Runtime and migration baseline: complete for repository evidence; production configuration remains unverified.**
 
-**Gate:** approved architecture and verified restore before runtime/schema changes.
+- Confirmed the active API runtime uses SQLite `DatabaseSync`; source migrations now run through `049`.
+- Read-only local database check: integrity `ok`, schema migration `040`, 147 application tables. No local or production data was changed.
+- The documented deployment is Vercel frontend → Railway API with persistent SQLite storage. Actual production settings were not available.
+- PostgreSQL helpers are not wired into the runtime and are not a production migration path. MySQL remains an unselected target.
+- Updated [ARCHITECTURE_AUDIT.md](./ARCHITECTURE_AUDIT.md) to record these facts and retire the stale MySQL selection.
 
-## Phase 1 — Compatibility foundation
+**Phase 2 — Assessment and timed-work reliability: complete.**
 
-- Extract domain services from `server/index.js` while preserving current API contracts.
-- Establish a canonical schema/migration source and database repository boundary; retain SQLite compatibility while testing.
-- Add authentication, tenant-isolation, idempotency, and concurrent-write tests before introducing a second engine.
-- Add external-service configuration checks and database/worker readiness telemetry.
+- Personal practice attempts resume with authenticated, sanitized questions and saved answers; server expiry auto-submits saved answers idempotently.
+- Timed assignment drafts auto-submit at the time limit or assignment deadline, preserving the saved content and recording `time_expired`.
+- Regression coverage includes resume, expiry, authorization, duplicate submission, last-answer durability, and assignment timeout behavior.
 
-**Gate:** existing workflows pass regression tests; migrations run from empty and populated fixtures.
+**Phase 3 — Connected examination workflows: complete.**
 
-## Phase 2 — AI and document intelligence
+- Added a reusable teacher-owned question bank, immutable assessment-version snapshots, server-side question/option randomization, and persisted per-attempt forms for personal practice and class CATs.
+- Added authorized individual CAT review and student appeals with append-only teacher decision history; original marks remain available when a revision is recorded.
+- Verified legacy migration paths, stable form recovery, answer-key boundaries, cross-teacher access denial, appeal decisions, and revised-score reporting.
+- Final validation: `npm test` passes (54/54); `npm run build` passes with the existing large-chunk advisory.
 
-- Separate orchestration, context assembly, pedagogy policy, retrieval evidence, provider adapters, response validation, and usage/cost telemetry.
-- Connect normal tutoring to authorized course/document retrieval with verified page-level citations and abstention behavior.
-- Add document versions, OCR/image/table/math processing, course organization, semantic retrieval, and prompt-injection/quality evaluations.
+**Phase 4 — Transparent integrity review: complete.**
 
-**Gate:** grounding, citation validity, tenant authorization, privacy, document processing, and cost-budget evaluations pass.
+- Added a server-side, hash-linked event trail for CAT start, coalesced answer checkpoints, submission/timeout, teacher review, and appeal actions. Event rows cannot be updated or individually deleted; attempt deletion cascades them for retention/privacy.
+- Exposed the verified sequence and event source/limitations only to the affected student and currently assigned teacher. Existing attempts may show partial or unavailable history.
+- Events omit answer content and device monitoring. The chain is tamper-evident, not proof of misconduct; no event automatically changes a mark or penalizes a learner. Appeal outcomes still require an assigned teacher.
+- Final validation: `npm test` passes (54/54); `npm run build` passes with the existing large-chunk advisory.
 
-## Phase 3 — Learning and assessment intelligence
+**Phase 5 — Complete adjacent workflows: complete for repository implementation and verification. Production rollout remains unverified.**
 
-- Add course enrolments, question-level evidence, misconception/repeated-error records, and reviewable mastery provenance.
-- Expand the question bank, randomized exams, assignment types, partial/essay marking, lecturer moderation, and auditable marking history.
+- Early-warning slice: the teacher command centre offers class-scoped support prompts only for recorded topic mastery below 50% after at least two attempts. Each prompt carries its mastery evidence, source, and a suggested teacher follow-up; it is not a learner risk score.
+- Offline-sync slice: study-task completion is saved to a per-account browser queue and retried on reconnection. The authenticated outbox uses client-stable idempotency IDs, server-owned task revisions, user-scoped status history, and explicit conflict choices; exams, payments, task creation and deletion remain online-only.
+- Research slice: learners can explicitly ground a personal tutor response in their own processed notes. Retrieval remains user-scoped; the tutor must cite retrieved source labels, unknown labels are removed, uncited responses are replaced with a clear fallback, and source references persist with the conversation.
+- Labs and careers slice: teachers assigned to a class can review submitted practical evidence and institution-linked project portfolios, record append-only review decisions and feedback, return work for revision, and verify completed evidence into the learner's progress record. Learners can resubmit revised portfolio work; no marketplace or automatic grade change is introduced.
+- Administrative automation slice: institution staff can submit a constrained study-task request for an enrolled learner. The action queue scopes requests to one institution, enforces idempotency and requester/approver separation, and creates the learner task transactionally only after an authorized human approves; execution and decisions are audited.
+- Focused API, migration, and citation tests cover the complete supported journeys, authorization boundaries, private retrieval, review history, resubmission, idempotent requests, approval gating, and task creation. `npm test` and `npm run build` pass; the build retains the existing large-chunk advisory.
 
-**Gate:** timing, recovery, marking, mastery evidence, role separation, and assessment-integrity tests pass.
+## Phase 1 — Runtime and migration strategy
 
-## Phase 4 — Institutional scale, billing, and offline learning
+Before any live data operation:
 
-- Add campus/faculty/department/semester/course-offering models and explicit tenant context across APIs and stored materials.
-- Harden subscription and institutional payment flows; verify callback authenticity and reconcile amount/currency/receipt before credit or activation.
-- Add IndexedDB cache/outbox with versioning, conflict handling, account isolation, and sync visibility. Keep exams, payments, and AI generation online-only unless separately reviewed.
-- Add independent workers, durable queue operations, object storage, coordinated rate limits, monitoring, backups/PITR, and restore/deployment runbooks.
+- Confirm the production owner, hosting settings, database location, backup/restore process, and data residency directly.
+- Keep SQLite as the only supported runtime until a separate provider decision and rehearsed migration/rollback plan are approved.
+- Never infer production state from this developer machine's local database.
+- Do not run `db:postgres:migrate` against a live or shared database. The helper does not preserve the full SQLite schema.
 
-**Gate:** cross-tenant negatives, offline account-switch/conflict tests, payment reconciliation tests, load/soak tests, and restore drill pass.
+**Gate:** no cross-engine migration, `DATABASE_PATH` change, or live database mutation without explicit owner approval, verified backup/restore, data reconciliation, and rollback plan.
 
-## Database Cutover Gate
+## Phase 2 — Assessment and timed-work reliability
 
-Provision managed MySQL 8 in non-production first. Rehearse export/import from a copy of the complete SQLite database; compare every table, preserve stable IDs/provider references, verify balances and entitlements, and run representative user flows. Cut over under maintenance mode with the source database retained read-only. Do not dual-write or point production at an empty database. After new writes begin, rollback requires a tested reverse migration or controlled forward-fix; changing the connection string alone is not safe.
+- Add a safe resume path for personal practice attempts. Return only the authenticated learner's active attempt and sanitized questions; never expose answer keys before submission.
+- Make expiry authoritative and idempotent on the server. Preserve the last server-saved answers and auto-submit expired personal attempts even when the learner disconnects.
+- Auto-submit saved timed-assignment drafts at expiry rather than stranding them in an unsubmitable state. Distinguish timeout submission from learner submission without changing existing result contracts.
+- Preserve class CAT recovery and automatic marking; improve retry behavior only where tests demonstrate a gap.
 
-## Acceptance for Every Phase
+**Gate:** regression tests cover interrupted sessions, expired sessions, late requests, last-answer durability, duplicate submission, role/roster boundaries, and migration from existing attempt rows.
 
-- Unit, migration, API/integration, authentication/authorization, and tenant-isolation tests.
-- Relevant AI-grounding, document, payment, assessment, responsive UI, performance, and reliability checks.
-- Updated deployment, data-handling, monitoring, recovery, and rollback documentation.
-- A feature is not complete because its UI exists; end-to-end behavior and failure modes must be verified.
+## Phase 3 — Connected examination workflows
+
+- Add reusable question content and immutable assessment versions through additive schema changes. Keep existing `questions_json` rows and API behavior compatible.
+- Randomize question and option order server-side, persist each attempt's exact form, and make recovery return that same form.
+- Add teacher-level individual CAT attempt review, with class/student authorization and existing answer-key protection.
+- Add a student appeal journey and a teacher decision record; preserve original marks and record any authorized revision.
+
+**Gate:** tests cover legacy assessments, version snapshots, stable randomization across reloads, marking history, appeals, and cross-class access denial.
+
+## Phase 4 — Transparent integrity review
+
+- Record CAT starts, coalesced answer checkpoints, submission/timeout, teacher review, and appeal actions in a minimal, append-only event trail.
+- Expose the event sequence, source, and limitations to the assigned teacher and affected student only.
+- Keep event signals informational; require an assigned teacher to review appeals, and do not automatically fail, suspend, or penalize a learner.
+- Do not add continuous camera recording, face/emotion recognition, or keystroke surveillance in this phase. Any later monitoring proposal needs a separate privacy, consent, accessibility, retention, and institutional-policy review.
+
+**Gate:** role-scoped visibility, retention behavior, append-only sequencing, tamper detection, appeal handling, and human-only adverse decisions are covered by tests.
+
+## Phase 5 — Complete adjacent workflows
+
+Deliver one tested vertical slice at a time, reusing current tables, APIs, and dashboards:
+
+1. **Early warning:** derive explainable review prompts only from recorded learner activity/mastery; show evidence and recommended teacher follow-up, not fabricated risk scores.
+2. **Offline sync — task completion slice complete:** connect the existing outbox to an authenticated, idempotent consumer with version/conflict handling and visible sync state. Keep exams, payments, and other integrity-sensitive actions online-only.
+3. **Research — complete:** connect user-scoped document retrieval to personal tutoring with source-label validation; retain the existing document Q&A and library workflows.
+4. **Labs and careers — complete:** use teacher-reviewed lab and portfolio submissions as verified learner evidence before considering a public marketplace.
+5. **Administrative automation — complete:** connect task/action records to a permission-checked queue and require a different authorized human to approve task creation.
+
+**Gate:** each slice has an end-to-end journey, authorization and privacy tests, explicit error states, and a production build. Production rollout, provider behavior, and live deployment remain outside this repository verification.
+
+## Validation and release discipline
+
+- Use safe additive SQLite migrations and test from both an empty schema and a populated fixture. Never migrate the local or production database as part of a test.
+- Run the smallest relevant tests after each change, then `npm test` and `npm run build` at phase gates.
+- Preserve payment, authentication, user, class, academic, and existing assessment contracts unless a separately reviewed migration is required.
+- Do not claim completion based on a UI alone; verify persistence, authorization, error handling, recovery, and the complete learner/teacher journey.
+- Production deployment, live provider behavior, load testing, restore drills, and cross-device testing require access and approval not available in this repository session.
