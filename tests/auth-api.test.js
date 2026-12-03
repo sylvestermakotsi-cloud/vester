@@ -101,7 +101,14 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
     const appResponse = await fetch(baseUrl)
     assert.equal(appResponse.status, 200)
-    assert.match(appResponse.headers.get('content-security-policy') || '', /https:\/\/phet\.colorado\.edu/)
+    const csp = Object.fromEntries((appResponse.headers.get('content-security-policy') || '')
+      .split(';')
+      .map((directive) => {
+        const [name, ...sources] = directive.trim().split(/\s+/)
+        return [name, sources]
+      }))
+    assert.ok(csp['frame-src'].includes('https://phet.colorado.edu'))
+    assert.ok(csp['connect-src'].includes('https://wandbox.org'))
 
     const unauthenticatedVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=biology`)
     assert.equal(unauthenticatedVideoSearch.status, 401)

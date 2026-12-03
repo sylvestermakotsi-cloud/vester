@@ -23,6 +23,7 @@ test('resolves separate CBE, 8-4-4, TVET and higher-education experiences', () =
 
 test('applies platform migrations once and preserves relational constraints', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'vester-migrations-'))
+  const priorMigrations = join(directory, 'prior-migrations')
   const database = new DatabaseSync(join(directory, 'test.sqlite'))
   database.exec(`
     PRAGMA foreign_keys = ON;
@@ -49,6 +50,11 @@ test('applies platform migrations once and preserves relational constraints', as
       completed INTEGER NOT NULL DEFAULT 0,
       created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE subjects (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      name TEXT NOT NULL
+    );
   `)
   database.prepare('INSERT INTO users (id, email, password_hash) VALUES (?, ?, ?)')
     .run('existing-task-owner', 'existing-task-owner@example.test', 'salt:hash')
@@ -56,15 +62,29 @@ test('applies platform migrations once and preserves relational constraints', as
     .run('existing-study-task', 'existing-task-owner', 'Existing task')
 
   try {
-    await applyMigrations(database, join(process.cwd(), 'server', 'migrations'))
-    await applyMigrations(database, join(process.cwd(), 'server', 'migrations'))
+    const sourceMigrations = join(process.cwd(), 'server', 'migrations')
+    await mkdir(priorMigrations)
+    for (const file of (await readdir(sourceMigrations)).filter((name) => /^\d+_.+\.sql$/.test(name) && Number(name.slice(0, 3)) <= 51)) {
+      await copyFile(join(sourceMigrations, file), join(priorMigrations, file))
+    }
+    await applyMigrations(database, priorMigrations)
+    database.prepare(`INSERT INTO documents
+      (id, user_id, title, original_name, media_type, storage_key, byte_size, sha256, status)
+      VALUES ('legacy-document', 'existing-task-owner', 'Legacy Notes', 'legacy.txt', 'text/plain', 'legacy-document.txt', 12, 'legacy-hash', 'ready')`).run()
+    await applyMigrations(database, sourceMigrations)
+    await applyMigrations(database, sourceMigrations)
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
-    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049'])
+    const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions', 'institution_campuses', 'institution_faculties', 'institution_departments', 'learner_question_attempts', 'learner_mastery_evidence', 'course_offering_staff', 'document_series', 'document_versions') ORDER BY name").all()
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052'])
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_revisions'").get())
     assert.equal(database.prepare('SELECT COALESCE((SELECT revision FROM task_sync_revisions WHERE task_id = ?), 1) AS revision').get('existing-study-task').revision, 1)
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_platform_sync_user_recent'").get().count, 1)
-    assert.deepEqual(tables.map(({ name }) => name), ['academic_courses', 'activity_ai_overviews', 'ai_classroom_sessions', 'assignment_ai_mark_drafts', 'assignment_assets', 'assignment_rubrics', 'assignment_submission_ocr', 'chat_active_calls', 'chat_attachments', 'chat_call_participants', 'chat_call_signals', 'chat_message_receipts', 'chat_messages', 'chat_room_members', 'chat_rooms', 'class_cat_assets', 'class_reward_accounts', 'class_reward_deposits', 'class_reward_programs', 'classroom_pulse_responses', 'classroom_pulses', 'grading_schemes', 'guardian_link_invitations', 'institution_class_students', 'institution_classes', 'institution_online_class_attendance', 'institution_online_classes', 'institution_reward_settings', 'institutions', 'learner_activity_events', 'learning_assets', 'monthly_bill_students', 'monthly_bills', 'portfolio_assets', 'portfolio_collaborators', 'reward_allocations', 'reward_appeals', 'reward_contributions', 'reward_evidence', 'reward_ledger_entries', 'reward_payout_allocations', 'reward_payout_requests', 'reward_periods', 'reward_student_scores', 'student_guardians', 'teacher_class_curricula', 'teacher_growth_entries', 'teacher_lab_assignments', 'teacher_lesson_plans', 'teacher_parent_messages', 'teacher_shared_resource_versions', 'teacher_shared_resources', 'timed_class_assessments', 'timed_class_attempts', 'tutor_generated_images', 'tutor_message_images', 'user_ai_access_grants'])
+    assert.deepEqual(tables.map(({ name }) => name), ['academic_courses', 'activity_ai_overviews', 'ai_classroom_sessions', 'assignment_ai_mark_drafts', 'assignment_assets', 'assignment_rubrics', 'assignment_submission_ocr', 'chat_active_calls', 'chat_attachments', 'chat_call_participants', 'chat_call_signals', 'chat_message_receipts', 'chat_messages', 'chat_room_members', 'chat_rooms', 'class_cat_assets', 'class_reward_accounts', 'class_reward_deposits', 'class_reward_programs', 'classroom_pulse_responses', 'classroom_pulses', 'course_offering_staff', 'document_series', 'document_versions', 'grading_schemes', 'guardian_link_invitations', 'institution_campuses', 'institution_class_students', 'institution_classes', 'institution_departments', 'institution_faculties', 'institution_online_class_attendance', 'institution_online_classes', 'institution_reward_settings', 'institutions', 'learner_activity_events', 'learner_mastery_evidence', 'learner_question_attempts', 'learning_assets', 'monthly_bill_students', 'monthly_bills', 'portfolio_assets', 'portfolio_collaborators', 'reward_allocations', 'reward_appeals', 'reward_contributions', 'reward_evidence', 'reward_ledger_entries', 'reward_payout_allocations', 'reward_payout_requests', 'reward_periods', 'reward_student_scores', 'student_guardians', 'teacher_class_curricula', 'teacher_growth_entries', 'teacher_lab_assignments', 'teacher_lesson_plans', 'teacher_parent_messages', 'teacher_shared_resource_versions', 'teacher_shared_resources', 'timed_class_assessments', 'timed_class_attempts', 'tutor_generated_images', 'tutor_message_images', 'user_ai_access_grants'])
+    const documentVersion = database.prepare(`SELECT series.title, version.version_number, version.uploaded_by
+      FROM document_versions version JOIN document_series series ON series.id = version.series_id
+      WHERE version.document_id = ?`).get('legacy-document')
+    assert.deepEqual({ ...documentVersion }, { title: 'Legacy Notes', version_number: 1, uploaded_by: 'existing-task-owner' })
+    assert.ok(database.prepare('PRAGMA table_info(documents)').all().some(({ name }) => name === 'course_offering_id'))
     const notificationColumns = database.prepare('PRAGMA table_info(notifications)').all().map(({ name }) => name)
     assert.ok(notificationColumns.includes('resource_id'))
     const institutionColumns = database.prepare('PRAGMA table_info(institutions)').all().map(({ name }) => name)

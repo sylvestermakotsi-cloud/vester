@@ -25,13 +25,14 @@ test('tutor research mode retrieves private notes and persists only valid source
   const aiPort = await availablePort()
   const baseUrl = `http://127.0.0.1:${apiPort}`
   const providerRequests = []
+  let providerAnswer = 'Photosynthesis stores light energy as chemical energy [Source 1]. [Source 99]'
   const mockAi = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     providerRequests.push(JSON.parse(body))
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
-      choices: [{ message: { content: 'Photosynthesis stores light energy as chemical energy [Source 1]. [Source 99]' } }],
+      choices: [{ message: { content: providerAnswer } }],
       usage: { prompt_tokens: 25, completion_tokens: 12 },
     }))
   })
@@ -107,6 +108,29 @@ test('tutor research mode retrieves private notes and persists only valid source
     }
     assert.equal(processed, true, 'Uploaded notes were not processed')
 
+    const documentAnswerResponse = await request('/documents/ask', cookie, 'POST', {
+      question: 'What does photosynthesis do?',
+      documentId: document.id,
+    })
+    assert.equal(documentAnswerResponse.status, 200, await documentAnswerResponse.clone().text())
+    const documentAnswer = await documentAnswerResponse.json()
+    assert.equal(documentAnswer.grounded, true)
+    assert.equal(documentAnswer.sources.length, 1)
+    assert.match(documentAnswer.answer, /\[Source 1\]/)
+    assert.doesNotMatch(documentAnswer.answer, /\[Source 99\]/)
+
+    providerAnswer = 'Photosynthesis stores light energy as chemical energy.'
+    const uncitedDocumentAnswerResponse = await request('/documents/ask', cookie, 'POST', {
+      question: 'What does photosynthesis do?',
+      documentId: document.id,
+    })
+    assert.equal(uncitedDocumentAnswerResponse.status, 200)
+    const uncitedDocumentAnswer = await uncitedDocumentAnswerResponse.json()
+    assert.equal(uncitedDocumentAnswer.grounded, false)
+    assert.deepEqual(uncitedDocumentAnswer.sources, [])
+    assert.match(uncitedDocumentAnswer.answer, /could not produce a tutor response with a verifiable source citation/)
+
+    providerAnswer = 'Photosynthesis stores light energy as chemical energy [Source 1]. [Source 99]'
     const conversationResponse = await request('/conversations', cookie, 'POST', {})
     assert.equal(conversationResponse.status, 201)
     const conversationId = (await conversationResponse.json()).conversation.id
@@ -119,7 +143,7 @@ test('tutor research mode retrieves private notes and persists only valid source
     assert.match(answer, /\[Source 1\]/)
     assert.match(answer, /photosynthesis-notes\.txt, passage 1/)
     assert.doesNotMatch(answer, /\[Source 99\]/)
-    assert.match(providerRequests[0].messages[0].content, /Photosynthesis is the process/)
+    assert.match(providerRequests[2].messages[0].content, /Photosynthesis is the process/)
 
     const recovered = await request(`/conversations/${conversationId}`, cookie)
     assert.equal(recovered.status, 200)
@@ -148,7 +172,7 @@ test('tutor research mode retrieves private notes and persists only valid source
     })
     assert.equal(privateSourceResponse.status, 200)
     assert.match((await privateSourceResponse.json()).assistantMessage.content, /could not find a relevant passage/i)
-    assert.equal(providerRequests.length, 1, 'Another learner must not retrieve private uploaded notes')
+    assert.equal(providerRequests.length, 3, 'Another learner must not retrieve private uploaded notes')
   } finally {
     api.kill()
     if (api.exitCode === null) await new Promise((resolve) => api.once('exit', resolve))

@@ -19,10 +19,38 @@ export const retrieveDocumentPassages = (db, userId, query, limit = 8, documentI
     FROM document_search
     JOIN document_chunks c ON c.id = document_search.chunk_id
     JOIN documents d ON d.id = c.document_id
-    WHERE document_search MATCH ? AND d.user_id = ? AND d.status = 'ready'
+    WHERE document_search MATCH ? AND d.status = 'ready'
+      AND (
+        (d.user_id = ? AND d.course_offering_id IS NULL)
+        OR EXISTS (
+          SELECT 1 FROM course_offering_staff staff
+          JOIN institution_memberships membership
+            ON membership.institution_id = staff.institution_id
+           AND membership.user_id = staff.user_id
+           AND membership.role IN ('teacher', 'lecturer', 'tutor')
+          WHERE staff.course_offering_id = d.course_offering_id
+            AND staff.user_id = ? AND staff.status = 'active'
+        )
+        OR EXISTS (
+          SELECT 1 FROM student_enrolments enrolment
+          JOIN institution_memberships membership
+            ON membership.institution_id = enrolment.institution_id
+           AND membership.user_id = enrolment.user_id
+           AND membership.role = 'student'
+          WHERE enrolment.course_offering_id = d.course_offering_id
+            AND enrolment.user_id = ? AND enrolment.status IN ('registered', 'active')
+        )
+      )
       AND (? IS NULL OR d.id = ?)
+      AND (? IS NOT NULL OR NOT EXISTS (
+        SELECT 1 FROM document_versions older
+        JOIN document_versions newer
+          ON newer.series_id = older.series_id
+         AND newer.version_number > older.version_number
+        WHERE older.document_id = d.id
+      ))
     ORDER BY relevance LIMIT ?
-  `).all(normalized, userId, documentId, documentId, Math.min(12, Math.max(1, limit)))
+  `).all(normalized, userId, userId, userId, documentId, documentId, documentId, Math.min(12, Math.max(1, limit)))
 }
 
 export const groundedPrompt = (question, passages) => [

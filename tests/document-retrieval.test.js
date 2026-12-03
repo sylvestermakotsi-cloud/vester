@@ -24,11 +24,14 @@ test('document passage retrieval can be restricted to the selected source', () =
   const db = {
     prepare(sql) {
       assert.match(sql, /d\.id = \?/)
+      assert.match(sql, /student_enrolments/)
+      assert.match(sql, /document_versions/)
+      assert.match(sql, /\(d\.user_id = \? AND d\.course_offering_id IS NULL\)/)
       return { all: (...parameters) => { boundParameters = parameters; return [] } }
     },
   }
   assert.deepEqual(retrieveDocumentPassages(db, 'learner-id', 'photosynthesis', 8, 'document-id'), [])
-  assert.deepEqual(boundParameters, ['"photosynthesis"', 'learner-id', 'document-id', 'document-id', 8])
+  assert.deepEqual(boundParameters, ['"photosynthesis"', 'learner-id', 'learner-id', 'learner-id', 'document-id', 'document-id', 'document-id', 8])
 })
 
 test('research tutor citations include only verified retrieved passages', () => {

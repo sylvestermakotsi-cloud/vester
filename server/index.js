@@ -169,7 +169,7 @@ const responseHeaders = {
   'X-Frame-Options': 'DENY',
   'Referrer-Policy': 'no-referrer',
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'self'; connect-src 'self' stun: stuns: turn: turns:; img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://covers.openlibrary.org https://archive.org; frame-src 'self' https://www.youtube.com https://archive.org https://www.gutenberg.org https://openlibrary.org https://www.tinkercad.com https://tinkercad.com https://phet.colorado.edu; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'",
+  'Content-Security-Policy': "default-src 'self'; connect-src 'self' https://wandbox.org stun: stuns: turn: turns:; img-src 'self' data: https://i.ytimg.com https://*.ytimg.com https://covers.openlibrary.org https://archive.org; frame-src 'self' https://www.youtube.com https://archive.org https://www.gutenberg.org https://openlibrary.org https://www.tinkercad.com https://tinkercad.com https://phet.colorado.edu; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'",
   'Permissions-Policy': 'camera=(self), microphone=(self), geolocation=(), payment=()',
 }
 const supportedRoles = [
@@ -378,6 +378,33 @@ const publicUser = ({ id, email, display_name, university, programme, year_of_st
   emailVerified: Boolean(email_verified), profileImageData: profile_image_data || '',
 })
 const getSubject = (id, userId) => db.prepare('SELECT * FROM subjects WHERE id = ? AND user_id = ?').get(id, userId)
+const accessibleDocument = (documentId, userId, readyOnly = false) => db.prepare(`
+  SELECT document.*
+  FROM documents document
+  WHERE document.id = ?
+    AND (
+      (document.user_id = ? AND document.course_offering_id IS NULL)
+      OR EXISTS (
+        SELECT 1 FROM course_offering_staff staff
+        JOIN institution_memberships membership
+          ON membership.institution_id = staff.institution_id
+         AND membership.user_id = staff.user_id
+         AND membership.role IN ('teacher', 'lecturer', 'tutor')
+        WHERE staff.course_offering_id = document.course_offering_id
+          AND staff.user_id = ? AND staff.status = 'active'
+      )
+      OR EXISTS (
+        SELECT 1 FROM student_enrolments enrolment
+        JOIN institution_memberships membership
+          ON membership.institution_id = enrolment.institution_id
+         AND membership.user_id = enrolment.user_id
+         AND membership.role = 'student'
+        WHERE enrolment.course_offering_id = document.course_offering_id
+          AND enrolment.user_id = ? AND enrolment.status IN ('registered', 'active')
+      )
+    )
+    AND (? = 0 OR document.status = 'ready')
+`).get(documentId, userId, userId, userId, Number(readyOnly))
 const membershipsFor = (userId) => db.prepare(`
   SELECT m.institution_id, i.name AS institution_name, i.country_code, i.timezone,
     i.education_sector AS institution_education_sector,
@@ -1096,7 +1123,7 @@ const getOrCreateTopic = (subjectId, name) => {
   }
   return topic
 }
-const recordAssessmentMastery = (userId, assessment, score, total) => {
+const recordAssessmentMastery = (userId, assessment, score, total, sourceId) => {
   const topic = getOrCreateTopic(assessment.subject_id, assessment.topic)
   const percentage = total ? Math.round(score / total * 100) : 0
   const existing = db.prepare('SELECT * FROM learner_mastery WHERE user_id = ? AND topic_id = ?').get(userId, topic.id)
@@ -1118,7 +1145,12 @@ const recordAssessmentMastery = (userId, assessment, score, total) => {
   db.prepare(`
     INSERT INTO learning_events (id, user_id, subject_id, topic_id, event_type, score, metadata_json)
     VALUES (?, ?, ?, ?, 'assessment', ?, ?)
-  `).run(randomUUID(), userId, assessment.subject_id, topic.id, percentage, JSON.stringify({ assessmentId: assessment.id }))
+  `).run(randomUUID(), userId, assessment.subject_id, topic.id, percentage, JSON.stringify({ assessmentId: assessment.id, attemptId: sourceId }))
+  db.prepare(`INSERT OR IGNORE INTO learner_mastery_evidence
+    (id, user_id, subject_id, topic_id, source_type, source_id, score, maximum_score, mastery_score_after)
+    VALUES (?, ?, ?, ?, 'practice_assessment', ?, ?, ?, ?)`)
+    .run(randomUUID(), userId, assessment.subject_id, topic.id, sourceId, score, total, masteryScore)
+  return topic
 }
 const normalizePracticeAnswerMap = (value, questionCount) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
@@ -1141,7 +1173,7 @@ const normalizePracticeAnswerMap = (value, questionCount) => {
   return { answers, invalidCount }
 }
 const practiceAttemptResult = (attempt) => {
-  const questions = JSON.parse(attempt.questions_json)
+  const questions = JSON.parse(attempt.form_json || attempt.questions_json)
   const storedAnswers = JSON.parse(attempt.answers_json || '{}')
   const { answers } = normalizePracticeAnswerMap(storedAnswers, questions.length)
   const score = Number(attempt.score) || 0
@@ -1197,11 +1229,34 @@ const completePracticeAttempt = (attemptId, actorUserId = null) => {
           verificationStatus: 'verified',
           facts: { topic: attempt.topic, subject: attempt.subject_name, score, maximumScore: questions.length, timedOut },
         })
-        recordAssessmentMastery(attempt.user_id, {
-          id: attempt.assessment_id,
-          subject_id: attempt.subject_id,
-          topic: attempt.topic,
-        }, score, questions.length)
+        const topic = attempt.subject_id && questions.length
+          ? recordAssessmentMastery(attempt.user_id, {
+            id: attempt.assessment_id,
+            subject_id: attempt.subject_id,
+            topic: attempt.topic,
+          }, score, questions.length, attempt.id)
+          : null
+        const saveQuestionAttempt = db.prepare(`INSERT OR IGNORE INTO learner_question_attempts
+          (id, user_id, subject_id, topic_id, source_type, source_id, question_index,
+            question_text, options_json, selected_answer, correct_answer, is_correct, explanation)
+          VALUES (?, ?, ?, ?, 'practice_assessment', ?, ?, ?, ?, ?, ?, ?, ?)`)
+        questions.forEach((question, index) => {
+          const selectedAnswer = Number.isInteger(answers[index]) ? answers[index] : null
+          saveQuestionAttempt.run(
+            randomUUID(),
+            attempt.user_id,
+            attempt.subject_id,
+            topic?.id || null,
+            attempt.id,
+            index,
+            question.prompt,
+            JSON.stringify(question.options || []),
+            selectedAnswer,
+            question.answer,
+            Number(selectedAnswer === question.answer),
+            typeof question.explanation === 'string' ? question.explanation : '',
+          )
+        })
         recordAudit(actorUserId, timedOut ? 'assessment.auto_expired_submission' : 'assessment.submitted', 'attempt', attempt.id, {
           score,
           total: questions.length,
@@ -1235,6 +1290,10 @@ const documentTypes = new Map([
   ['.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation'],
   ['.txt', 'text/plain'],
   ['.md', 'text/markdown'],
+  ['.jpg', 'image/jpeg'],
+  ['.jpeg', 'image/jpeg'],
+  ['.png', 'image/png'],
+  ['.webp', 'image/webp'],
 ])
 const learningAssetTypes = new Map([
   ...documentTypes,
@@ -1253,6 +1312,9 @@ const documentSignatureMatches = (bytes, extension) => {
   if (extension === '.docx' || extension === '.pptx') {
     return bytes.subarray(0, 4).equals(Buffer.from([0x50, 0x4b, 0x03, 0x04]))
   }
+  if (extension === '.jpg' || extension === '.jpeg') return bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff
+  if (extension === '.png') return bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+  if (extension === '.webp') return bytes.length > 12 && bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP'
   return false
 }
 const learningAssetSignatureMatches = (bytes, extension) => {
@@ -3173,6 +3235,10 @@ const route = async (req, res) => {
         if (body.accountStatus === 'suspended') db.prepare('UPDATE sessions SET revoked_at = CURRENT_TIMESTAMP WHERE user_id = ? AND revoked_at IS NULL').run(target.id)
       }
       if (institutionId) {
+        if (!['teacher', 'lecturer', 'tutor'].includes(body.role)) {
+          db.prepare(`UPDATE course_offering_staff SET status = 'ended'
+            WHERE institution_id = ? AND user_id = ? AND status = 'active'`).run(institutionId, target.id)
+        }
         db.prepare('INSERT OR REPLACE INTO institution_memberships (institution_id, user_id, role) VALUES (?, ?, ?)').run(institutionId, target.id, body.role)
         if (body.role === 'student') provisionStudentMembership(target.id, target.email, institutionId)
       }
@@ -3750,6 +3816,230 @@ const route = async (req, res) => {
       })
     }
     send(res, 200, { institution: db.prepare('SELECT * FROM institutions WHERE id = ?').get(institutionPathMatch[1]) })
+    return
+  }
+  const academicStructureMatch = path.match(/^\/api\/institutions\/([^/]+)\/academic-structure$/)
+  if (academicStructureMatch && method === 'GET') {
+    const institutionId = academicStructureMatch[1]
+    if (!membershipsFor(user.id).some((membership) => membership.institution_id === institutionId)) {
+      throw fail(403, 'You do not have permission to view this institution’s academic structure.')
+    }
+    send(res, 200, {
+      campuses: db.prepare('SELECT * FROM institution_campuses WHERE institution_id = ? ORDER BY name').all(institutionId),
+      faculties: db.prepare('SELECT * FROM institution_faculties WHERE institution_id = ? ORDER BY name').all(institutionId),
+      departments: db.prepare('SELECT * FROM institution_departments WHERE institution_id = ? ORDER BY name').all(institutionId),
+      courses: db.prepare(`SELECT course.*, department.name AS department_name
+        FROM academic_courses course
+        LEFT JOIN institution_departments department ON department.id = course.department_id
+        WHERE course.institution_id = ? ORDER BY course.name`).all(institutionId),
+      periods: db.prepare('SELECT * FROM academic_periods WHERE institution_id = ? ORDER BY starts_on, name').all(institutionId),
+      offerings: db.prepare(`SELECT offering.*, course.name AS course_name, period.name AS period_name
+        FROM course_offerings offering
+        JOIN academic_courses course ON course.id = offering.academic_course_id
+        LEFT JOIN academic_periods period ON period.id = offering.academic_period_id
+        WHERE offering.institution_id = ? ORDER BY period.starts_on, course.name, offering.title`).all(institutionId),
+    })
+    return
+  }
+  if (academicStructureMatch && method === 'POST') {
+    const institutionId = academicStructureMatch[1]
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    const body = await readBody(req)
+    const type = body.type
+    const supportedTypes = ['campus', 'faculty', 'department', 'course', 'period', 'offering']
+    if (!supportedTypes.includes(type)) throw fail(400, 'Choose a supported academic structure type.')
+    const name = cleanString(body.name, 180)
+    const code = cleanString(body.code, 40).toUpperCase()
+    const id = randomUUID()
+    let table
+    switch (type) {
+      case 'campus':
+        table = 'institution_campuses'
+        db.prepare('INSERT INTO institution_campuses (id, institution_id, name, code) VALUES (?, ?, ?, ?)')
+          .run(id, institutionId, name, code)
+        break
+      case 'faculty': {
+        table = 'institution_faculties'
+        const campusId = typeof body.campusId === 'string' && body.campusId.trim() ? cleanString(body.campusId, 80) : null
+        if (campusId && !db.prepare('SELECT id FROM institution_campuses WHERE id = ? AND institution_id = ?').get(campusId, institutionId)) {
+          throw fail(400, 'Choose a campus in this institution.')
+        }
+        db.prepare('INSERT INTO institution_faculties (id, institution_id, campus_id, name, code) VALUES (?, ?, ?, ?, ?)')
+          .run(id, institutionId, campusId, name, code)
+        break
+      }
+      case 'department': {
+        table = 'institution_departments'
+        const facultyId = cleanString(body.facultyId, 80)
+        if (!db.prepare('SELECT id FROM institution_faculties WHERE id = ? AND institution_id = ?').get(facultyId, institutionId)) {
+          throw fail(400, 'Choose a faculty in this institution.')
+        }
+        db.prepare('INSERT INTO institution_departments (id, institution_id, faculty_id, name, code) VALUES (?, ?, ?, ?, ?)')
+          .run(id, institutionId, facultyId, name, code)
+        break
+      }
+      case 'course': {
+        table = 'academic_courses'
+        const departmentId = cleanString(body.departmentId, 80)
+        if (!db.prepare('SELECT id FROM institution_departments WHERE id = ? AND institution_id = ?').get(departmentId, institutionId)) {
+          throw fail(400, 'Choose a department in this institution.')
+        }
+        const programmeId = typeof body.programmeId === 'string' && body.programmeId.trim() ? cleanString(body.programmeId, 80) : null
+        if (programmeId && !db.prepare('SELECT id FROM academic_programmes WHERE id = ? AND institution_id = ?').get(programmeId, institutionId)) {
+          throw fail(400, 'Choose a programme in this institution.')
+        }
+        const credits = body.credits === undefined || body.credits === null ? null : Number(body.credits)
+        if (credits !== null && (!Number.isFinite(credits) || credits < 0 || credits > 1000)) {
+          throw fail(400, 'Course credits must be a non-negative number no greater than 1000.')
+        }
+        db.prepare(`INSERT INTO academic_courses
+          (id, institution_id, programme_id, name, code, credits, department_id)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, institutionId, programmeId, name, code, credits, departmentId)
+        break
+      }
+      case 'period': {
+        table = 'academic_periods'
+        const periodType = typeof body.periodType === 'string' && body.periodType.trim()
+          ? cleanString(body.periodType, 40).toLowerCase()
+          : 'semester'
+        const startsOn = typeof body.startsOn === 'string' && body.startsOn.trim() ? cleanString(body.startsOn, 10) : null
+        const endsOn = typeof body.endsOn === 'string' && body.endsOn.trim() ? cleanString(body.endsOn, 10) : null
+        if (startsOn && !isDateOnly(startsOn) || endsOn && !isDateOnly(endsOn)) {
+          throw fail(400, 'Academic period dates must use YYYY-MM-DD.')
+        }
+        if (startsOn && endsOn && startsOn > endsOn) throw fail(400, 'The academic period end date must follow its start date.')
+        const status = typeof body.status === 'string' ? body.status : 'upcoming'
+        if (!['upcoming', 'active', 'closed', 'archived'].includes(status)) throw fail(400, 'Choose a supported academic period status.')
+        db.prepare(`INSERT INTO academic_periods
+          (id, institution_id, name, code, period_type, starts_on, ends_on, status)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(id, institutionId, name, code, periodType, startsOn, endsOn, status)
+        break
+      }
+      case 'offering': {
+        table = 'course_offerings'
+        const courseId = cleanString(body.courseId, 80)
+        const periodId = cleanString(body.periodId, 80)
+        const course = db.prepare('SELECT id FROM academic_courses WHERE id = ? AND institution_id = ?').get(courseId, institutionId)
+        const period = db.prepare('SELECT id FROM academic_periods WHERE id = ? AND institution_id = ?').get(periodId, institutionId)
+        if (!course || !period) throw fail(400, 'Choose a course and academic period in this institution.')
+        const status = typeof body.status === 'string' ? body.status : 'planned'
+        if (!['planned', 'open', 'active', 'closed', 'archived'].includes(status)) throw fail(400, 'Choose a supported course offering status.')
+        db.prepare(`INSERT INTO course_offerings
+          (id, institution_id, academic_course_id, academic_period_id, code, title, status)
+          VALUES (?, ?, ?, ?, ?, ?, ?)`).run(id, institutionId, courseId, periodId, code, name, status)
+        break
+      }
+      default:
+        throw fail(400, 'Choose a supported academic structure type.')
+    }
+    recordAudit(user.id, 'institution.academic_structure_created', type, id, { institutionId, code })
+    send(res, 201, { item: db.prepare(`SELECT * FROM ${table} WHERE id = ?`).get(id), type })
+    return
+  }
+  const courseOfferingStaffMatch = path.match(/^\/api\/institutions\/([^/]+)\/course-offerings\/([^/]+)\/staff(?:\/([^/]+))?$/)
+  if (courseOfferingStaffMatch && method === 'GET') {
+    const [, institutionId, offeringId] = courseOfferingStaffMatch
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    if (!db.prepare('SELECT id FROM course_offerings WHERE id = ? AND institution_id = ?').get(offeringId, institutionId)) {
+      throw fail(404, 'Course offering not found.')
+    }
+    send(res, 200, { staff: db.prepare(`SELECT staff.user_id, staff.status, staff.created_at,
+        educator.display_name, educator.email
+      FROM course_offering_staff staff JOIN users educator ON educator.id = staff.user_id
+      WHERE staff.institution_id = ? AND staff.course_offering_id = ?
+      ORDER BY educator.display_name, educator.email`).all(institutionId, offeringId) })
+    return
+  }
+  if (courseOfferingStaffMatch && method === 'POST' && !courseOfferingStaffMatch[3]) {
+    const [, institutionId, offeringId] = courseOfferingStaffMatch
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    if (!db.prepare('SELECT id FROM course_offerings WHERE id = ? AND institution_id = ?').get(offeringId, institutionId)) {
+      throw fail(404, 'Course offering not found.')
+    }
+    const body = await readBody(req)
+    const staffUserId = cleanString(body.staffUserId, 80)
+    if (!db.prepare(`SELECT user_id FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role IN ('teacher', 'lecturer', 'tutor')`)
+      .get(institutionId, staffUserId)) {
+      throw fail(400, 'Choose an educator assigned to this institution.')
+    }
+    db.prepare(`INSERT INTO course_offering_staff
+      (id, institution_id, course_offering_id, user_id, assigned_by, status)
+      VALUES (?, ?, ?, ?, ?, 'active')
+      ON CONFLICT(course_offering_id, user_id) DO UPDATE SET
+        assigned_by = excluded.assigned_by, status = 'active'`)
+      .run(randomUUID(), institutionId, offeringId, staffUserId, user.id)
+    recordAudit(user.id, 'institution.course_staff_assigned', 'course_offering', offeringId, { staffUserId })
+    send(res, 201, { staff: db.prepare(`SELECT * FROM course_offering_staff
+      WHERE course_offering_id = ? AND user_id = ?`).get(offeringId, staffUserId) })
+    return
+  }
+  if (courseOfferingStaffMatch && method === 'DELETE' && courseOfferingStaffMatch[3]) {
+    const [, institutionId, offeringId, staffUserId] = courseOfferingStaffMatch
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    const result = db.prepare(`UPDATE course_offering_staff SET status = 'ended'
+      WHERE institution_id = ? AND course_offering_id = ? AND user_id = ? AND status = 'active'`)
+      .run(institutionId, offeringId, staffUserId)
+    if (!result.changes) throw fail(404, 'Active course educator assignment not found.')
+    recordAudit(user.id, 'institution.course_staff_unassigned', 'course_offering', offeringId, { staffUserId })
+    send(res, 200, { ok: true })
+    return
+  }
+  const courseEnrolmentsMatch = path.match(/^\/api\/institutions\/([^/]+)\/course-enrolments$/)
+  if (courseEnrolmentsMatch && method === 'GET') {
+    const institutionId = courseEnrolmentsMatch[1]
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    send(res, 200, { enrolments: db.prepare(`SELECT enrolment.*, learner.display_name AS student_name,
+        learner.email AS student_email, offering.code AS offering_code, offering.title AS offering_title,
+        course.name AS course_name, period.name AS period_name
+      FROM student_enrolments enrolment
+      JOIN users learner ON learner.id = enrolment.user_id
+      JOIN course_offerings offering ON offering.id = enrolment.course_offering_id
+      JOIN academic_courses course ON course.id = offering.academic_course_id
+      LEFT JOIN academic_periods period ON period.id = enrolment.academic_period_id
+      WHERE enrolment.institution_id = ? ORDER BY period.starts_on, course.name, learner.display_name
+      LIMIT 1000`).all(institutionId) })
+    return
+  }
+  if (courseEnrolmentsMatch && method === 'POST') {
+    const institutionId = courseEnrolmentsMatch[1]
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    const body = await readBody(req)
+    const studentUserId = cleanString(body.studentUserId, 80)
+    const courseOfferingId = cleanString(body.courseOfferingId, 80)
+    const student = db.prepare(`SELECT user_id FROM institution_memberships
+      WHERE institution_id = ? AND user_id = ? AND role = 'student'`).get(institutionId, studentUserId)
+    if (!student) throw fail(400, 'Choose a student enrolled at this institution.')
+    const offering = db.prepare(`SELECT id, academic_period_id, status FROM course_offerings
+      WHERE id = ? AND institution_id = ?`).get(courseOfferingId, institutionId)
+    if (!offering) throw fail(404, 'Course offering not found.')
+    if (!['open', 'active'].includes(offering.status)) throw fail(409, 'This course offering is not accepting enrolments.')
+    const id = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = db.prepare(`SELECT id FROM student_enrolments
+        WHERE institution_id = ? AND user_id = ? AND course_offering_id = ? AND status IN ('registered', 'active')`)
+        .get(institutionId, studentUserId, courseOfferingId)
+      if (existing) throw fail(409, 'This student is already enrolled in the course offering.')
+      db.prepare(`INSERT INTO student_enrolments
+        (id, institution_id, user_id, course_offering_id, academic_period_id, status)
+        VALUES (?, ?, ?, ?, ?, 'registered')`)
+        .run(id, institutionId, studentUserId, courseOfferingId, offering.academic_period_id)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      if (error.status) throw error
+      if (error.code === 'ERR_SQLITE_ERROR' && error.message.includes('course enrolment must match')) {
+        throw fail(400, 'Course enrolment must match a student and course in this institution.')
+      }
+      throw error
+    }
+    recordAudit(user.id, 'institution.course_enrolment_created', 'student_enrolment', id, {
+      institutionId,
+      studentUserId,
+      courseOfferingId,
+    })
+    send(res, 201, { enrolment: db.prepare('SELECT * FROM student_enrolments WHERE id = ?').get(id) })
     return
   }
   const institutionProgressMatch = path.match(/^\/api\/institutions\/([^/]+)\/students\/([^/]+)\/progress$/)
@@ -6546,6 +6836,10 @@ const route = async (req, res) => {
     db.exec('BEGIN IMMEDIATE')
     try {
       db.prepare('INSERT OR REPLACE INTO institution_memberships (institution_id, user_id, role) VALUES (?, ?, ?)').run(institutionMemberMatch[1], member.id, role)
+      if (!['teacher', 'lecturer', 'tutor'].includes(role)) {
+        db.prepare(`UPDATE course_offering_staff SET status = 'ended'
+          WHERE institution_id = ? AND user_id = ? AND status = 'active'`).run(institutionMemberMatch[1], member.id)
+      }
       if (role === 'student') provisionStudentMembership(member.id, member.email, institutionMemberMatch[1])
       db.exec('COMMIT')
     } catch (error) {
@@ -6579,6 +6873,8 @@ const route = async (req, res) => {
     }
     db.exec('BEGIN IMMEDIATE')
     try {
+      db.prepare(`UPDATE course_offering_staff SET status = 'ended'
+        WHERE institution_id = ? AND user_id = ? AND status = 'active'`).run(institutionId, memberId)
       if (member.role === 'student') {
         db.prepare(`DELETE FROM institution_class_students WHERE student_user_id = ?
           AND class_id IN (SELECT id FROM institution_classes WHERE institution_id = ?)`).run(memberId, institutionId)
@@ -6620,6 +6916,8 @@ const route = async (req, res) => {
       tutorAttachments: db.prepare('SELECT id, conversation_id, message_id, media_type, created_at FROM tutor_message_images WHERE user_id = ?').all(user.id),
       assessments: db.prepare('SELECT id, subject_id, title, topic, difficulty, duration_minutes, created_at FROM assessments WHERE user_id = ?').all(user.id),
       attempts: db.prepare('SELECT * FROM attempts WHERE user_id = ?').all(user.id),
+      questionAttempts: db.prepare('SELECT * FROM learner_question_attempts WHERE user_id = ? ORDER BY submitted_at DESC').all(user.id),
+      masteryEvidence: db.prepare('SELECT * FROM learner_mastery_evidence WHERE user_id = ? ORDER BY recorded_at DESC').all(user.id),
       documents: db.prepare('SELECT id, title, original_name, media_type, byte_size, sha256, status, created_at FROM documents WHERE user_id = ?').all(user.id),
       mastery: db.prepare('SELECT * FROM learner_mastery WHERE user_id = ?').all(user.id),
       evidence: db.prepare('SELECT * FROM learner_evidence WHERE user_id = ?').all(user.id),
@@ -6743,10 +7041,33 @@ const route = async (req, res) => {
     send(res, 200, {
       documents: db.prepare(`
         SELECT d.id, d.title, d.original_name, d.media_type, d.byte_size, d.sha256, d.status,
-          d.subject_id, s.name AS subject_name, d.created_at
+          d.subject_id, s.name AS subject_name, d.course_offering_id, d.created_at,
+          series.id AS series_id, version.version_number,
+          (version.version_number = (SELECT MAX(current_version.version_number)
+            FROM document_versions current_version WHERE current_version.series_id = version.series_id)) AS is_current_version
         FROM documents d LEFT JOIN subjects s ON s.id = d.subject_id
-        WHERE d.user_id = ? ORDER BY d.created_at DESC
-      `).all(user.id),
+        LEFT JOIN document_versions version ON version.document_id = d.id
+        LEFT JOIN document_series series ON series.id = version.series_id
+        WHERE d.user_id = ? AND d.course_offering_id IS NULL
+          OR EXISTS (
+            SELECT 1 FROM course_offering_staff staff
+            JOIN institution_memberships membership
+              ON membership.institution_id = staff.institution_id
+             AND membership.user_id = staff.user_id
+             AND membership.role IN ('teacher', 'lecturer', 'tutor')
+            WHERE staff.course_offering_id = d.course_offering_id
+              AND staff.user_id = ? AND staff.status = 'active'
+          )
+          OR EXISTS (
+            SELECT 1 FROM student_enrolments enrolment
+            JOIN institution_memberships membership
+              ON membership.institution_id = enrolment.institution_id
+             AND membership.user_id = enrolment.user_id AND membership.role = 'student'
+            WHERE enrolment.course_offering_id = d.course_offering_id
+              AND enrolment.user_id = ? AND enrolment.status IN ('registered', 'active')
+          )
+        ORDER BY d.created_at DESC
+      `).all(user.id, user.id, user.id),
     })
     return
   }
@@ -6755,17 +7076,75 @@ const route = async (req, res) => {
     const extension = extname(originalName).toLowerCase()
     const mediaType = documentTypes.get(extension)
     if (!mediaType || (req.headers['content-type'] || '').split(';')[0] !== mediaType) {
-      throw fail(415, 'Supported academic files are PDF, DOCX, PPTX, TXT and Markdown with a matching content type.')
+      throw fail(415, 'Supported academic files are PDF, DOCX, PPTX, TXT, Markdown, JPEG, PNG and WebP with a matching content type.')
     }
     const body = await readBinaryBody(req, maxDocumentBytes)
     if (!body.length) throw fail(400, 'The uploaded file is empty.')
     if (!documentSignatureMatches(body, extension)) throw fail(415, 'The uploaded content does not match its declared academic file type.')
     const subjectId = typeof req.headers['x-subject-id'] === 'string' ? req.headers['x-subject-id'] : null
     if (subjectId && !getSubject(subjectId, user.id)) throw fail(404, 'Subject not found.')
+    let courseOfferingId = typeof req.headers['x-course-offering-id'] === 'string'
+      ? cleanString(req.headers['x-course-offering-id'], 80)
+      : null
+    const requestedSeriesId = typeof req.headers['x-document-series-id'] === 'string'
+      ? cleanString(req.headers['x-document-series-id'], 100)
+      : null
+    let series = requestedSeriesId ? db.prepare('SELECT * FROM document_series WHERE id = ?').get(requestedSeriesId) : null
+    if (requestedSeriesId && !series) throw fail(404, 'Document series not found.')
+    if (series?.course_offering_id) {
+      if (courseOfferingId && courseOfferingId !== series.course_offering_id) {
+        throw fail(400, 'The document series belongs to a different course offering.')
+      }
+      courseOfferingId = series.course_offering_id
+    } else if (series && courseOfferingId) {
+      throw fail(400, 'A private document series cannot be moved into a course offering.')
+    }
+    let courseOffering = null
+    if (courseOfferingId) {
+      courseOffering = db.prepare('SELECT id, institution_id FROM course_offerings WHERE id = ?').get(courseOfferingId)
+      if (!courseOffering) throw fail(404, 'Course offering not found.')
+      const assigned = db.prepare(`SELECT 1 FROM course_offering_staff staff
+        JOIN institution_memberships membership
+          ON membership.institution_id = staff.institution_id
+         AND membership.user_id = staff.user_id
+         AND membership.role IN ('teacher', 'lecturer', 'tutor')
+        WHERE staff.course_offering_id = ? AND staff.user_id = ? AND staff.status = 'active'`)
+        .get(courseOfferingId, user.id)
+      if (!assigned) throw fail(403, 'Only assigned course educators can upload shared course documents.')
+    } else if (series && series.owner_user_id !== user.id) {
+      throw fail(403, 'Only the document owner can add a private document version.')
+    }
+    if (series && courseOffering
+      && (series.institution_id !== courseOffering.institution_id || series.course_offering_id !== courseOffering.id)) {
+      throw fail(400, 'The document series does not belong to this course offering.')
+    }
+    const requestedTitle = typeof req.headers['x-document-title'] === 'string'
+      ? cleanOptionalString(req.headers['x-document-title'], 180)
+      : ''
+    const title = (series?.title || requestedTitle || originalName.replace(/\.[^.]+$/, '')).slice(0, 180)
+    const changeNote = typeof req.headers['x-document-change-note'] === 'string'
+      ? cleanOptionalString(req.headers['x-document-change-note'], 500)
+      : ''
     const hash = createHash('sha256').update(body).digest('hex')
-    const duplicate = db.prepare('SELECT id, title, status FROM documents WHERE user_id = ? AND sha256 = ?').get(user.id, hash)
+    const seriesId = series?.id || randomUUID()
+    const duplicate = series
+      ? db.prepare(`SELECT document.id, document.title, document.status, version.series_id,
+          version.version_number
+        FROM documents document JOIN document_versions version ON version.document_id = document.id
+        WHERE document.user_id = ? AND document.sha256 = ? AND version.series_id = ?`)
+        .get(user.id, hash, seriesId)
+      : !courseOfferingId
+        ? db.prepare(`SELECT document.id, document.title, document.status, version.series_id,
+            version.version_number
+          FROM documents document JOIN document_versions version ON version.document_id = document.id
+          WHERE document.user_id = ? AND document.sha256 = ? AND document.course_offering_id IS NULL`)
+          .get(user.id, hash)
+        : null
     if (duplicate) {
-      send(res, 200, { document: duplicate, duplicate: true })
+      send(res, 200, {
+        document: { ...duplicate, series_id: duplicate.series_id, version_number: duplicate.version_number },
+        duplicate: true,
+      })
       return
     }
     const id = randomUUID()
@@ -6773,15 +7152,59 @@ const route = async (req, res) => {
     const storagePath = resolve(documentStoragePath, storageKey)
     await mkdir(dirname(storagePath), { recursive: true })
     await writeFile(storagePath, body, { flag: 'wx' })
-    const requestedTitle = typeof req.headers['x-document-title'] === 'string' ? req.headers['x-document-title'].trim() : ''
-    const title = (requestedTitle || originalName.replace(/\.[^.]+$/, '')).slice(0, 180)
-    db.prepare(`
-      INSERT INTO documents (id, user_id, subject_id, title, original_name, media_type, storage_key, byte_size, sha256, status)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')
-    `).run(id, user.id, subjectId, title, originalName, mediaType, storageKey, body.length, hash)
+    let versionNumber
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (!series) {
+        db.prepare(`INSERT INTO document_series
+          (id, owner_user_id, institution_id, course_offering_id, title)
+          VALUES (?, ?, ?, ?, ?)`)
+          .run(seriesId, user.id, courseOffering?.institution_id || null, courseOfferingId, title)
+      }
+      db.prepare(`INSERT INTO documents
+        (id, user_id, institution_id, subject_id, course_offering_id, title, original_name,
+          media_type, storage_key, byte_size, sha256, status)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued')`)
+        .run(id, user.id, courseOffering?.institution_id || null, subjectId, courseOfferingId,
+          title, originalName, mediaType, storageKey, body.length, hash)
+      versionNumber = db.prepare('SELECT COALESCE(MAX(version_number), 0) + 1 AS next_version FROM document_versions WHERE series_id = ?')
+        .get(seriesId).next_version
+      db.prepare(`INSERT INTO document_versions
+        (id, series_id, document_id, version_number, uploaded_by, change_note)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), seriesId, id, versionNumber, user.id, changeNote)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      await unlink(storagePath).catch((cleanupError) => {
+        if (cleanupError.code !== 'ENOENT') console.error('Document cleanup failed:', cleanupError.message)
+      })
+      if (error.code === 'ERR_SQLITE_ERROR' && error.message.includes('UNIQUE')) {
+        throw fail(409, 'This file is already in the document series.')
+      }
+      throw error
+    }
     const document = db.prepare('SELECT * FROM documents WHERE id = ?').get(id)
-    recordAudit(user.id, 'document.uploaded', 'document', id, { mediaType, byteSize: body.length })
-    send(res, 201, { document: { id, title, original_name: originalName, media_type: mediaType, byte_size: body.length, status: document.status } })
+    recordAudit(user.id, 'document.uploaded', 'document', id, {
+      mediaType,
+      byteSize: body.length,
+      courseOfferingId: document.course_offering_id,
+      seriesId,
+      versionNumber,
+    })
+    send(res, 201, {
+      document: {
+        id,
+        title,
+        original_name: originalName,
+        media_type: mediaType,
+        byte_size: body.length,
+        status: document.status,
+        course_offering_id: document.course_offering_id,
+        series_id: seriesId,
+        version_number: versionNumber,
+      },
+    })
     return
   }
   if (path === '/api/learning-assets' && method === 'POST') {
@@ -6919,7 +7342,7 @@ const route = async (req, res) => {
     const query = cleanString(url.searchParams.get('q') || '', 240)
     const limit = Math.min(20, Math.max(1, Number(url.searchParams.get('limit')) || 8))
     const documentId = cleanOptionalString(url.searchParams.get('documentId'), 100) || null
-    if (documentId && !db.prepare("SELECT id FROM documents WHERE id = ? AND user_id = ? AND status = 'ready'").get(documentId, user.id)) {
+    if (documentId && !accessibleDocument(documentId, user.id, true)) {
       throw fail(404, 'Processed document not found.')
     }
     const results = retrieveDocumentPassages(db, user.id, query, limit, documentId)
@@ -6935,7 +7358,7 @@ const route = async (req, res) => {
     if (!['flashcards', 'summary', 'practice', 'concept-map', 'lab-guide'].includes(tool)) throw fail(400, 'Unsupported study tool.')
     const labIds = ['electronics', 'programming', 'statistics', 'chemistry', 'biology', 'physics', 'mathematics', 'engineering']
     if (tool === 'lab-guide' && !labIds.includes(labId)) throw fail(400, 'Choose a supported laboratory before creating a guide.')
-    const document = db.prepare(`SELECT id, title, original_name FROM documents WHERE id = ? AND user_id = ?`).get(documentId, user.id)
+    const document = accessibleDocument(documentId, user.id)
     if (!document) throw fail(404, 'Document not found.')
     if (tool === 'lab-guide') requireRole(user.id, ['student'])
     const passages = db.prepare(`SELECT id, chunk_index, content, page_number FROM document_chunks WHERE document_id = ? ORDER BY chunk_index`).all(document.id)
@@ -7007,7 +7430,7 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const question = cleanString(body.question, 2000)
     const documentId = typeof body.documentId === 'string' && body.documentId.trim() ? cleanString(body.documentId, 100) : null
-    if (documentId && !db.prepare("SELECT id FROM documents WHERE id = ? AND user_id = ? AND status = 'ready'").get(documentId, user.id)) {
+    if (documentId && !accessibleDocument(documentId, user.id, true)) {
       throw fail(404, 'Processed document not found.')
     }
     const passages = retrieveDocumentPassages(db, user.id, question, 8, documentId)
@@ -7023,36 +7446,36 @@ const route = async (req, res) => {
       { role: 'system', content: groundedPrompt(question, passages) },
       { role: 'user', content: question },
     ], { userId: user.id, purpose: 'document_grounded_answer' })
-    const sources = passages.map((passage, index) => ({
-      citation: `Source ${index + 1}`,
-      documentId: passage.document_id,
-      title: passage.title,
-      fileName: passage.original_name,
-      chunkId: passage.chunk_id,
-      chunkIndex: passage.chunk_index,
-      pageNumber: passage.page_number,
-    }))
-    recordAudit(user.id, 'document.question_answered', 'document', sources[0].documentId, { sourceCount: sources.length })
-    send(res, 200, { answer, sources, grounded: true })
+    const verified = verifyDocumentCitations(answer, passages)
+    recordAudit(user.id, 'document.question_answered', 'document', passages[0].document_id, { sourceCount: verified.sources.length })
+    send(res, 200, { answer: verified.answer, sources: verified.sources, grounded: verified.sources.length > 0 })
     return
   }
   const documentMatch = path.match(/^\/api\/documents\/([^/]+)$/)
   const documentPassagesMatch = path.match(/^\/api\/documents\/([^/]+)\/passages$/)
   if (documentPassagesMatch && method === 'GET') {
-    const document = db.prepare(`
-      SELECT id, title, original_name, media_type, byte_size, status, processing_error, created_at
-      FROM documents WHERE id = ? AND user_id = ?
-    `).get(documentPassagesMatch[1], user.id)
+    const document = accessibleDocument(documentPassagesMatch[1], user.id)
     if (!document) throw fail(404, 'Document not found.')
+    const documentSummary = {
+      id: document.id,
+      title: document.title,
+      original_name: document.original_name,
+      media_type: document.media_type,
+      byte_size: document.byte_size,
+      status: document.status,
+      processing_error: document.processing_error,
+      created_at: document.created_at,
+      course_offering_id: document.course_offering_id,
+    }
     const passages = db.prepare(`
       SELECT id, chunk_index, content, page_number, start_offset, end_offset
       FROM document_chunks WHERE document_id = ? ORDER BY chunk_index
     `).all(document.id)
-    send(res, 200, { document, passages })
+    send(res, 200, { document: documentSummary, passages })
     return
   }
   if (documentMatch && method === 'GET') {
-    const document = db.prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?').get(documentMatch[1], user.id)
+    const document = accessibleDocument(documentMatch[1], user.id)
     if (!document) throw fail(404, 'Document not found.')
     const file = await readFile(resolve(documentStoragePath, document.storage_key))
     res.writeHead(200, {
@@ -7065,12 +7488,26 @@ const route = async (req, res) => {
     return
   }
   if (documentMatch && method === 'DELETE') {
-    const document = db.prepare('SELECT * FROM documents WHERE id = ? AND user_id = ?').get(documentMatch[1], user.id)
+    const document = db.prepare(`SELECT document.* FROM documents document
+      WHERE document.id = ? AND document.user_id = ?
+        AND (document.course_offering_id IS NULL OR EXISTS (
+          SELECT 1 FROM course_offering_staff staff
+          JOIN institution_memberships membership
+            ON membership.institution_id = staff.institution_id
+           AND membership.user_id = staff.user_id
+           AND membership.role IN ('teacher', 'lecturer', 'tutor')
+          WHERE staff.course_offering_id = document.course_offering_id
+            AND staff.user_id = ? AND staff.status = 'active'
+        ))`).get(documentMatch[1], user.id, user.id)
     if (!document) throw fail(404, 'Document not found.')
+    const seriesId = db.prepare('SELECT series_id FROM document_versions WHERE document_id = ?').get(document.id)?.series_id
     await unlink(resolve(documentStoragePath, document.storage_key)).catch((error) => {
       if (error.code !== 'ENOENT') throw error
     })
     db.prepare('DELETE FROM documents WHERE id = ?').run(document.id)
+    if (seriesId && !db.prepare('SELECT 1 FROM document_versions WHERE series_id = ? LIMIT 1').get(seriesId)) {
+      db.prepare('DELETE FROM document_series WHERE id = ?').run(seriesId)
+    }
     recordAudit(user.id, 'document.deleted', 'document', document.id)
     send(res, 200, { ok: true })
     return
@@ -9052,7 +9489,45 @@ const route = async (req, res) => {
       JOIN learning_topics t ON t.id = m.topic_id
       WHERE m.user_id = ? ORDER BY m.mastery_score, m.updated_at DESC
     `).all(user.id)
-    send(res, 200, { attempts, mastery, activities: listLearnerActivities(db, user.id, 20) })
+    const questionHistory = db.prepare(`SELECT response.id, response.source_id AS attempt_id,
+        response.question_index, response.question_text, response.options_json,
+        response.selected_answer, response.correct_answer, response.is_correct,
+        response.explanation, response.submitted_at, subject.name AS subject_name,
+        topic.name AS topic
+      FROM learner_question_attempts response
+      LEFT JOIN subjects subject ON subject.id = response.subject_id
+      LEFT JOIN learning_topics topic ON topic.id = response.topic_id
+      WHERE response.user_id = ?
+      ORDER BY response.submitted_at DESC, response.question_index
+      LIMIT 200`).all(user.id).map((response) => ({
+      id: response.id,
+      attemptId: response.attempt_id,
+      questionIndex: response.question_index,
+      question: { prompt: response.question_text, options: JSON.parse(response.options_json) },
+      selectedAnswer: response.selected_answer,
+      correctAnswer: response.correct_answer,
+      isCorrect: Boolean(response.is_correct),
+      explanation: response.explanation,
+      subject: response.subject_name,
+      topic: response.topic,
+      submittedAt: response.submitted_at,
+    }))
+    const masteryEvidence = db.prepare(`SELECT evidence.id, evidence.subject_id,
+        subject.name AS subject_name, topic.name AS topic, evidence.source_type,
+        evidence.source_id, evidence.score, evidence.maximum_score,
+        evidence.mastery_score_after, evidence.recorded_at
+      FROM learner_mastery_evidence evidence
+      JOIN subjects subject ON subject.id = evidence.subject_id
+      JOIN learning_topics topic ON topic.id = evidence.topic_id
+      WHERE evidence.user_id = ?
+      ORDER BY evidence.recorded_at DESC LIMIT 100`).all(user.id)
+    send(res, 200, {
+      attempts,
+      mastery,
+      masteryEvidence,
+      questionHistory,
+      activities: listLearnerActivities(db, user.id, 20),
+    })
     return
   }
   if (path === '/api/learning/plan' && method === 'GET') {

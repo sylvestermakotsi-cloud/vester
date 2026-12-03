@@ -4,6 +4,26 @@ import { processTextDocument } from './document-processing.js'
 import { indexExtractedPages } from './document-processing.js'
 import { requestOcr, ocrJobId } from './document-ocr.js'
 
+async function processOcrDocument(db, document, storagePath) {
+  const queuedJob = db.prepare(`
+    UPDATE document_ocr_jobs
+    SET status = 'processing', attempts = attempts + 1, error_message = NULL, completed_at = NULL
+    WHERE document_id = ? AND status = 'queued'
+  `).run(document.id)
+  if (!queuedJob.changes) {
+    db.prepare(`
+    INSERT INTO document_ocr_jobs (id, document_id, status, attempts)
+    VALUES (?, ?, 'processing', 1)
+    ON CONFLICT(document_id, status) WHERE status IN ('queued', 'processing')
+    DO UPDATE SET attempts = attempts + 1, error_message = NULL, completed_at = NULL
+    `).run(ocrJobId(), document.id)
+  }
+  const pages = await requestOcr(await readFile(storagePath), document)
+  const chunkCount = indexExtractedPages(db, document, pages)
+  db.prepare("UPDATE document_ocr_jobs SET status = 'completed', completed_at = CURRENT_TIMESTAMP, error_message = NULL WHERE document_id = ? AND status = 'processing'").run(document.id)
+  if (!chunkCount) throw new Error('OCR returned no extractable text.')
+}
+
 export async function processNextDocument(db, storageRoot) {
   const document = db.prepare(`
     SELECT * FROM documents
@@ -21,16 +41,9 @@ export async function processNextDocument(db, storageRoot) {
       await processTextDocument(db, document, storagePath, readFile)
       const extracted = db.prepare('SELECT status FROM documents WHERE id = ?').get(document.id)
       if (extracted.status === 'ready') return true
-      db.prepare(`
-        INSERT INTO document_ocr_jobs (id, document_id, status, attempts)
-        VALUES (?, ?, 'processing', 1)
-        ON CONFLICT(document_id) WHERE status IN ('queued', 'processing')
-        DO UPDATE SET status = 'processing', attempts = attempts + 1
-      `).run(ocrJobId(), document.id)
-      const pages = await requestOcr(await readFile(storagePath), document)
-      const chunkCount = indexExtractedPages(db, document, pages)
-      db.prepare("UPDATE document_ocr_jobs SET status = 'completed', completed_at = CURRENT_TIMESTAMP, error_message = NULL WHERE document_id = ? AND status = 'processing'").run(document.id)
-      if (!chunkCount) throw new Error('OCR returned no extractable text.')
+      await processOcrDocument(db, document, storagePath)
+    } else if (document.media_type.startsWith('image/')) {
+      await processOcrDocument(db, document, storagePath)
     } else {
       await processTextDocument(db, document, storagePath, readFile)
     }
