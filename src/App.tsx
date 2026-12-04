@@ -2,7 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEven
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
   Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
-  ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
+  Briefcase, ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
   MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, ScanLine, Search, Send, Settings2, ShieldCheck,
   ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
 } from 'lucide-react'
@@ -114,6 +114,7 @@ type ActivityOverview = {
 }
 type LearnerMemoryRecord = { id: string; memory_type: string; content: string; confidence: number; source_type?: string | null; expires_at?: string | null; created_at: string }
 type LearnerEvidenceRecord = { id: string; evidence_type: string; title: string; summary: string; confidence?: number | null; created_at: string; outcome_title?: string | null; competency_name?: string | null }
+type LearningGapPattern = { id: string; subject_name?: string | null; topic?: string | null; question_text: string; wrong_count: number; first_seen_at: string; last_seen_at: string }
 type Note = { id: string; title: string; content: string; subject_id?: string; subject_name?: string; updated_at: string }
 type AcademicDocument = { id: string; title: string; original_name: string; media_type: string; byte_size: number; status: 'queued' | 'processing' | 'ready' | 'failed'; subject_name?: string; created_at: string }
 type GeneratedStudyQuestion = { type: string; question: string; options?: string[]; answer: string; explanation?: string; source?: string }
@@ -175,7 +176,7 @@ type Dashboard = {
   upcoming: Task[]; recent: Attempt[]; conversations: Conversation[]; lessonsCompleted: number
 }
 type SuperAdminData = {
-  metrics: { institutions: number; users: number; activeUsers: number; suspendedUsers: number; unverifiedUsers: number; students: number; educators: number; administrators: number; activities: number; activeSubscriptions: number; trialUsers: number; graceUsers: number; expiredSubscriptions: number; monthlyRecurringRevenueMinor: number; revenueMinor: number; aiInputTokens: number; aiOutputTokens: number }
+  metrics: { institutions: number; users: number; activeUsers: number; suspendedUsers: number; unverifiedUsers: number; students: number; educators: number; administrators: number; activities: number; activeSubscriptions: number; trialUsers: number; graceUsers: number; expiredSubscriptions: number; monthlyRecurringRevenueMinor: number; revenueMinor: number; aiInputTokens: number; aiOutputTokens: number; aiEstimatedCostMicros: number | null; aiUnpricedCalls: number; aiFailedCalls: number; aiMeanLatencyMs: number }
   institutions: Array<{ id: string; name: string; country_code: string; timezone: string; education_sector?: string; created_at: string; member_count: number; student_count: number; educator_count: number; administrator_count: number; class_count: number; student_chat_enabled: number }>
   users: Array<{ id: string; email: string; display_name: string; account_status: string; created_at: string; roles: string[]; institutions: string[] }>
   academic: Array<{ id: string; name: string; students: number; assessments: number; average_score: number }>
@@ -332,13 +333,13 @@ const portalRoles: Array<{ value: Role; label: string; description: string }> = 
 
 const navGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
+  { heading: 'YOUR LEARNING', items: [{ id: 'subjects', label: 'My subjects', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical, badge: 'NEW' }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'academic-rewards', label: 'My Academic Rewards', icon: CreditCard, badge: 'NEW' }, { id: 'career', label: 'Career & internships', icon: Briefcase, badge: 'NEW' }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'exams', label: 'Exams & CATs', icon: Target }, { id: 'class-cats', label: 'Class CATs', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'notes', label: 'My notes', icon: FileText }, { id: 'planner', label: 'Study planner', icon: CalendarDays }, { id: 'timetable', label: 'My timetable', icon: Clock3 }, { id: 'progress', label: 'Progress', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const higherEducationNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Academic dashboard', icon: LayoutDashboard }, { id: 'tutor', label: 'AI tutor', icon: MessageCircle, badge: 'AI' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }] },
-  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
+  { heading: 'ACADEMIC LIFE', items: [{ id: 'subjects', label: 'Registered units', icon: BookOpen }, { id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'laboratories', label: 'Laboratories', icon: FlaskConical }, { id: 'student-lab-assignments', label: 'Assigned practicals', icon: ClipboardCheck }, { id: 'classroom-pulses', label: 'Class check-ins', icon: Activity }, { id: 'career', label: 'Career & internships', icon: Briefcase, badge: 'NEW' }, { id: 'exams', label: 'CATs & examinations', icon: Target }, { id: 'class-cats', label: 'Class assessments', icon: ClipboardCheck }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'projects', label: 'Projects & research', icon: Brain }, { id: 'notes', label: 'Study notes', icon: FileText }, { id: 'library', label: 'Library', icon: BookOpen }, { id: 'videos', label: 'Study videos', icon: Play }, { id: 'progress', label: 'Academic progression', icon: TrendingUp }] },
   { heading: 'BILLING & PAYMENTS', items: [{ id: 'billing', label: 'Fees & billing', icon: CreditCard }, { id: 'payments', label: 'Payments', icon: Plus }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
@@ -378,7 +379,7 @@ const superAdminNavGroups = [
 const pageTitles: Record<string, string> = {
   dashboard: 'Your learning space', tutor: 'AI tutor', 'ai-classroom': 'Vester AI classroom', chats: 'Class chats', subjects: 'My subjects', exams: 'Exams & CATs',
   notes: 'My notes', planner: 'Study planner', timetable: 'My timetable', progress: 'Your progress',
-  billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
+  billing: 'Billing', payments: 'Payments', laboratories: 'Laboratories', library: 'Library', career: 'Career & internships', videos: 'Study videos', finance: 'Finance dashboard', settings: 'Settings', institutions: 'Classes & rosters',
   'class-cats': 'Timed class CATs', 'online-classes': 'Virtual classes & whiteboard',
   attendance: 'Attendance & records',
   'teacher-parent-messages': 'Parent messages',
@@ -1195,6 +1196,7 @@ function App() {
           {page === 'assignments' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && <AssignmentsPage role={activeRole} onNotify={notify} />}
           {page === 'attendance' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherAttendancePage onNotify={notify} />}
           {page === 'projects' && activeRole === 'student' && <ProjectsResearchPage memberships={memberships} onError={notify} />}
+          {page === 'career' && activeRole === 'student' && <CareerIntelligencePage onError={notify} />}
           {page === 'class-cats' && !restrictedAiPage && <ClassCatsPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} />}
           {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} memberships={memberships} onError={notify} />)}
           {page === 'settings' && (activeRole === 'super_admin' ? <SuperAdminPage section="config" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : <SettingsPage user={user} role={activeRole} aiConfigured={aiConfigured} onAiConfiguredChange={setAiConfigured} onError={notify} onSave={async (updates) => { const result = await API<{ user: User }>('/profile', request('PATCH', updates)); setUser(result.user); const access = await refreshAccess(); if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false); else { setDashboard(null); setSubjects([]); setAttempts([]); setMastery([]) } notify('Your preferences have been saved.', 'success') }} />)}
@@ -1405,7 +1407,7 @@ function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { rol
   const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
   return <><PageHeading eyebrow="ROLE-BASED DASHBOARD" title={`${role.label} dashboard`} description={`Your workspace is tailored for ${role.description.toLowerCase()}`} action={onRoleChange ? <Button variant="secondary" onClick={() => onRoleChange('super_admin')}>Return to super admin</Button> : undefined} />
     {activeRole === 'parent' && <><GuardianInvitationsPanel /><section className="panel portal-note"><span className="eyebrow">TEACHER COMMUNICATION</span><h3>Messages about your learners</h3><p>Teachers can send updates to your secure parent inbox after accepting your learner’s invitation.</p><Button variant="secondary" onClick={() => onNavigate('parent-messages')}>Open teacher messages <ArrowRight size={14} /></Button></section></>}
-    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherCommandCentre onNavigate={onNavigate} compact /><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
+    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherCommandCentre onNavigate={onNavigate} compact /><TeacherWorkloadPanel /><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
     {activeRole === 'content_manager' && <><DashboardWelcome eyebrow="CONTENT WORKSPACE" title="Your content workspace." description="Institution-wide curriculum, document, and question-bank review tools are not currently connected to this role. Your dashboard will show them once your institution enables those workflows." icon={<BookOpen size={23} />} />
       <section className="panel portal-note content-manager-notice"><span className="eyebrow">WORKSPACE STATUS</span><h3>No content review queues are assigned</h3><p>This role does not currently have a dedicated content-review API or queue. Contact your institution administrator to confirm the role assignment and enabled modules.</p></section>
     </>}
@@ -4077,7 +4079,7 @@ function SuperAdminPage({ section }: { section: string }) {
         <div><strong>AI service access</strong><p>Testing mode gives learners unrestricted free access. Hosted mode enables the 30-day free plan, then pauses AI-generated activities until a paid plan is active.</p></div>
         <label>Access mode<select value={settings.ai_access_mode || 'hosted'} onChange={(event) => setSettings((current) => ({ ...current, ai_access_mode: event.target.value }))}><option value="testing" disabled={!testingModeAllowed}>Open testing access</option><option value="hosted">Hosted · 30-day free plan</option></select></label>
       </div>
-      <label>AI model<input value={settings.ai_model || ''} onChange={(event) => setSettings((current) => ({ ...current, ai_model: event.target.value }))} /></label><label>Academic defaults<textarea value={settings.academic_defaults || ''} onChange={(event) => setSettings((current) => ({ ...current, academic_defaults: event.target.value }))} /></label><label>Examination rules<textarea value={settings.examination_rules || ''} onChange={(event) => setSettings((current) => ({ ...current, examination_rules: event.target.value }))} /></label><label>Platform policy<textarea value={settings.platform_policy || ''} onChange={(event) => setSettings((current) => ({ ...current, platform_policy: event.target.value }))} /></label><Button type="submit">Save global configuration <Check size={14} /></Button></form><p className="config-footnote">{data.metrics.aiInputTokens + data.metrics.aiOutputTokens} AI tokens recorded across the platform.</p></section>}
+      <label>AI model<input value={settings.ai_model || ''} onChange={(event) => setSettings((current) => ({ ...current, ai_model: event.target.value }))} /></label><label>Academic defaults<textarea value={settings.academic_defaults || ''} onChange={(event) => setSettings((current) => ({ ...current, academic_defaults: event.target.value }))} /></label><label>Examination rules<textarea value={settings.examination_rules || ''} onChange={(event) => setSettings((current) => ({ ...current, examination_rules: event.target.value }))} /></label><label>Platform policy<textarea value={settings.platform_policy || ''} onChange={(event) => setSettings((current) => ({ ...current, platform_policy: event.target.value }))} /></label><Button type="submit">Save global configuration <Check size={14} /></Button></form><p className="config-footnote">{data.metrics.aiInputTokens + data.metrics.aiOutputTokens} AI tokens · {data.metrics.aiEstimatedCostMicros === null ? 'Cost estimate unavailable until both token rates are configured.' : `Estimated $${(data.metrics.aiEstimatedCostMicros / 1_000_000).toFixed(6)} USD`} · {data.metrics.aiUnpricedCalls} unpriced calls · {data.metrics.aiFailedCalls} failed calls · {data.metrics.aiMeanLatencyMs} ms mean success latency.</p></section>}
   </>
 }
 
@@ -5016,6 +5018,48 @@ function TeacherAttendancePage({ onNotify }: { onNotify: (message: string, kind?
               : <div className="connection-hint">This class currently has no rostered learners.</div>}
     </section>
   </>
+}
+
+function TeacherWorkloadPanel() {
+  const [workload, setWorkload] = useState<{ assignedClasses: number; learners: number; submissionsToMark: number; upcomingSessions: number; workloadScore: number; advisory: string } | null>(null)
+  const [error, setError] = useState('')
+  useEffect(() => {
+    API<{ workload: typeof workload }>('/teacher/workload').then(({ workload: result }) => setWorkload(result)).catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load workload summary.'))
+  }, [])
+  if (error) return <section className="panel portal-note"><span className="eyebrow">WORKLOAD SUMMARY</span><p>{error}</p></section>
+  if (!workload) return null
+  return <section className="panel teacher-workload-panel"><div className="panel-heading"><div><span className="eyebrow">TEACHING LOAD</span><h3>Workload snapshot</h3></div><ClipboardCheck size={18} /></div><div className="dashboard-role-metrics"><MetricCard icon={<BookOpen size={17} />} label="Assigned classes" value={workload.assignedClasses} note="Current rosters" tint="violet" /><MetricCard icon={<Users size={17} />} label="Learners" value={workload.learners} note="Unique assigned learners" tint="blue" /><MetricCard icon={<ClipboardCheck size={17} />} label="To mark" value={workload.submissionsToMark} note="Submitted work" tint="orange" /><MetricCard icon={<CalendarDays size={17} />} label="Upcoming" value={workload.upcomingSessions} note="Scheduled sessions" tint="green" /></div><p className="config-footnote">{workload.advisory}</p></section>
+}
+
+function CareerIntelligencePage({ onError }: { onError: (message: string, kind?: ToastKind) => void }) {
+  type CareerProfile = { interestsJson: string[]; skillsJson: string[]; preferred_region: string; careerGoalsJson: string[]; availability: string }
+  type CareerOpportunity = { id: string; title: string; organization: string; opportunity_type: string; location: string; description: string; source_url: string; source_name: string; expires_at?: string }
+  const [opportunities, setOpportunities] = useState<CareerOpportunity[]>([])
+  const [interests, setInterests] = useState('')
+  const [skills, setSkills] = useState('')
+  const [goals, setGoals] = useState('')
+  const [region, setRegion] = useState('')
+  const [availability, setAvailability] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  useEffect(() => {
+    Promise.all([API<{ profile: CareerProfile | null }>('/careers/profile'), API<{ opportunities: CareerOpportunity[] }>('/careers/opportunities')])
+      .then(([profileResult, opportunityResult]) => {
+        setOpportunities(opportunityResult.opportunities)
+        if (profileResult.profile) {
+          setInterests(profileResult.profile.interestsJson.join(', ')); setSkills(profileResult.profile.skillsJson.join(', ')); setGoals(profileResult.profile.careerGoalsJson.join(', ')); setRegion(profileResult.profile.preferred_region); setAvailability(profileResult.profile.availability)
+        }
+      }).catch((reason) => onError(reason instanceof Error ? reason.message : 'Could not load career information.', 'error')).finally(() => setLoading(false))
+  }, [onError])
+  const saveProfile = async (event: FormEvent) => {
+    event.preventDefault()
+    setSaving(true)
+    try {
+      await API('/careers/profile', request('PUT', { interests: interests.split(',').map((item) => item.trim()).filter(Boolean), skills: skills.split(',').map((item) => item.trim()).filter(Boolean), goals: goals.split(',').map((item) => item.trim()).filter(Boolean), preferredRegion: region, availability }))
+      onError('Career and skills profile saved.', 'success')
+    } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not save career profile.', 'error') } finally { setSaving(false) }
+  }
+  return <><PageHeading eyebrow="CAREER & PATHWAYS" title="Career intelligence" description="Connect your interests and skills to verified institution opportunities. Vester does not fabricate openings or guarantee outcomes." /><div className="career-intelligence-grid"><section className="panel"><div className="panel-heading"><div><span className="eyebrow">YOUR PROFILE</span><h3>Interests and goals</h3></div><Briefcase size={18} /></div>{loading ? <p>Loading career profile…</p> : <form className="career-profile-form" onSubmit={(event) => void saveProfile(event)}><label>Interests<input value={interests} onChange={(event) => setInterests(event.target.value)} placeholder="Biology, coding, engineering" /></label><label>Skills<input value={skills} onChange={(event) => setSkills(event.target.value)} placeholder="Data analysis, communication" /></label><label>Career goals<input value={goals} onChange={(event) => setGoals(event.target.value)} placeholder="Engineer, researcher, teacher" /></label><label>Preferred region<input value={region} onChange={(event) => setRegion(event.target.value)} placeholder="Nairobi, Kenya or remote" /></label><label>Availability<input value={availability} onChange={(event) => setAvailability(event.target.value)} placeholder="Weekends, holidays, 10 hours weekly" /></label><Button type="submit" disabled={saving}>{saving ? 'Saving…' : 'Save career profile'} <Check size={14} /></Button></form>}</section><section className="panel"><div className="panel-heading"><div><span className="eyebrow">VERIFIED OPPORTUNITIES</span><h3>Available programmes</h3></div><Target size={18} /></div>{opportunities.length ? <div className="career-opportunity-list">{opportunities.map((item) => <article key={item.id}><div><strong>{item.title}</strong><small>{item.organization} · {item.opportunity_type} · {item.location || 'Location not stated'}</small></div>{item.description && <p>{item.description}</p>}<div className="career-opportunity-meta">{item.source_name && <span>Source: {item.source_name}</span>} {item.expires_at && <span>Expires {formattedDate(item.expires_at)}</span>}</div>{item.source_url && <a className="button-secondary" href={item.source_url} target="_blank" rel="noreferrer">Open source <ArrowUpRight size={14} /></a>}</article>)}</div> : <div className="empty-state">No published opportunities are available to this account yet.</div>}</section></div></>
 }
 
 function ProjectsResearchPage({ memberships, onError }: { memberships: InstitutionMembership[]; onError: (message: string, kind?: ToastKind) => void }) {
@@ -7641,6 +7685,46 @@ function LearnerIntelligencePanel() {
   </section>
 }
 
+function LearningGapPanel() {
+  const [patterns, setPatterns] = useState<LearningGapPattern[]>([])
+  const [loading, setLoading] = useState(true)
+  const [busyId, setBusyId] = useState('')
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const loadPatterns = async () => {
+    setError('')
+    try {
+      const result = await API<{ patterns: LearningGapPattern[]; advisoryOnly: boolean }>('/learning/gaps')
+      setPatterns(result.patterns)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load repeated practice signals.')
+    } finally { setLoading(false) }
+  }
+  useEffect(() => { void loadPatterns() }, [])
+  const review = async (pattern: LearningGapPattern, outcome: 'disputed' | 'resolved') => {
+    setBusyId(pattern.id)
+    setError('')
+    setNotice('')
+    try {
+      await API(`/learning/gaps/${encodeURIComponent(pattern.id)}/review`, request('POST', { outcome }))
+      setPatterns((current) => current.filter((item) => item.id !== pattern.id))
+      setNotice(outcome === 'disputed' ? 'Signal disputed. It will no longer be shown as an active gap.' : 'Signal marked resolved.')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this learning signal.')
+    } finally { setBusyId('') }
+  }
+  return <section className="panel learning-gap-panel">
+    <div className="panel-heading"><div><span className="eyebrow">PRACTICE REVIEW</span><h3>Repeated errors to revisit</h3></div><Target size={18} /></div>
+    <p className="learning-gap-note">These private signals come only from the same question being answered incorrectly more than once. They are practice hints, not a diagnosis, grade, or measure of ability.</p>
+    {error && <p className="lab-inline-error" role="alert">{error}</p>}
+    {notice && <p className="learner-intelligence-notice" role="status">{notice}</p>}
+    {loading ? <p className="learner-intelligence-loading">Checking your submitted practice…</p> : patterns.length ? <div className="learning-gap-list">{patterns.map((pattern) => <article key={pattern.id}>
+      <div><strong>{pattern.topic || 'Practice question'}{pattern.subject_name ? ` · ${pattern.subject_name}` : ''}</strong><p>{pattern.question_text}</p><small>Missed {pattern.wrong_count} times · last seen {formattedDate(pattern.last_seen_at)}</small></div>
+      <div className="learning-gap-actions"><Button variant="quiet" disabled={busyId === pattern.id} onClick={() => void review(pattern, 'disputed')}>Dispute</Button><Button variant="secondary" disabled={busyId === pattern.id} onClick={() => void review(pattern, 'resolved')}>Mark resolved</Button></div>
+    </article>)}</div> : <p className="learner-intelligence-empty">No repeated-question signals from your submitted practice right now.</p>}
+  </section>
+}
+
 function ProgressPage({ attempts, mastery, subjects, metrics, activities }: { attempts: Attempt[]; mastery: Mastery[]; subjects: Subject[]; metrics?: Dashboard['metrics']; activities: ActivityOverview[] }) {
   const total = attempts.length
   const best = total ? Math.max(...attempts.map((attempt) => Math.round(attempt.score / attempt.total * 100))) : 0
@@ -7653,6 +7737,7 @@ function ProgressPage({ attempts, mastery, subjects, metrics, activities }: { at
       <MetricCard icon={<BookOpen size={17} />} label="Learning subjects" value={subjects.length} note="Courses in your workspace" tint="rose" />
     </div>
     <ActivityOverviewPanel activities={activities} />
+    <LearningGapPanel />
     <LearnerIntelligencePanel />
     {mastery.length > 0 && <section className="panel mastery-panel"><div className="panel-heading"><div><span className="eyebrow">ADAPTIVE LEARNING PLAN</span><h3>Topics to strengthen next</h3></div><span className="history-count">{mastery.filter((item) => item.mastery_score >= 70).length} strong</span></div><div className="mastery-grid">{mastery.slice(0, 8).map((item) => <article className="mastery-item" key={item.id}><div className="mastery-item-head"><div><strong>{item.topic}</strong><small>{item.subject_name}</small></div><b>{Math.round(item.mastery_score)}%</b></div><div className="mastery-bar"><span style={{ width: `${item.mastery_score}%` }} /></div><p>{item.mastery_score < 40 ? 'Revisit the foundations before advancing.' : item.mastery_score < 70 ? 'Practise this topic to strengthen retention.' : 'Strong foundation. Keep applying it.'}</p></article>)}</div></section>}
     <div className="progress-detail-grid"><section className="panel progress-chart-panel"><div className="panel-heading"><div><span className="eyebrow">ONE PRACTICE AT A TIME</span><h3>Your practice scores</h3></div><span className="history-count">{total} {total === 1 ? 'result' : 'results'}</span></div>{attempts.length ? <ProgressChart attempts={attempts.slice(0, 10).reverse()} /> : <EmptyState icon={<TrendingUp size={19} />} title="There's no single path to progress" text="Your practice scores will gather here as you complete assessments." />}</section><section className="panel growth-note"><div className="growth-icon"><Brain size={19} /></div><span className="eyebrow">A NOTE ON MASTERY</span><h3>Progress is a practice, not a finish line.</h3><p>Finishing an assessment shows you've practiced. Understanding grows over time through revisiting ideas, asking questions, and seeing concepts in new ways.</p><div className="growth-separator" /><span className="growth-caption"><ShieldCheck size={14} /> Your history only includes practice you completed.</span></section></div>
@@ -7672,6 +7757,26 @@ function SettingsPage({ user, role, aiConfigured, onAiConfiguredChange, onSave, 
   const [newPassword, setNewPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
   const [changingPassword, setChangingPassword] = useState(false)
+  const [accessibility, setAccessibility] = useState({ high_contrast: false, reduced_motion: false, large_text: false, screen_reader_mode: false, captions_required: false })
+  useEffect(() => {
+    API<{ preferences: typeof accessibility }>('/accessibility/preferences')
+      .then(({ preferences }) => setAccessibility({
+        high_contrast: Boolean(preferences.high_contrast), reduced_motion: Boolean(preferences.reduced_motion),
+        large_text: Boolean(preferences.large_text), screen_reader_mode: Boolean(preferences.screen_reader_mode),
+        captions_required: Boolean(preferences.captions_required),
+      }))
+      .catch((error) => onError(error instanceof Error ? error.message : 'Could not load accessibility preferences.'))
+  }, [onError])
+  useEffect(() => {
+    document.documentElement.dataset.highContrast = accessibility.high_contrast ? 'true' : 'false'
+    document.documentElement.dataset.largeText = accessibility.large_text ? 'true' : 'false'
+  }, [accessibility.high_contrast, accessibility.large_text])
+  const saveAccessibility = async () => {
+    try {
+      await API('/accessibility/preferences', request('PUT', accessibility))
+      onError('Accessibility preferences saved.')
+    } catch (error) { onError(error instanceof Error ? error.message : 'Could not save accessibility preferences.') }
+  }
   const desktopKeyControls = Boolean(window.desktopTutor?.saveOpenAiApiKey && window.desktopTutor.disconnectOpenAiApiKey)
   const update = (key: keyof User, value: string) => { setForm((old) => ({ ...old, [key]: value })); setDirty(true) }
   const save = async () => {
@@ -7821,6 +7926,13 @@ function SettingsPage({ user, role, aiConfigured, onAiConfiguredChange, onSave, 
             <label>Teaching personality<select value={form.personality} onChange={(e) => update('personality', e.target.value)}>{['Encouraging', 'Patient and calm', 'Curious and Socratic', 'Direct and concise', 'Playful and friendly'].map((item) => <option key={item}>{item}</option>)}</select></label>
             <label className="field-full">Preferred teaching mode<select value={form.teachingMode} onChange={(e) => update('teachingMode', e.target.value)}>{['University lecturer', 'Beginner foundations', 'Exam revision', 'Practical exercises', 'Interactive questions', 'Socratic exploration', 'Quick learning'].map((item) => <option key={item}>{item}</option>)}</select></label>
           </div>
+        </section>
+        <section className="panel settings-section">
+          <div className="settings-section-head"><span className="settings-section-icon violet"><ShieldCheck size={18} /></span><div><h3>Accessibility</h3><p>Choose display and support settings that make Vester easier to use.</p></div></div>
+          <div className="settings-accessibility-list">
+            {[['high_contrast','Higher contrast'],['reduced_motion','Reduced motion'],['large_text','Large text'],['screen_reader_mode','Screen-reader focused mode'],['captions_required','Prefer captions']].map(([field,label]) => <label key={field} className="settings-toggle"><span><strong>{label}</strong></span><input type="checkbox" checked={Boolean(accessibility[field as keyof typeof accessibility])} onChange={(event) => setAccessibility((current) => ({ ...current, [field]: event.target.checked }))} /></label>)}
+          </div>
+          <Button variant="secondary" onClick={() => void saveAccessibility()}>Save accessibility <Check size={14} /></Button>
         </section>
         <section className="panel settings-section account-settings">
           <div className="settings-section-head"><span className="settings-section-icon amber"><ShieldCheck size={18} /></span><div><h3>Your account</h3><p>We keep your account details in your personal learning space.</p></div></div>

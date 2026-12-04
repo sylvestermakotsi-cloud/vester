@@ -1,5 +1,20 @@
 # VESTER Architecture Audit and Migration Proposal
 
+## 2026-12-04 Expansion Implementation Update
+
+The repository now contains migration 056 for AI evaluation and fallback telemetry, curriculum coverage, teacher workload snapshots, career profiles and opportunities, accessibility preferences, external-integration configuration, and offline content bundles. Implemented runtime slices include:
+
+- repeated-error detection derived from submitted practice answers, with learner dispute/resolution controls;
+- primary/fallback OpenAI-compatible provider selection, latency/failure telemetry, and operator-configured cost estimates;
+- student career profiles and institution/global published opportunity listings;
+- teacher workload summaries from assigned classes, learners, unmarked submissions and upcoming sessions;
+- institution curriculum coverage records and assigned-teacher update controls;
+- accessibility preferences in account settings;
+- account privacy export fields for gap patterns/reviews, career, accessibility and offline bundle metadata;
+- external-integration records as a tenant-scoped configuration foundation, not as a verified live LMS/SIS/SCORM connector.
+
+Career, integration, research and quality features remain bounded by source verification and human review. No career opening, academic quality score or external institution result is treated as automatically verified without a source or authorized reviewer.
+
 **Audit date:** 2026-12-03
 **Scope:** Repository and configured local SQLite database, including Phases 2–5 implementation. This is not a penetration test, production review, or certification of payment-provider configuration.
 

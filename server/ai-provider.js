@@ -6,44 +6,67 @@ export class OpenAiCompatibleProvider {
   }
 
   async chat({ messages, purpose = 'tutoring', json = false, timeoutMs = 60_000 }) {
-    const apiKey = this.env.OPENAI_API_KEY
-    if (!apiKey) {
+    const primary = {
+      apiKey: this.env.OPENAI_API_KEY,
+      baseUrl: normalizeBaseUrl(this.env.OPENAI_BASE_URL),
+      model: this.env.OPENAI_MODEL || 'gpt-6-luna',
+    }
+    if (!primary.apiKey) {
       const error = new Error('AI tutoring is not configured.')
       error.code = 'AI_NOT_CONFIGURED'
       throw error
     }
-    const baseUrl = normalizeBaseUrl(this.env.OPENAI_BASE_URL)
-    const response = await fetch(`${baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model: this.env.OPENAI_MODEL || 'gpt-6-luna',
-        messages,
-        reasoning_effort: 'medium',
-        ...(json ? { response_format: { type: 'json_object' } } : {}),
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    })
-    if (!response.ok) {
-      await response.body?.cancel()
-      const error = new Error(`AI provider returned HTTP ${response.status}.`)
-      error.code = 'AI_PROVIDER_ERROR'
-      error.status = response.status
-      throw error
+    const fallback = this.env.OPENAI_FALLBACK_API_KEY && this.env.OPENAI_FALLBACK_BASE_URL
+      ? {
+          apiKey: this.env.OPENAI_FALLBACK_API_KEY,
+          baseUrl: normalizeBaseUrl(this.env.OPENAI_FALLBACK_BASE_URL),
+          model: this.env.OPENAI_FALLBACK_MODEL || primary.model,
+        }
+      : null
+    let lastError = null
+    for (const endpoint of [primary, ...(fallback ? [fallback] : [])]) {
+      try {
+        const response = await fetch(`${endpoint.baseUrl}/chat/completions`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${endpoint.apiKey}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            model: endpoint.model,
+            messages,
+            reasoning_effort: 'medium',
+            ...(json ? { response_format: { type: 'json_object' } } : {}),
+          }),
+          signal: AbortSignal.timeout(timeoutMs),
+        })
+        if (!response.ok) {
+          await response.body?.cancel()
+          const error = new Error(`AI provider returned HTTP ${response.status}.`)
+          error.code = 'AI_PROVIDER_ERROR'
+          error.status = response.status
+          lastError = error
+          continue
+        }
+        const payload = await response.json()
+        const content = payload.choices?.[0]?.message?.content
+        if (typeof content !== 'string' || !content.trim()) {
+          const error = new Error('The AI provider returned an empty response.')
+          error.code = 'AI_EMPTY_RESPONSE'
+          lastError = error
+          continue
+        }
+        return {
+          content: content.trim(),
+          provider: endpoint.baseUrl,
+          model: endpoint.model,
+          usage: payload.usage || {},
+          fallbackUsed: endpoint !== primary,
+        }
+      } catch (error) {
+        lastError = error?.code === 'TimeoutError' || error?.name === 'TimeoutError'
+          ? Object.assign(new Error('The AI provider timed out.'), { code: 'AI_PROVIDER_TIMEOUT' })
+          : error
+      }
     }
-    const payload = await response.json()
-    const content = payload.choices?.[0]?.message?.content
-    if (typeof content !== 'string' || !content.trim()) {
-      const error = new Error('The AI provider returned an empty response.')
-      error.code = 'AI_EMPTY_RESPONSE'
-      throw error
-    }
-    return {
-      content: content.trim(),
-      provider: baseUrl,
-      model: this.env.OPENAI_MODEL || 'gpt-6-luna',
-      usage: payload.usage || {},
-    }
+    throw lastError || Object.assign(new Error('The AI provider could not complete the request.'), { code: 'AI_PROVIDER_ERROR' })
   }
 
   async image({ prompt, userId, timeoutMs = 90_000 }) {

@@ -1,5 +1,18 @@
 # Vester Platform Improvement Plan
 
+## Expansion implementation status — 2026-12-04
+
+Repository migrations now extend through 056. The following domains are implemented as tested foundations:
+
+- repeated-error gap detection and learner review;
+- AI fallback configuration, latency/failure telemetry and operator-priced cost estimates;
+- career profiles and institution-scoped published opportunities;
+- curriculum coverage records and teacher workload summaries;
+- accessibility account preferences and responsive display support;
+- external integration configuration and offline bundle manifests.
+
+Verified production fallback behavior, live career feeds, LMS/SIS connectors, external backup/restore, load testing and accessibility certification still require deployment credentials and real-device or institutional validation. These boundaries are intentionally explicit and are not represented as live integrations.
+
 This plan follows the five ordered phases approved for implementation. It builds on the current SQLite runtime and existing workflows; it does not authorize a production database cutover.
 
 ## Status

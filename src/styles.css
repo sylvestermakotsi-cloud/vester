@@ -6353,6 +6353,30 @@ body, .app-shell, .main-panel { background: var(--app); }
 [data-theme='dark'] .auth-main-page .auth-card-wrap .welcome-card > p,
 [data-theme='dark'] .auth-main-page .auth-card-wrap .auth-form > p { color: #c4c8d4; }
 
+.settings-accessibility-list { display: grid; gap: 8px; margin: 12px 0; }
+.settings-toggle { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; }
+.settings-toggle input { width: 18px; height: 18px; accent-color: var(--purple); }
+html[data-high-contrast='true'] { --line: #6b7280; --line-strong: #111827; --muted: #374151; --subtle: #374151; }
+html[data-large-text='true'] { font-size: 18px; }
+.career-intelligence-grid { display: grid; grid-template-columns: minmax(260px,.8fr) minmax(320px,1.2fr); gap: 14px; }
+.career-profile-form { display: grid; gap: 10px; }
+.career-profile-form label { display: grid; gap: 5px; color: var(--muted); font-size: 11px; font-weight: 700; }
+.career-profile-form input { min-height: 38px; border: 1px solid var(--line); border-radius: 7px; padding: 8px 10px; background: var(--surface); color: var(--text); }
+.career-opportunity-list { display: grid; gap: 10px; }
+.career-opportunity-list article { display: grid; gap: 8px; padding: 12px 0; border-top: 1px solid var(--line); }
+.career-opportunity-list article strong { display: block; color: var(--text); }
+.career-opportunity-list article small, .career-opportunity-meta { color: var(--muted); font-size: 10px; }
+.career-opportunity-meta { display: flex; flex-wrap: wrap; gap: 8px; }
+.teacher-workload-panel { margin: 12px 0; }
+.learning-gap-list { display: grid; gap: 8px; }
+.learning-gap-list article { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line); }
+.learning-gap-list article p { margin: 4px 0; }
+.learning-gap-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+@media (max-width: 850px) {
+  .career-intelligence-grid { grid-template-columns: 1fr; }
+  .learning-gap-list article { align-items: flex-start; flex-direction: column; }
+}
+
 @media (max-width: 850px) {
   .sidebar { height: 100dvh; min-height: 0; overflow: hidden; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
   .primary-nav { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }

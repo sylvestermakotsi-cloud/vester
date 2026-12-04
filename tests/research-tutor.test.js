@@ -26,10 +26,16 @@ test('tutor research mode retrieves private notes and persists only valid source
   const baseUrl = `http://127.0.0.1:${apiPort}`
   const providerRequests = []
   let providerAnswer = 'Photosynthesis stores light energy as chemical energy [Source 1]. [Source 99]'
+  let providerFailureStatus = 0
   const mockAi = createServer(async (req, res) => {
     let body = ''
     for await (const chunk of req) body += chunk
     providerRequests.push(JSON.parse(body))
+    if (providerFailureStatus) {
+      res.writeHead(providerFailureStatus, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'isolated provider failure' }))
+      return
+    }
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({
       choices: [{ message: { content: providerAnswer } }],
@@ -50,6 +56,9 @@ test('tutor research mode retrieves private notes and persists only valid source
       DOCUMENT_STORAGE_PATH: join(directory, 'documents'),
       OPENAI_API_KEY: 'isolated-test-key',
       OPENAI_BASE_URL: `http://127.0.0.1:${aiPort}/v1`,
+      AI_INPUT_USD_PER_MILLION_TOKENS: '2',
+      AI_OUTPUT_USD_PER_MILLION_TOKENS: '8',
+      AI_PRICING_VERSION: 'isolated-test-pricing-v1',
       DOCUMENT_WORKER_INTERVAL_MS: '50',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
@@ -180,6 +189,25 @@ test('tutor research mode retrieves private notes and persists only valid source
     assert.equal(privateSourceResponse.status, 200)
     assert.match((await privateSourceResponse.json()).assistantMessage.content, /could not find a relevant passage/i)
     assert.equal(providerRequests.length, 3, 'Another learner must not retrieve private uploaded notes')
+    const telemetryDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+    const successfulUsage = telemetryDatabase.prepare('SELECT latency_ms, estimated_cost_micros, pricing_version FROM ai_usage ORDER BY created_at LIMIT 1').get()
+    assert.ok(successfulUsage.latency_ms >= 0)
+    assert.ok(successfulUsage.estimated_cost_micros > 0)
+    assert.equal(successfulUsage.pricing_version, 'isolated-test-pricing-v1')
+    telemetryDatabase.close()
+
+    const failureConversation = await request('/conversations', secondCookie, 'POST', {})
+    const failureConversationId = (await failureConversation.json()).conversation.id
+    providerFailureStatus = 503
+    const providerFailure = await request(`/conversations/${failureConversationId}/messages`, secondCookie, 'POST', { content: 'Explain a new topic.' })
+    assert.equal(providerFailure.status, 502)
+    const failureDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'), { readOnly: true })
+    const recordedFailure = failureDatabase.prepare('SELECT purpose, error_status, latency_ms FROM ai_request_failures').get()
+    assert.equal(recordedFailure.purpose, 'conversation')
+    assert.equal(recordedFailure.error_status, 503)
+    assert.ok(recordedFailure.latency_ms >= 0)
+    assert.equal(failureDatabase.prepare('SELECT COUNT(*) AS count FROM ai_request_failures WHERE error_code LIKE ?').get('%Explain a new topic%').count, 0)
+    failureDatabase.close()
   } finally {
     api.kill()
     if (api.exitCode === null) await new Promise((resolve) => api.once('exit', resolve))

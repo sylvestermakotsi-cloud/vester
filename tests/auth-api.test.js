@@ -131,6 +131,27 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.match(account.emailVerificationMessage, /not configured/i)
 
     const sessionCookie = registration.headers.get('set-cookie').split(';', 1)[0]
+    const careerUpdate = await fetch(`${baseUrl}/api/careers/profile`, {
+      method: 'PUT',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ interests: ['science'], skills: ['communication'], goals: ['research'], preferredRegion: 'Nairobi', availability: 'Weekends' }),
+    })
+    assert.equal(careerUpdate.status, 200)
+    const accessibilityUpdate = await fetch(`${baseUrl}/api/accessibility/preferences`, {
+      method: 'PUT',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ high_contrast: true, large_text: true, reduced_motion: true, screen_reader_mode: false, captions_required: true }),
+    })
+    assert.equal(accessibilityUpdate.status, 200)
+    const accessibilityResult = await fetch(`${baseUrl}/api/accessibility/preferences`, { headers: { Cookie: sessionCookie } })
+    assert.equal((await accessibilityResult.json()).preferences.high_contrast, 1)
+    const offlineBundle = await fetch(`${baseUrl}/api/offline/bundles`, {
+      method: 'POST',
+      headers: { Cookie: sessionCookie, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'Test offline revision', items: [{ entityType: 'note', entityId: 'note-1', revision: '1', contentHash: 'testhash' }] }),
+    })
+    assert.equal(offlineBundle.status, 201)
+    assert.equal((await (await fetch(`${baseUrl}/api/offline/bundles`, { headers: { Cookie: sessionCookie } })).json()).bundles.length, 1)
     const apiRequest = async (path, cookie, method = 'GET', body) => {
       try {
         return await fetch(`${baseUrl}/api${path}`, {
@@ -636,7 +657,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '054')
+    assert.equal(superAdminOverview.operations.schemaVersion, '056')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))

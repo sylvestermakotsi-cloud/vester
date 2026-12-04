@@ -20,6 +20,7 @@ import { calculateRewardPeriod } from './rewards-service.js'
 import { educationExperience, resolveEducationPathway } from './vaea-experience.js'
 import { educationTeachingStyle } from './education-teaching-style.js'
 import { createAiProvider } from './ai-provider.js'
+import { aiPricingVersion, estimateAiCostMicros } from './ai-costs.js'
 import { learnerMemoryPromptContext } from './learner-memory.js'
 import { teachingCouncilPrompt } from './teaching-council.js'
 import {
@@ -1153,6 +1154,34 @@ const recordAssessmentMastery = (userId, assessment, score, total, sourceId) => 
     .run(randomUUID(), userId, assessment.subject_id, topic.id, sourceId, score, total, masteryScore)
   return topic
 }
+const recordLearnerErrorPattern = ({ userId, subjectId, topicId, question, selectedAnswer, correctAnswer, sourceId }) => {
+  if (!Number.isInteger(selectedAnswer)) return
+  const normalizedQuestion = String(question || '').normalize('NFKC').toLowerCase()
+    .replace(/[\p{P}\p{S}]+/gu, ' ').replace(/\s+/g, ' ').trim()
+  if (!normalizedQuestion) return
+  const fingerprint = createHash('sha256')
+    .update(`${subjectId || ''}\u001f${topicId || ''}\u001f${normalizedQuestion}`)
+    .digest('hex')
+  const existing = db.prepare(`SELECT id FROM learner_error_patterns
+    WHERE user_id = ? AND question_fingerprint = ?`).get(userId, fingerprint)
+  const answeredCorrectly = Number(selectedAnswer === correctAnswer)
+  if (answeredCorrectly) {
+    if (existing) db.prepare(`UPDATE learner_error_patterns SET latest_answer_correct = 1,
+      status = 'resolved', latest_source_id = ?, last_seen_at = CURRENT_TIMESTAMP WHERE id = ? AND user_id = ?`)
+      .run(sourceId, existing.id, userId)
+    return
+  }
+  db.prepare(`INSERT INTO learner_error_patterns
+    (id, user_id, subject_id, topic_id, question_fingerprint, question_text, wrong_count,
+      latest_answer_correct, status, first_source_id, latest_source_id)
+    VALUES (?, ?, ?, ?, ?, ?, 1, 0, 'active', ?, ?)
+    ON CONFLICT(user_id, question_fingerprint) DO UPDATE SET
+      wrong_count = learner_error_patterns.wrong_count + 1,
+      latest_answer_correct = 0, status = 'active', latest_source_id = excluded.latest_source_id,
+      last_seen_at = CURRENT_TIMESTAMP`)
+    .run(randomUUID(), userId, subjectId || null, topicId || null, fingerprint,
+      String(question).trim().slice(0, 1000), sourceId, sourceId)
+}
 const normalizePracticeAnswerMap = (value, questionCount) => {
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw fail(400, 'Answers must be provided as an object.')
@@ -1257,6 +1286,15 @@ const completePracticeAttempt = (attemptId, actorUserId = null) => {
             Number(selectedAnswer === question.answer),
             typeof question.explanation === 'string' ? question.explanation : '',
           )
+          recordLearnerErrorPattern({
+            userId: attempt.user_id,
+            subjectId: attempt.subject_id,
+            topicId: topic?.id || null,
+            question: question.prompt,
+            selectedAnswer,
+            correctAnswer: question.answer,
+            sourceId: attempt.id,
+          })
         })
         recordAudit(actorUserId, timedOut ? 'assessment.auto_expired_submission' : 'assessment.submitted', 'attempt', attempt.id, {
           score,
@@ -1401,19 +1439,36 @@ const aiRequest = async (messages, options = {}) => {
     const limit = Number(process.env.AI_REQUESTS_PER_MINUTE || 20)
     if (!consumeRateLimit('ai', options.userId, limit, 60_000)) throw fail(429, 'Your AI request limit has been reached. Please wait a minute and try again.')
   }
+  const startedAt = Date.now()
+  const purpose = options.purpose || 'tutoring'
+  const providerName = (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, '')
+  const modelName = process.env.OPENAI_MODEL || 'gpt-6-luna'
   try {
     const result = await createAiProvider(process.env).chat({
       messages,
-      purpose: options.purpose || 'tutoring',
+      purpose,
       json: Boolean(options.json),
     })
     if (options.userId) {
       const usage = result.usage || {}
-      db.prepare('INSERT INTO ai_usage (id, user_id, provider, model, purpose, input_tokens, output_tokens) VALUES (?, ?, ?, ?, ?, ?, ?)')
-        .run(randomUUID(), options.userId, result.provider, result.model, options.purpose || 'tutoring', Number(usage.prompt_tokens) || 0, Number(usage.completion_tokens) || 0)
+      const inputTokens = Number(usage.prompt_tokens) || 0
+      const outputTokens = Number(usage.completion_tokens) || 0
+      db.prepare(`INSERT INTO ai_usage
+        (id, user_id, provider, model, purpose, input_tokens, output_tokens, latency_ms, estimated_cost_micros, pricing_version, fallback_used)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), options.userId, result.provider, result.model, purpose, inputTokens, outputTokens,
+          Math.max(0, Date.now() - startedAt), estimateAiCostMicros({ inputTokens, outputTokens }), aiPricingVersion(), result.fallbackUsed ? 1 : 0)
     }
     return result.content
   } catch (error) {
+    if (options.userId) {
+      db.prepare(`INSERT INTO ai_request_failures
+        (id, user_id, provider, model, purpose, error_code, error_status, latency_ms)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), options.userId, providerName, modelName, purpose,
+          String(error?.code || 'AI_REQUEST_FAILED').slice(0, 80), Number.isInteger(error?.status) ? error.status : null,
+          Math.max(0, Date.now() - startedAt))
+    }
     if (error?.code === 'AI_NOT_CONFIGURED') throw fail(503, 'AI tutoring is not configured yet. Add OPENAI_API_KEY to the server environment and restart it.')
     if (error?.status === 401 || error?.status === 403) throw fail(502, 'The AI provider rejected the API key. Check that the key is correct, active, and has API access.')
     if (error?.status === 429) throw fail(502, 'The AI provider rate limit or usage quota was reached. Check the provider account billing and limits.')
@@ -3157,6 +3212,10 @@ const route = async (req, res) => {
       revenueMinor: db.prepare("SELECT (SELECT COALESCE(SUM(amount_minor), 0) FROM payments WHERE status IN ('succeeded', 'reconciled')) + (SELECT COALESCE(SUM(amount_minor), 0) FROM billing_payments WHERE status='successful') AS total").get().total,
       aiInputTokens: db.prepare('SELECT COALESCE(SUM(input_tokens), 0) AS total FROM ai_usage').get().total,
       aiOutputTokens: db.prepare('SELECT COALESCE(SUM(output_tokens), 0) AS total FROM ai_usage').get().total,
+      aiEstimatedCostMicros: db.prepare('SELECT SUM(estimated_cost_micros) AS total FROM ai_usage').get().total,
+      aiUnpricedCalls: db.prepare('SELECT COUNT(*) AS count FROM ai_usage WHERE estimated_cost_micros IS NULL').get().count,
+      aiFailedCalls: db.prepare('SELECT COUNT(*) AS count FROM ai_request_failures').get().count,
+      aiMeanLatencyMs: Math.round(db.prepare('SELECT COALESCE(AVG(latency_ms), 0) AS mean FROM ai_usage').get().mean),
       suspendedUsers: db.prepare("SELECT COUNT(*) AS count FROM users WHERE account_status = 'suspended'").get().count,
       unverifiedUsers: db.prepare('SELECT COUNT(*) AS count FROM users WHERE email_verified = 0').get().count,
     }
@@ -6983,6 +7042,11 @@ const route = async (req, res) => {
       evidence: db.prepare('SELECT * FROM learner_evidence WHERE user_id = ?').all(user.id),
       digitalTwin: db.prepare('SELECT * FROM learner_digital_twin WHERE user_id = ?').get(user.id) || null,
       memory: db.prepare('SELECT * FROM learner_memory_entries WHERE user_id = ?').all(user.id),
+      learningGapPatterns: db.prepare('SELECT * FROM learner_error_patterns WHERE user_id = ? ORDER BY last_seen_at DESC').all(user.id),
+      learningGapReviews: db.prepare('SELECT * FROM learner_error_pattern_reviews WHERE user_id = ? ORDER BY created_at DESC').all(user.id),
+      careerProfile: db.prepare('SELECT * FROM career_profiles WHERE user_id = ?').get(user.id) || null,
+      accessibilityPreferences: db.prepare('SELECT * FROM learner_accessibility_preferences WHERE user_id = ?').get(user.id) || null,
+      offlineBundles: db.prepare('SELECT id,name,status,manifest_json,size_bytes,created_at,expires_at FROM offline_content_bundles WHERE user_id=? ORDER BY created_at DESC').all(user.id),
       autonomousTasks: db.prepare('SELECT * FROM autonomous_academic_tasks WHERE user_id = ?').all(user.id),
       portfolios: db.prepare('SELECT * FROM learner_portfolios WHERE user_id = ?').all(user.id),
       consents: db.prepare('SELECT * FROM consent_records WHERE user_id = ?').all(user.id),
@@ -9594,6 +9658,245 @@ const route = async (req, res) => {
       questionHistory,
       activities: listLearnerActivities(db, user.id, 20),
     })
+    return
+  }
+  if (path === '/api/learning/gaps' && method === 'GET') {
+    requireRole(user.id, ['student'])
+    const patterns = db.prepare(`SELECT pattern.id, pattern.subject_id, subject.name AS subject_name,
+        topic.name AS topic, pattern.question_text, pattern.wrong_count,
+        pattern.first_source_id, pattern.latest_source_id, pattern.first_seen_at, pattern.last_seen_at,
+        pattern.status
+      FROM learner_error_patterns pattern
+      LEFT JOIN subjects subject ON subject.id = pattern.subject_id
+      LEFT JOIN learning_topics topic ON topic.id = pattern.topic_id
+      WHERE pattern.user_id = ? AND pattern.status = 'active'
+        AND pattern.latest_answer_correct = 0 AND pattern.wrong_count >= 2
+      ORDER BY pattern.wrong_count DESC, pattern.last_seen_at DESC LIMIT 50`).all(user.id)
+    send(res, 200, { patterns, advisoryOnly: true })
+    return
+  }
+  const learnerGapReviewMatch = path.match(/^\/api\/learning\/gaps\/([^/]+)\/review$/)
+  if (learnerGapReviewMatch && method === 'POST') {
+    requireRole(user.id, ['student'])
+    const body = await readBody(req)
+    if (!['confirmed', 'disputed', 'resolved'].includes(body.outcome)) {
+      throw fail(400, 'Choose whether this repeated-error signal is confirmed, disputed, or resolved.')
+    }
+    const pattern = db.prepare(`SELECT id, status FROM learner_error_patterns
+      WHERE id = ? AND user_id = ?`).get(learnerGapReviewMatch[1], user.id)
+    if (!pattern) throw fail(404, 'Learning signal not found.')
+    const note = cleanOptionalString(body.note, 500)
+    db.prepare(`INSERT INTO learner_error_pattern_reviews (id, pattern_id, user_id, outcome, note)
+      VALUES (?, ?, ?, ?, ?)`).run(randomUUID(), pattern.id, user.id, body.outcome, note)
+    const nextStatus = body.outcome === 'confirmed' ? 'active' : body.outcome
+    db.prepare('UPDATE learner_error_patterns SET status = ? WHERE id = ? AND user_id = ?')
+      .run(nextStatus, pattern.id, user.id)
+    recordAudit(user.id, 'learning.error_pattern_reviewed', 'learner_error_pattern', pattern.id, { outcome: body.outcome })
+    send(res, 200, { ok: true, status: nextStatus })
+    return
+  }
+  if (path === '/api/careers/profile' && method === 'GET') {
+    requireRole(user.id, ['student'])
+    const profile = db.prepare('SELECT * FROM career_profiles WHERE user_id = ?').get(user.id)
+    send(res, 200, { profile: profile ? {
+      ...profile,
+      interestsJson: JSON.parse(profile.interests_json || '[]'),
+      skillsJson: JSON.parse(profile.skills_json || '[]'),
+      careerGoalsJson: JSON.parse(profile.career_goals_json || '[]'),
+    } : null })
+    return
+  }
+  if (path === '/api/careers/profile' && method === 'PUT') {
+    requireRole(user.id, ['student'])
+    const body = await readBody(req)
+    const interests = Array.isArray(body.interests) ? body.interests.filter((item) => typeof item === 'string').slice(0, 30).map((item) => cleanString(item, 120)) : []
+    const skills = Array.isArray(body.skills) ? body.skills.filter((item) => typeof item === 'string').slice(0, 50).map((item) => cleanString(item, 120)) : []
+    const goals = Array.isArray(body.goals) ? body.goals.filter((item) => typeof item === 'string').slice(0, 30).map((item) => cleanString(item, 180)) : []
+    db.prepare(`INSERT INTO career_profiles
+      (id, user_id, interests_json, skills_json, preferred_region, career_goals_json, availability)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        interests_json=excluded.interests_json, skills_json=excluded.skills_json,
+        preferred_region=excluded.preferred_region, career_goals_json=excluded.career_goals_json,
+        availability=excluded.availability, updated_at=CURRENT_TIMESTAMP`)
+      .run(randomUUID(), user.id, JSON.stringify(interests), JSON.stringify(skills),
+        cleanOptionalString(body.preferredRegion, 120), JSON.stringify(goals), cleanOptionalString(body.availability, 120))
+    recordAudit(user.id, 'career.profile_updated', 'career_profile', user.id)
+    send(res, 200, { ok: true })
+    return
+  }
+  if (path === '/api/careers/opportunities' && method === 'GET') {
+    requireRole(user.id, ['student'])
+    const institutionIds = membershipsFor(user.id).filter((membership) => membership.role === 'student').map((membership) => membership.institution_id)
+    const opportunities = institutionIds.length
+      ? db.prepare(`SELECT * FROM career_opportunities
+        WHERE status='published' AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+          AND (institution_id IS NULL OR institution_id IN (${institutionIds.map(() => '?').join(',')}))
+        ORDER BY created_at DESC LIMIT 100`).all(...institutionIds)
+      : db.prepare(`SELECT * FROM career_opportunities
+        WHERE status='published' AND institution_id IS NULL
+          AND (expires_at IS NULL OR expires_at > CURRENT_TIMESTAMP)
+        ORDER BY created_at DESC LIMIT 100`).all()
+    send(res, 200, { opportunities })
+    return
+  }
+  if (path === '/api/careers/opportunities' && method === 'POST') {
+    const body = await readBody(req)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    if (institutionId) requireRole(user.id, institutionAdminRoles, institutionId)
+    else requireRole(user.id, ['super_admin'])
+    const title = cleanString(body.title, 180)
+    const organization = cleanString(body.organization, 180)
+    const type = typeof body.type === 'string' && ['internship','job','scholarship','programme','volunteer'].includes(body.type) ? body.type : ''
+    if (!title || !organization || !type) throw fail(400, 'Opportunity title, organization and type are required.')
+    const id = randomUUID()
+    db.prepare(`INSERT INTO career_opportunities
+      (id, institution_id, title, organization, opportunity_type, location, description, source_url, source_name, expires_at, verified_at, status, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?)`)
+      .run(id, institutionId || null, title, organization, type, cleanOptionalString(body.location, 180),
+        cleanOptionalString(body.description, 5000), cleanOptionalString(body.sourceUrl, 1000), cleanOptionalString(body.sourceName, 180),
+        typeof body.expiresAt === 'string' ? cleanOptionalString(body.expiresAt, 40) || null : null,
+        new Date().toISOString(), user.id)
+    recordAudit(user.id, 'career.opportunity_published', 'career_opportunity', id, { institutionId: institutionId || null })
+    send(res, 201, { opportunity: db.prepare('SELECT * FROM career_opportunities WHERE id = ?').get(id) })
+    return
+  }
+  if (path === '/api/teacher/workload' && method === 'GET') {
+    requireRole(user.id, ['teacher','lecturer','tutor'])
+    const classes = db.prepare(`SELECT c.id FROM institution_classes c
+      JOIN institution_memberships m ON m.institution_id=c.institution_id AND m.user_id=c.teacher_user_id
+      WHERE c.teacher_user_id=?`).all(user.id)
+    const learners = new Set(classes.flatMap((item) => classRosterFor(item.id).map((student) => student.student_user_id))).size
+    const submissions = db.prepare(`SELECT COUNT(*) AS count
+      FROM assignment_submissions submission
+      JOIN assignments assignment ON assignment.id=submission.assignment_id
+      JOIN institution_classes c ON c.id=assignment.class_id
+      WHERE c.teacher_user_id=? AND submission.submitted_at IS NOT NULL AND submission.score IS NULL`).get(user.id).count
+    const upcoming = db.prepare(`SELECT COUNT(*) AS count FROM institution_online_classes
+      WHERE class_id IN (SELECT id FROM institution_classes WHERE teacher_user_id=?)
+        AND started_at IS NULL AND ended_at IS NULL AND starts_at >= CURRENT_TIMESTAMP`).get(user.id).count
+    const workloadScore = Math.min(100, classes.length * 8 + learners * 1.5 + submissions * 2 + upcoming * 4)
+    send(res, 200, { workload: { assignedClasses: classes.length, learners, submissionsToMark: submissions, upcomingSessions: upcoming, workloadScore: Math.round(workloadScore), advisory: 'This is an explanatory workload summary, not a performance score or employee ranking.' } })
+    return
+  }
+  if (path === '/api/accessibility/preferences' && method === 'GET') {
+    const preferences = db.prepare('SELECT * FROM learner_accessibility_preferences WHERE user_id=?').get(user.id)
+    send(res, 200, { preferences: preferences || { high_contrast:0,reduced_motion:0,large_text:0,screen_reader_mode:0,captions_required:0 } })
+    return
+  }
+  if (path === '/api/accessibility/preferences' && method === 'PUT') {
+    const body = await readBody(req)
+    const fields = ['high_contrast','reduced_motion','large_text','screen_reader_mode','captions_required']
+    const values = fields.map((field) => typeof body[field] === 'boolean' ? Number(body[field]) : 0)
+    db.prepare(`INSERT INTO learner_accessibility_preferences
+      (user_id, high_contrast, reduced_motion, large_text, screen_reader_mode, captions_required)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET high_contrast=excluded.high_contrast,reduced_motion=excluded.reduced_motion,
+        large_text=excluded.large_text,screen_reader_mode=excluded.screen_reader_mode,captions_required=excluded.captions_required,
+        updated_at=CURRENT_TIMESTAMP`).run(user.id,...values)
+    send(res, 200, { ok:true })
+    return
+  }
+  if (path === '/api/offline/bundles' && method === 'GET') {
+    send(res, 200, { bundles: db.prepare('SELECT * FROM offline_content_bundles WHERE user_id=? ORDER BY created_at DESC LIMIT 50').all(user.id) })
+    return
+  }
+  if (path === '/api/offline/bundles' && method === 'POST') {
+    const body = await readBody(req)
+    const name = cleanString(body.name, 180)
+    const items = Array.isArray(body.items) ? body.items.filter((item) => item && typeof item.entityType === 'string' && typeof item.entityId === 'string').slice(0,100) : []
+    if (!items.length) throw fail(400, 'Choose at least one offline content item.')
+    const id = randomUUID()
+    const manifest = JSON.stringify({ items: items.map((item) => ({ entityType:item.entityType, entityId:item.entityId, revision:String(item.revision || '1') })) })
+    db.prepare(`INSERT INTO offline_content_bundles (id,user_id,institution_id,name,status,manifest_json,size_bytes)
+      VALUES (?, ?, ?, ?, 'ready', ?, ?)`).run(id,user.id,typeof body.institutionId === 'string'?body.institutionId:null,name,manifest,Buffer.byteLength(manifest))
+    const insertItem=db.prepare(`INSERT INTO offline_content_bundle_items (id,bundle_id,entity_type,entity_id,content_hash,revision) VALUES (?, ?, ?, ?, ?, ?)`)
+    for(const item of items) insertItem.run(randomUUID(),id,cleanString(item.entityType,80),cleanString(item.entityId,180),cleanString(item.contentHash || '',64),String(item.revision || '1'))
+    recordAudit(user.id,'offline.bundle_created','offline_content_bundle',id,{ itemCount:items.length })
+    send(res,201,{ bundle:db.prepare('SELECT * FROM offline_content_bundles WHERE id=?').get(id) })
+    return
+  }
+  if (path === '/api/curriculum/coverage' && method === 'GET') {
+    const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
+    const classId = cleanOptionalString(url.searchParams.get('classId'), 180)
+    if (!institutionId || !classId) throw fail(400, 'Choose an institution and class.')
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    const records = db.prepare(`SELECT coverage.*, outcome.code AS outcome_code, outcome.title AS outcome_title
+      FROM curriculum_coverage_records coverage
+      JOIN curriculum_learning_outcomes outcome ON outcome.id=coverage.outcome_id
+      JOIN institution_classes c ON c.id=coverage.class_id
+      WHERE coverage.institution_id=? AND coverage.class_id=?
+      ORDER BY outcome.code`).all(institutionId, classId)
+    send(res, 200, { records })
+    return
+  }
+  if (path === '/api/curriculum/coverage' && method === 'POST') {
+    requireRole(user.id, ['teacher','lecturer','tutor'])
+    const body = await readBody(req)
+    const institutionId = cleanString(body.institutionId, 180)
+    const classId = cleanString(body.classId, 180)
+    const outcomeId = cleanString(body.outcomeId, 180)
+    const classRow = db.prepare('SELECT * FROM institution_classes WHERE id=? AND institution_id=?').get(classId, institutionId)
+    if (!classRow || classRow.teacher_user_id !== user.id) throw fail(403, 'Only the assigned teacher can update this class coverage.')
+    if (!db.prepare('SELECT id FROM curriculum_learning_outcomes WHERE id=?').get(outcomeId)) throw fail(404, 'Curriculum outcome not found.')
+    const coverageStatus = typeof body.coverageStatus === 'string' && ['planned','taught','assessed','evidence_recorded','complete'].includes(body.coverageStatus) ? body.coverageStatus : 'planned'
+    db.prepare(`INSERT INTO curriculum_coverage_records
+      (id,institution_id,class_id,outcome_id,teaching_recorded,assessment_recorded,evidence_recorded,source_id,coverage_status,recorded_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(class_id,outcome_id) DO UPDATE SET
+        teaching_recorded=excluded.teaching_recorded, assessment_recorded=excluded.assessment_recorded,
+        evidence_recorded=excluded.evidence_recorded, source_id=excluded.source_id,
+        coverage_status=excluded.coverage_status, recorded_by=excluded.recorded_by, updated_at=CURRENT_TIMESTAMP`)
+      .run(randomUUID(),institutionId,classId,outcomeId,body.teachingRecorded ? 1 : 0,body.assessmentRecorded ? 1 : 0,
+        body.evidenceRecorded ? 1 : 0,cleanOptionalString(body.sourceId,180)||null,coverageStatus,user.id)
+    recordAudit(user.id,'curriculum.coverage_updated','curriculum_coverage',classId,{ institutionId,outcomeId,coverageStatus })
+    send(res, 200, { ok:true })
+    return
+  }
+  if (path === '/api/integrations' && method === 'GET') {
+    const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
+    if (!institutionId) throw fail(400, 'Choose an institution.')
+    requireRole(user.id, institutionAdminRoles, institutionId)
+    send(res, 200, { integrations: db.prepare(`SELECT id,institution_id,integration_type,name,status,created_at,updated_at
+      FROM external_integrations WHERE institution_id=? ORDER BY updated_at DESC`).all(institutionId) })
+    return
+  }
+  if (path === '/api/integrations' && method === 'POST') {
+    const body = await readBody(req)
+    const institutionId = cleanString(body.institutionId,180)
+    requireRole(user.id,institutionAdminRoles,institutionId)
+    const integrationType = typeof body.integrationType==='string' && ['lti','sis','calendar','csv','webhook'].includes(body.integrationType) ? body.integrationType : ''
+    if (!integrationType) throw fail(400,'Choose a supported integration type.')
+    const name=cleanString(body.name,180)
+    const id=randomUUID()
+    db.prepare(`INSERT INTO external_integrations
+      (id,institution_id,integration_type,name,status,configuration_json,created_by)
+      VALUES (?, ?, ?, ?, 'draft', ?, ?)`)
+      .run(id,institutionId,integrationType,name,JSON.stringify(body.configuration && typeof body.configuration==='object'?body.configuration:{}),user.id)
+    recordAudit(user.id,'integration.created','external_integration',id,{ institutionId,integrationType })
+    send(res,201,{ integration:db.prepare('SELECT * FROM external_integrations WHERE id=?').get(id) })
+    return
+  }
+  if (path === '/api/ai/evaluations' && method === 'GET') {
+    requireRole(user.id,['super_admin'])
+    send(res,200,{ evaluations:db.prepare('SELECT * FROM ai_response_evaluations ORDER BY created_at DESC LIMIT 100').all() })
+    return
+  }
+  if (path === '/api/ai/evaluations' && method === 'POST') {
+    requireRole(user.id,['super_admin','administrator','teacher','lecturer','tutor'])
+    const body=await readBody(req)
+    const allowedStatus=(value)=>typeof value==='string'&&['pending','pass','fail','needs_review'].includes(value)?value:'pending'
+    const id=randomUUID()
+    db.prepare(`INSERT INTO ai_response_evaluations
+      (id,evaluator_user_id,subject,education_level,purpose,prompt_hash,response_hash,grounded,
+       accuracy_status,age_appropriateness_status,policy_status,reviewer_notes,model,reviewed_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id,user.id,cleanOptionalString(body.subject,180),cleanOptionalString(body.educationLevel,120),cleanOptionalString(body.purpose,80),
+        cleanString(body.promptHash,64),cleanString(body.responseHash,64),typeof body.grounded==='boolean'?Number(body.grounded):null,
+        allowedStatus(body.accuracyStatus),allowedStatus(body.ageAppropriatenessStatus),allowedStatus(body.policyStatus),
+        cleanOptionalString(body.reviewerNotes,2000),cleanOptionalString(body.model,80),new Date().toISOString())
+    recordAudit(user.id,'ai.response_evaluation_recorded','ai_response_evaluation',id,{ purpose:cleanOptionalString(body.purpose,80) })
+    send(res,201,{ evaluation:db.prepare('SELECT * FROM ai_response_evaluations WHERE id=?').get(id) })
     return
   }
   if (path === '/api/learning/plan' && method === 'GET') {
