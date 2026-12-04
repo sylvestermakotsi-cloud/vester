@@ -1,8 +1,8 @@
 {
   "name": "university-tutor-ai",
   "version": "1.0.0",
-  "description": "A personalized university tutor desktop companion and learning workspace.",
-  "author": "University Tutor AI",
+  "description": "A personalized AI learning workspace for schools and learners at every education level.",
+  "author": "Vester Tutor AI",
   "private": true,
   "type": "module",
   "main": "desktop/main.cjs",
@@ -60,7 +60,7 @@
   },
   "build": {
     "appId": "com.universitytutor.ai",
-    "productName": "University Tutor AI",
+    "productName": "Vester Tutor AI",
     "directories": {
       "output": "release"
     },

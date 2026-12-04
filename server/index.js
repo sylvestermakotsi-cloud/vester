@@ -221,7 +221,7 @@ const billingPaymentReference = () => `VST-${Date.now().toString(36).toUpperCase
 const createReceiptPdf = (receipt, payment, account, category) => {
   const escapePdf = (value) => String(value).replace(/[\\()]/g, (match) => `\\${match}`)
   const lines = [
-    'VESTER UNIVERSITY TUTOR AI',
+    'VESTER TUTOR AI',
     `Payment receipt: ${receipt.receipt_number}`,
     `Payment reference: ${payment.payment_reference}`,
     `Student: ${account.student_name || account.student_email}`,
@@ -1479,7 +1479,7 @@ const userEducationTeachingStyle = (user) => {
     ? db.prepare('SELECT education_sector FROM institutions WHERE id = ?').get(experience.institutionId)
     : null
   return educationTeachingStyle({
-    educationSector: institution?.education_sector || context?.education_level || user.education_sector,
+    educationSector: context?.education_level || institution?.education_sector || user.education_sector,
     pathway: experience.pathway,
     academicLevel: context?.grade_or_cohort || user.academic_level,
   })
@@ -9683,7 +9683,7 @@ const server = createServer(async (req, res) => {
 })
 
 const logServerStart = () => {
-  console.log(`University Tutor AI API listening on http://localhost:${port}`)
+  console.log(`Vester Tutor AI API listening on http://localhost:${port}`)
   console.log(`AI provider: ${process.env.OPENAI_API_KEY ? 'configured' : 'not configured (set OPENAI_API_KEY)'}`)
 }
 const subscriptionMaintenance = () => {
@@ -9798,11 +9798,11 @@ server.on('error', async (error) => {
       const health = await response.json()
       if (response.ok && health.ok === true && typeof health.aiConfigured === 'boolean') {
         if (health.features?.communityChat !== true || health.features?.superAdminSchoolProvisioning !== true) {
-          console.error(`An older University Tutor AI API is using port ${port}. Stop that server and restart with "npm run dev" so current endpoints and database migrations load.`)
+          console.error(`An older Vester Tutor AI API is using port ${port}. Stop that server and restart with "npm run dev" so current endpoints and database migrations load.`)
           process.exitCode = 1
           return
         }
-        console.log(`A compatible University Tutor AI API is already running on port ${port}.`)
+        console.log(`A compatible Vester Tutor AI API is already running on port ${port}.`)
         console.log('npm run dev starts both the website and API; do not start a second API with npm run server.')
         return
       }

@@ -89,6 +89,11 @@ test('tutor research mode retrieves private notes and persists only valid source
     database.prepare(`UPDATE subscription_entitlements SET state = 'TRIAL_ACTIVE',
       trial_started_at = ?, trial_ends_at = ? WHERE user_id = ?`)
       .run(new Date().toISOString(), new Date(Date.now() + 60 * 60 * 1000).toISOString(), account.user.id)
+    database.prepare("UPDATE users SET academic_level = 'Class 4' WHERE id = ?").run(account.user.id)
+    database.prepare(`INSERT INTO learner_education_contexts
+      (id, user_id, institution_id, education_pathway, institution_type, education_level, source)
+      VALUES ('primary-context', ?, 'default-tutor-community', 'cbe', 'primary_school', 'primary', 'profile')`)
+      .run(account.user.id)
     database.close()
 
     const upload = await fetch(`${baseUrl}/api/documents`, {
@@ -144,6 +149,8 @@ test('tutor research mode retrieves private notes and persists only valid source
     assert.match(answer, /photosynthesis-notes\.txt, passage 1/)
     assert.doesNotMatch(answer, /\[Source 99\]/)
     assert.match(providerRequests[2].messages[0].content, /Photosynthesis is the process/)
+    assert.match(providerRequests[2].messages[0].content, /Education level: primary school/)
+    assert.match(providerRequests[2].messages[0].content, /Class 4/)
 
     const recovered = await request(`/conversations/${conversationId}`, cookie)
     assert.equal(recovered.status, 200)

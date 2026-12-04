@@ -5,7 +5,7 @@ import { educationTeachingStyle } from '../server/education-teaching-style.js'
 test('adapts explanations for early childhood, primary, and secondary learners', () => {
   const early = educationTeachingStyle({ educationSector: 'early_childhood', academicLevel: 'Kindergarten' })
   const primary = educationTeachingStyle({ educationSector: 'primary', pathway: 'cbe', academicLevel: 'Class 4' })
-  const secondary = educationTeachingStyle({ educationSector: 'secondary', academicLevel: 'Form 2' })
+  const secondary = educationTeachingStyle({ educationSector: 'secondary', pathway: 'cbe', academicLevel: 'Form 2' })
 
   assert.match(early, /play-based examples/)
   assert.match(primary, /Class 4/)

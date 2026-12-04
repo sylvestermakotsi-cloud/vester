@@ -260,7 +260,7 @@ function createTray() {
   const image = nativeImage.createFromPath(iconPath)
   if (image.isEmpty()) throw new Error(`Could not load the desktop tray PNG. Make sure npm run build copied public/tutor-tray.png into dist: ${iconPath}`)
   tray = new Tray(image.resize({ width: 16, height: 16 }))
-  tray.setToolTip('University Tutor AI')
+  tray.setToolTip('Vester Tutor AI')
   tray.on('double-click', () => openMainWindow())
   syncTrayMenu()
 }
@@ -650,7 +650,7 @@ if (!hasInstanceLock) {
       screen.on('display-added', handleScreenChange)
       screen.on('display-removed', handleScreenChange)
     } catch (error) {
-      console.error('Could not start University Tutor AI:', error)
+      console.error('Could not start Vester Tutor AI:', error)
       dialog.showErrorBox('Could not start Tutor AI', error instanceof Error ? error.message : String(error))
       isQuitting = true
       apiProcess?.kill()

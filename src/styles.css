@@ -101,7 +101,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .icon-btn { display: inline-grid; place-items: center; color: var(--muted); background: transparent; border: 0; width: 30px; height: 30px; border-radius: 7px; padding: 0; transition: background .15s, color .15s; }
 .icon-btn:hover { background: var(--surface-soft); color: var(--text); }
 .logout-btn { width: 27px; height: 27px; }
-.mobile-signout { display: none; }
+.logout-label { display: none; }
 .main-panel { margin-left: 253px; width: calc(100% - 253px); min-width: 0; min-height: 100vh; }
 .topbar { height: 58px; position: sticky; z-index: 10; top: 0; background: color-mix(in srgb, var(--surface) 93%, transparent); backdrop-filter: blur(12px); border-bottom: 1px solid var(--line); display: flex; align-items: center; justify-content: space-between; padding: 0 34px; }
 .topbar-title, .topbar-actions, .breadcrumb { display: flex; align-items: center; }
@@ -1589,9 +1589,6 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .mobile-backdrop { display: block; position: fixed; inset: 0; z-index: 19; border: 0; background: #1f20374d; }
   .main-panel { margin-left: 0; width: 100%; }
   .mobile-menu { display: inline-grid; margin-right: 6px; }
-  .mobile-signout { position: absolute; top: 50%; right: calc(12px + env(safe-area-inset-right)); z-index: 1; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 0 9px; transform: translateY(-50%); border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--accent-red); font-size: 12px; font-weight: 700; }
-  .topbar-actions { padding-right: 78px; }
-  .topbar-actions > .avatar-small { display: none; }
   .topbar { height: 55px; padding: 0 17px; }
   .topbar-actions { gap: 8px; }
   .page-scroll { max-height: calc(100vh - 55px); }
@@ -6355,3 +6352,13 @@ body, .app-shell, .main-panel { background: var(--app); }
 [data-theme='dark'] .auth-main-page .auth-card-wrap .auth-form label { color: #f4f5fb; }
 [data-theme='dark'] .auth-main-page .auth-card-wrap .welcome-card > p,
 [data-theme='dark'] .auth-main-page .auth-card-wrap .auth-form > p { color: #c4c8d4; }
+
+@media (max-width: 850px) {
+  .sidebar { height: 100dvh; min-height: 0; overflow: hidden; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .primary-nav { min-height: 0; flex: 1 1 auto; overflow-y: auto; overscroll-behavior: contain; }
+  .sidebar-bottom { flex: 0 0 auto; margin-top: 0; }
+  .study-tip { display: none; }
+  .profile-menu { margin-top: 0; padding: 10px 3px 3px; }
+  .logout-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 76px; height: 38px; padding: 0 8px; border: 1px solid var(--line); color: var(--accent-red); font-size: 12px; font-weight: 700; }
+  .logout-label { display: inline; }
+}

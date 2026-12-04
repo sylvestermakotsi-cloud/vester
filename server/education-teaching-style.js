@@ -38,20 +38,22 @@ export function educationTeachingStyle({ educationSector = '', pathway = '', aca
   const educationPathway = String(pathway).trim().toLowerCase()
   const selectedStyle = sector === 'early_childhood'
     ? teachingStyles.early_childhood
-    : sector === 'primary' || ['cbe', 'legacy_8_4_4'].includes(educationPathway)
+    : sector === 'primary'
       ? teachingStyles.primary
       : sector === 'secondary'
         ? teachingStyles.secondary
-        : sector === 'technical_vocational' || educationPathway === 'tvet'
-          ? teachingStyles.tvet
-          : sector === 'postgraduate'
-            ? teachingStyles.postgraduate
-            : ['college', 'polytechnic', 'university'].includes(sector)
-              || ['college', 'polytechnic', 'university'].includes(educationPathway)
-              ? teachingStyles.higher_ed
-              : ['professional', 'adult_continuing'].includes(sector) || educationPathway === 'lifelong'
-                ? teachingStyles.professional
-                : teachingStyles.independent
+        : ['cbe', 'legacy_8_4_4'].includes(educationPathway)
+          ? teachingStyles.primary
+          : sector === 'technical_vocational' || educationPathway === 'tvet'
+            ? teachingStyles.tvet
+            : sector === 'postgraduate'
+              ? teachingStyles.postgraduate
+              : ['college', 'polytechnic', 'university'].includes(sector)
+                || ['college', 'polytechnic', 'university'].includes(educationPathway)
+                ? teachingStyles.higher_ed
+                : ['professional', 'adult_continuing'].includes(sector) || educationPathway === 'lifelong'
+                  ? teachingStyles.professional
+                  : teachingStyles.independent
   const level = typeof academicLevel === 'string' ? academicLevel.trim() : ''
   return `Education level: ${selectedStyle.label}${level ? `; learner's class, year, or academic level: ${level}` : ''}. ${selectedStyle.guidance} Calibrate depth to this stated context, not stereotypes; preserve accuracy and respect, and increase or reduce detail when the learner asks.`
 }

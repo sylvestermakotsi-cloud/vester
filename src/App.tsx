@@ -1044,7 +1044,7 @@ function App() {
       <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
         <div className="sidebar-brand">
           <div className="brand-mark"><GraduationCap size={21} strokeWidth={2.2} /></div>
-          <div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
+          <div className="brand-copy"><strong>Vester<span> Tutor AI</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
           <button className="icon-btn sidebar-close" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
         <button className="workspace-picker" onClick={() => navigate('settings')} title="Edit your education and programme">
@@ -1087,13 +1087,12 @@ function App() {
           <div className="profile-menu">
             <div className={`avatar ${user.profileImageData ? 'avatar-photo' : ''}`}>{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</div>
             <div className="profile-identity"><strong>{user.displayName || 'Your profile'}</strong><span>{portalRoles.find((item) => item.value === activeRole)?.label || 'Personal account'}</span></div>
-            <button className="icon-btn logout-btn" onClick={() => signOut(true, user.displayName || 'friend')} title="Sign out"><LogOut size={16} /></button>
+            <button className="icon-btn logout-btn" onClick={() => signOut(true, user.displayName || 'friend')} title="Sign out"><LogOut size={16} /><span className="logout-label">Sign out</span></button>
           </div>
         </div>
       </aside>
       <main className="main-panel">
         <header className="topbar">
-          <button className="mobile-signout" onClick={() => signOut(true, user.displayName || 'friend')} aria-label="Sign out" title="Sign out"><LogOut size={17} /><span>Sign out</span></button>
           <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
           <div className="topbar-actions">{!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="searchbox"><Search size={16} /><input placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Need a hand? Try the AI tutor or update your preferences in Settings.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
         </header>
@@ -1199,7 +1198,7 @@ function App() {
           {page === 'class-cats' && !restrictedAiPage && <ClassCatsPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} />}
           {page === 'finance' && (activeRole === 'super_admin' ? <SuperAdminPage section="finance" /> : <FinancePage role={activeRole} memberships={memberships} onError={notify} />)}
           {page === 'settings' && (activeRole === 'super_admin' ? <SuperAdminPage section="config" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : <SettingsPage user={user} role={activeRole} aiConfigured={aiConfigured} onAiConfiguredChange={setAiConfigured} onError={notify} onSave={async (updates) => { const result = await API<{ user: User }>('/profile', request('PATCH', updates)); setUser(result.user); const access = await refreshAccess(); if (!access.learningAccess.teacherLinkRequired || access.learningAccess.teacherLinked) await refreshData(access.premiumAccess !== false); else { setDashboard(null); setSubjects([]); setAttempts([]); setMastery([]) } notify('Your preferences have been saved.', 'success') }} />)}
-        </div><footer className="page-footer"><span>Built for curious minds.</span><span>University Tutor AI <i>·</i> Learn a little more every day</span></footer></div>
+        </div><footer className="page-footer"><span>Built for curious minds.</span><span>Vester Tutor AI <i>·</i> Learn a little more every day</span></footer></div>
       </main>
       {modal && <Modal onClose={() => setModal(null)}><CreateForm kind={modal} subjects={subjects} onCancel={() => setModal(null)} onSave={async (data) => {
         try {
@@ -1270,7 +1269,7 @@ function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: '
     await onSubmit(email, password, screen === 'register' ? 'register' : 'login', name, role)
   }
   return <div className="auth-page auth-main-page">
-    <header className="auth-header"><div className="sidebar-brand"><div className="brand-mark"><GraduationCap size={21} /></div><div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div></div><button className="auth-header-link" onClick={() => setScreen(screen === 'login' ? 'register' : 'login')}>{screen === 'login' ? 'New here? Create an account' : 'Already learning with us? Sign in'} <ArrowRight size={15} /></button></header>
+    <header className="auth-header"><div className="sidebar-brand"><div className="brand-mark"><GraduationCap size={21} /></div><div className="brand-copy"><strong>Vester<span> Tutor AI</span></strong><small>YOUR LEARNING, ELEVATED</small></div></div><button className="auth-header-link" onClick={() => setScreen(screen === 'login' ? 'register' : 'login')}>{screen === 'login' ? 'New here? Create an account' : 'Already learning with us? Sign in'} <ArrowRight size={15} /></button></header>
     <div className="auth-layout">
       <section className="auth-story" aria-label="A look at learning with Vester">
         <div className="auth-story-slides">
@@ -1279,7 +1278,7 @@ function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: '
           </div>)}
         </div>
         <div className="auth-story-shade" />
-        <div className="auth-story-topline"><span className="auth-story-live-dot" /> YOUR PERSONAL UNIVERSITY TUTOR</div>
+        <div className="auth-story-topline"><span className="auth-story-live-dot" /> YOUR PERSONAL LEARNING GUIDE</div>
         <div className="auth-story-copy" aria-live="polite">
           <span className="auth-story-label">{authStories[activeStory].label}</span>
           <h1>{authStories[activeStory].heading}</h1>
@@ -1297,7 +1296,7 @@ function AuthScreen({ screen, setScreen, error, onSubmit, loading }: { screen: '
           <form className="welcome-card auth-form" onSubmit={submit}><button type="button" className="back-link" onClick={() => setScreen('welcome')}><ArrowLeft size={14} /> Back</button><div className="welcome-icon"><GraduationCap size={22} /></div><span className="eyebrow">{screen === 'register' ? 'YOUR NEXT CHAPTER STARTS HERE' : 'GOOD TO HAVE YOU BACK'}</span><h2>{screen === 'register' ? <>Your learning space<br />starts right here.</> : <>Pick up where<br />you left off.</>}</h2><p>{screen === 'register' ? 'Create an account to make your own personal tutor experience.' : 'Sign in to continue your learning journey.'}</p>{(localError || error) && <div className="form-alert" role="alert">{localError || error}</div>}{screen === 'register' && <><label>Your name<input value={name} onChange={(e) => setName(e.target.value)} placeholder="How should we call you?" autoComplete="name" /></label><label>What is your role?<select value={role} onChange={(e) => setRole(e.target.value)}><option value="student">Student</option><option value="teacher">Teacher / lecturer</option><option value="parent">Parent / guardian</option></select></label></>}<label>Email address<input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@university.edu" autoComplete="email" /></label><label>Password<input type="password" required minLength={screen === 'register' ? MIN_PASSWORD_LENGTH : 1} value={password} onChange={(e) => setPassword(e.target.value)} placeholder={screen === 'register' ? 'At least 12 characters' : 'Your password'} autoComplete={screen === 'register' ? 'new-password' : 'current-password'} /></label><button className="button-primary button-full" type="submit" disabled={loading}>{loading ? <span className="button-spinner" /> : <>{screen === 'register' ? 'Create your account' : 'Sign in'} <ArrowRight size={17} /></>}</button><p className="switch-auth">{screen === 'register' ? 'Already have an account?' : 'New to Tutor AI?'} <button type="button" onClick={() => setScreen(screen === 'register' ? 'login' : 'register')}>{screen === 'register' ? 'Sign in' : 'Create one'}</button></p><span className="security-note"><ShieldCheck size={14} /> Your details stay private and secure</span></form>}
         {screen === 'login' && <a className="switch-auth" href="/forgot-password">Forgot your password?</a>}
       </section>
-    </div><div className="auth-footer"><span>© 2026 University Tutor AI</span><span>Thoughtful learning, designed around you</span></div>
+    </div><div className="auth-footer"><span>© 2026 Vester Tutor AI</span><span>Thoughtful learning, designed around you</span></div>
   </div>
 }
 
@@ -1356,9 +1355,9 @@ function AuthLinkPage({ mode }: { mode: 'verify' | 'reset' | 'forgot' }) {
   }
   return <div className="auth-page">
     <header className="auth-header">
-      <a className="sidebar-brand" href="/" aria-label="University Tutor AI home">
+      <a className="sidebar-brand" href="/" aria-label="Vester Tutor AI home">
         <div className="brand-mark"><GraduationCap size={21} /></div>
-        <div className="brand-copy"><strong>tutor<span>ai</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
+        <div className="brand-copy"><strong>Vester<span> Tutor AI</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
       </a>
     </header>
     <main className="auth-token-layout">

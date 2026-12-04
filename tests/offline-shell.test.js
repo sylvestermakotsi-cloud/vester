@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 
 const mainSource = await readFile(new URL('../src/main.tsx', import.meta.url), 'utf8')
+const indexSource = await readFile(new URL('../index.html', import.meta.url), 'utf8')
 const workerSource = await readFile(new URL('../public/service-worker.js', import.meta.url), 'utf8')
 
 function createWorkerHarness(fetchImpl) {
@@ -60,6 +61,12 @@ test('registers the offline shell only in production at the Vite base path', () 
   assert.match(mainSource, /appEnvironment = \(import\.meta as ImportMeta & \{ env: \{ PROD: boolean; BASE_URL: string \} \}\)\.env/)
   assert.match(mainSource, /\.register\(`\$\{appEnvironment\.BASE_URL\}service-worker\.js`\)/)
   assert.match(mainSource, /\.catch\(\(\) => \{\}\)/)
+})
+
+test('publishes the Vester Tutor AI name and search/browser favicon', () => {
+  assert.match(indexSource, /<title>Vester Tutor AI<\/title>/)
+  assert.match(indexSource, /<meta name="application-name" content="Vester Tutor AI"/)
+  assert.match(indexSource, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/)
 })
 
 test('caches the unauthenticated shell and same-origin versioned static assets only', async () => {
