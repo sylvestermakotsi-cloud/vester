@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowDown, Bell, Brain, Check, CheckCheck, FilePlus2, Headphones, MessageCircle, Mic, MicOff, MoreHorizontal,
-  Phone, Plus, Search, Send, UserPlus, Users, Video, VideoOff, Volume2, VolumeX, X,
+  Phone, Plus, Search, Send, Trash2, UserPlus, Users, Video, VideoOff, Volume2, VolumeX, X,
 } from 'lucide-react'
 
 type ChatApi = <T,>(path: string, init?: RequestInit) => Promise<T>
@@ -23,7 +23,7 @@ const roleName = (role?: string) => ['teacher', 'lecturer', 'tutor'].includes(ro
 const initials = (name: string) => name.split(/\s+/).slice(0, 2).map((part) => part[0] || '').join('').toUpperCase() || 'S'
 const clockTime = (date: string) => new Date(date).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
 
-export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: string; onError: (message: string) => void }) {
+export function ChatPage({ api, userId, onError, showNotification }: { api: ChatApi; userId: string; onError: (message: string) => void; showNotification: (title: string, options: NotificationOptions) => Promise<void> }) {
   const [rooms, setRooms] = useState<ChatRoom[]>([])
   const [people, setPeople] = useState<ChatPerson[]>([])
   const [activeRoomId, setActiveRoomId] = useState('')
@@ -134,18 +134,11 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
           playNotificationSound()
           if ('Notification' in window && Notification.permission === 'granted' && document.hidden) {
             incomingRooms.forEach((room) => {
-              try {
-                const notification = new Notification(room.last_sender_name || 'New message', {
+                void showNotification(room.last_sender_name || 'New message', {
                   body: room.preview || 'You have a new chat message.',
-                })
-                notification.onclick = () => {
-                  window.focus()
-                  setActiveRoomId(room.id)
-                  notification.close()
-                }
-              } catch (reason) {
-                onError(reason instanceof Error ? reason.message : 'Could not show a desktop chat notification.')
-              }
+                  tag: `chat-${room.id}`,
+                  data: { page: 'chats', roomId: room.id },
+                }).catch((reason) => onError(reason instanceof Error ? reason.message : 'Could not show a chat notification.'))
             })
           }
         }
@@ -302,6 +295,15 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
     event.preventDefault()
     void submitMessage()
   }
+  const deleteMessage = async (message: ChatMessage) => {
+    try {
+      await api(`/chat/rooms/${activeRoomId}/messages/${message.id}`, { method: 'DELETE' })
+      setMessages((current) => current.filter((item) => item.id !== message.id))
+      void loadRooms()
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : 'Could not remove this message.')
+    }
+  }
 
   const addPeopleToChat = async () => {
     if (!activeRoomId || !selectedPeople.length || chatModalMode !== 'add') return
@@ -423,7 +425,6 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
       try {
         const result = await api<{ signals: CallSignal[] }>(`/chat/rooms/${callRoomId}/signals?after=${signalCursor.current}`)
         for (const item of result.signals) {
-          signalCursor.current = Math.max(signalCursor.current, item.id)
           const connection = setupPeer(callRoomId, item.sender_id, false)
           if (item.type === 'offer') {
             await connection.setRemoteDescription(item.payload as RTCSessionDescriptionInit)
@@ -445,6 +446,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
             peerConnections.current.delete(item.sender_id)
             setRemoteStreams((current) => { const next = { ...current }; delete next[item.sender_id]; return next })
           }
+          signalCursor.current = Math.max(signalCursor.current, item.id)
         }
       } catch (reason) {
         if (active) onError(reason instanceof Error ? reason.message : 'The group call connection was interrupted.')
@@ -662,7 +664,7 @@ export function ChatPage({ api, userId, onError }: { api: ChatApi; userId: strin
                 <div className="chat-bubble">
                   {message.content && <p>{message.content}</p>}
                   {message.attachment_id && <ChatAttachment message={message} />}
-                  <small>{clockTime(message.created_at)} {mine && (() => {
+                  <small>{clockTime(message.created_at)} {mine && <button className="chat-message-delete" onClick={() => void deleteMessage(message)} aria-label="Delete message" title="Delete message"><Trash2 size={12} /></button>} {mine && (() => {
                     const readCount = message.read_count || 0
                     const recipientCount = message.recipient_count || 0
                     const allRead = recipientCount > 0 && readCount >= recipientCount

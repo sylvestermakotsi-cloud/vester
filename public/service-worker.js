@@ -52,6 +52,23 @@ self.addEventListener('activate', (event) => {
   })())
 })
 
+self.addEventListener('notificationclick', (event) => {
+  const page = ['chats', 'timetable'].includes(event.notification.data?.page) ? event.notification.data.page : 'dashboard'
+  event.notification.close()
+  event.waitUntil((async () => {
+    const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    for (const client of windows) {
+      if (new URL(client.url).origin !== self.location.origin) continue
+      client.postMessage({ type: 'NAVIGATE', page })
+      await client.focus()
+      return
+    }
+    const target = new URL(self.registration.scope)
+    target.searchParams.set('page', page)
+    await self.clients.openWindow(target.href)
+  })())
+})
+
 self.addEventListener('fetch', (event) => {
   const request = event.request
   if (request.method !== 'GET') return

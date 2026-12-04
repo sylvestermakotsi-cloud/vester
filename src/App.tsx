@@ -409,7 +409,10 @@ function App() {
   const [checking, setChecking] = useState(true)
   const [authScreen, setAuthScreen] = useState<'welcome' | 'login' | 'register'>('login')
   const [authError, setAuthError] = useState('')
-  const [page, setPage] = useState('dashboard')
+  const [page, setPage] = useState(() => {
+    const requestedPage = new URLSearchParams(window.location.search).get('page')
+    return requestedPage === 'chats' || requestedPage === 'timetable' ? requestedPage : 'dashboard'
+  })
   const pageScrollRef = useRef<HTMLDivElement>(null)
   const [mobileNav, setMobileNav] = useState(false)
   const [darkMode, setDarkMode] = useState(localStorage.getItem('tutor-theme') === 'dark')
@@ -462,6 +465,17 @@ function App() {
       behavior: window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth',
     })
   }, [page, activeRole])
+  useEffect(() => {
+    if (!('serviceWorker' in navigator)) return
+    const handleNotificationNavigation = (event: MessageEvent<{ type?: string; page?: string }>) => {
+      if (event.data?.type === 'NAVIGATE' && ['chats', 'timetable'].includes(event.data.page || '')) {
+        setPage(event.data.page as string)
+        setMobileNav(false)
+      }
+    }
+    navigator.serviceWorker.addEventListener('message', handleNotificationNavigation)
+    return () => navigator.serviceWorker.removeEventListener('message', handleNotificationNavigation)
+  }, [])
 
   useEffect(() => {
     if (!user || !['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole)
@@ -522,6 +536,28 @@ function App() {
       return
     }
     finish()
+  }, [])
+  const showSystemNotification = useCallback(async (title: string, options: NotificationOptions) => {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return
+    if ('serviceWorker' in navigator) {
+      try {
+        const registration = await navigator.serviceWorker.getRegistration()
+        if (registration) {
+          await registration.showNotification(title, options)
+          return
+        }
+      } catch {
+        // Fall back to the page notification API where service-worker notifications are unavailable.
+      }
+    }
+    const notification = new Notification(title, options)
+    notification.onclick = () => {
+      window.focus()
+      if (options.data?.page && ['chats', 'timetable'].includes(options.data.page)) {
+        window.location.search = `?page=${encodeURIComponent(options.data.page)}`
+      }
+      notification.close()
+    }
   }, [])
   useEffect(() => () => {
     if (sessionAnimationTimer.current !== null) window.clearTimeout(sessionAnimationTimer.current)
@@ -924,16 +960,12 @@ function App() {
           : `${entry.title}${entry.subject_name ? ` · ${entry.subject_name}` : ''} starts ${minutes <= 1 ? 'now' : `in ${minutes} minutes`}.`
         notify(detail)
         if ('Notification' in window && Notification.permission === 'granted') {
-          const notification = new Notification(entry.entry_type === 'rest' ? 'Time for a break' : 'Your class is coming up', {
+          void showSystemNotification(entry.entry_type === 'rest' ? 'Time for a break' : 'Your class is coming up', {
             body: detail,
             tag: key,
             icon: '/robot.svg',
+            data: { page: 'timetable' },
           })
-          notification.onclick = () => {
-            window.focus()
-            navigate('timetable')
-            notification.close()
-          }
         }
       }
       if (firedReminders.current.size > 200) firedReminders.current.clear()
@@ -941,7 +973,7 @@ function App() {
     checkReminders()
     const timer = window.setInterval(checkReminders, 15_000)
     return () => window.clearInterval(timer)
-  }, [user, timetable, remindersEnabled, notify])
+  }, [user, timetable, remindersEnabled, notify, showSystemNotification])
 
   const handleAuth = async (email: string, password: string, mode: 'login' | 'register', displayName = '', role = 'student') => {
     setLoading(true)
@@ -1061,6 +1093,7 @@ function App() {
       </aside>
       <main className="main-panel">
         <header className="topbar">
+          <button className="mobile-signout" onClick={() => signOut(true, user.displayName || 'friend')} aria-label="Sign out" title="Sign out"><LogOut size={17} /><span>Sign out</span></button>
           <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
           <div className="topbar-actions">{!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="searchbox"><Search size={16} /><input placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Need a hand? Try the AI tutor or update your preferences in Settings.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
         </header>
@@ -1107,7 +1140,7 @@ function App() {
           {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
           {page === 'tutor' && !institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && !restrictedAiPage && <TutorPage user={user} conversations={conversations} subjects={subjects} onRefresh={refreshData} onError={notify} />}
-          {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <Suspense fallback={<LazyPageFallback label="Loading class chats…" />}><ChatPage api={API} userId={user.id} onError={notify} /></Suspense>)}
+          {page === 'chats' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && (studentChatDisabled ? <section className="panel chat-restriction-notice"><ShieldAlert size={20} /><div><span className="eyebrow">STUDENT CHAT RESTRICTED</span><h2>Chat is disabled by your institution</h2><p>Your institution administrator has temporarily turned off student chat. Contact your school if you need access restored.</p></div></section> : <Suspense fallback={<LazyPageFallback label="Loading class chats…" />}><ChatPage api={API} userId={user.id} onError={notify} showNotification={showSystemNotification} /></Suspense>)}
           {page === 'subjects' && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <SubjectsPage subjects={subjects} onAdd={() => setModal('subject')} onDelete={async (id) => { try { await API(`/subjects/${id}`, request('DELETE')); await refreshData(); notify('Subject removed.', 'success') } catch (e) { notify((e as Error).message, 'error') } }} />)}
           {page === 'exams' && !restrictedAiPage && (activeRole === 'super_admin' ? <SuperAdminPage section="academic" /> : institutionAdminRoles.includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : activeRole === 'student' && <ExamsPage subjects={subjects} assessments={assessments} onGenerate={() => setModal('exam')} onRefresh={refreshData} onError={notify} />)}
           {page === 'notes' && (activeRole === 'super_admin' ? <SuperAdminPage section="audit" /> : institutionAdminRoles.includes(activeRole) ? <InstitutionPage onError={notify} /> : activeRole === 'student' && <NotesPage notes={notes} documents={documents} search={search} onCreate={() => setModal('note')} onRefresh={refreshData} onError={notify} />)}
@@ -2646,8 +2679,10 @@ function OnlineClassesPage({ isTeacher, onNotify }: { isTeacher: boolean; onNoti
   </>
 }
 
-type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
-type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; status: string; submitted_at?: string; updated_at: string; latest_review_feedback?: string | null; latest_review_decision?: string | null; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
+type TimedCatSummary = { id: string; class_id: string; title: string; subject: string; topic: string; instructions: string; duration_minutes: number; opens_at: string; archived_at?: string | null; class_name: string; assigned_students?: number; completed_attempts?: number; average_score?: number; state?: string; attempt_id?: string; started_at?: string; submitted_at?: string; score?: number; total?: number }
+type LearnerPortfolioEntry = { id: string; title: string; description: string; reflection: string; prototype_html?: string; status: string; submitted_at?: string; updated_at: string; latest_review_feedback?: string | null; latest_review_decision?: string | null; owner_name?: string; is_owner?: number; assets?: LearningAsset[]; collaborators?: Array<{ user_id: string; display_name: string; email: string; status: string }> }
+type PortfolioDraft = { title: string; description: string; reflection: string; prototypeHtml: string }
+const portfolioPreviewDocument = (source: string) => `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; media-src data: blob:; connect-src 'none'; form-action 'none'; base-uri 'none'; frame-src 'none'"></head><body>${source}</body></html>`
 type AssignmentItem = { id: string; class_id: string; class_name: string; title: string; instructions: string; assignment_type: string; due_at?: string; time_limit_minutes?: number | null; max_score: number; status: string; submission_status?: string; submission_reason?: 'manual' | 'time_expired' | null; submitted_at?: string; score?: number; feedback?: string; submission_content?: string; submission_started_at?: string; submission_expires_at?: string | null; attachments?: LearningAsset[]; submission_attachments?: LearningAsset[] }
 type AssignmentRubricCriterion = { id: string; name: string; description: string; maxPoints: number }
 type AssignmentRubric = { id: string; assignment_id: string; criteria: AssignmentRubricCriterion[] }
@@ -2747,12 +2782,13 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [uploadingImageFor, setUploadingImageFor] = useState<number | null>(null)
   const [activeAttemptId, setActiveAttemptId] = useState('')
   const [loading, setLoading] = useState(true)
+  const [showArchivedCats, setShowArchivedCats] = useState(false)
   const load = async () => {
     try {
       if (isTeacher) {
         const [classResult, assessmentResult, questionResult, appealResult] = await Promise.all([
           API<{ classes: InstitutionClass[] }>('/teacher/classes'),
-          API<{ assessments: TimedCatSummary[] }>('/teacher/class-cats'),
+          API<{ assessments: TimedCatSummary[] }>(`/teacher/class-cats${showArchivedCats ? '?includeArchived=1' : ''}`),
           API<{ questions: ReusableCatQuestion[] }>('/assessment-questions'),
           API<{ appeals: CatAppeal[] }>('/assessment-appeals'),
         ])
@@ -2774,7 +2810,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       setError(reason instanceof Error ? reason.message : 'Could not load class CATs.')
     } finally { setLoading(false) }
   }
-  useEffect(() => { void load() }, [isTeacher])
+  useEffect(() => { void load() }, [isTeacher, showArchivedCats])
   const createCat = async (event: FormEvent) => {
     event.preventDefault()
     try {
@@ -2877,6 +2913,16 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       setError(reason instanceof Error ? reason.message : 'Could not submit this appeal.')
     }
   }
+  const setCatArchived = async (assessment: TimedCatSummary) => {
+    const archived = !assessment.archived_at
+    if (archived && !window.confirm(`Archive “${assessment.title}”? Submitted results will be preserved.`)) return
+    try {
+      await API(`/class-cats/${assessment.id}/archive`, request('PATCH', { archived }))
+      await load()
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this CAT.')
+    }
+  }
   if (activeAttemptId) return <TimedCatAttempt attemptId={activeAttemptId} onDone={() => { setActiveAttemptId(''); void load() }} />
   return <><PageHeading eyebrow="TIMED CLASS ASSESSMENTS" title="Class CATs" description={isTeacher ? 'Create and review timed assessments for learners on your assigned rosters.' : 'Your teacher’s timed CATs appear here. Answers save automatically and each CAT is marked when time ends.'} />
     {error && <div className="form-alert" role="alert">{error}</div>}
@@ -2909,8 +2955,8 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
         <div className="cat-author-actions"><Button type="button" variant="secondary" disabled={questions.length >= 30} onClick={() => setQuestions((current) => [...current, newCatQuestion()])}>Add a question <Plus size={14} /></Button>{questions.length > 3 && <Button type="button" variant="quiet" onClick={() => setQuestions((current) => current.slice(0, -1))}>Remove last question</Button>}<Button type="submit">Create timed CAT <ClipboardCheck size={14} /></Button></div>
       </form> : <div className="connection-hint">An institution administrator will assign classes before you can author a CAT.</div>}
     </section>}
-    <section className="panel cat-list-panel"><div className="panel-heading"><div><span className="eyebrow">{isTeacher ? 'CLASS ASSESSMENTS' : 'YOUR ASSESSMENTS'}</span><h3>{isTeacher ? 'CAT results' : 'Available CATs'}</h3></div><ClipboardCheck size={18} /></div>
-      {loading ? <div className="connection-hint">Loading CATs...</div> : assessments.length ? assessments.map((assessment) => <article className="cat-list-row" key={assessment.id}><div><strong>{assessment.title}</strong><small>{assessment.class_name} · {assessment.subject || assessment.topic} · {assessment.duration_minutes} min · opens {new Date(assessment.opens_at).toLocaleString()}</small>{isTeacher ? <small>{assessment.completed_attempts}/{assessment.assigned_students} submitted · class average {assessment.average_score}%</small> : <small>{assessment.state === 'completed' ? `Marked: ${assessment.score}/${assessment.total}` : assessment.state === 'in_progress' ? 'In progress · resume any time before the timer ends' : assessment.state === 'upcoming' ? 'Not open yet' : 'Ready when you are'}</small>}{assessment.instructions && <p>{assessment.instructions}</p>}</div>{isTeacher ? <Button variant="secondary" onClick={() => void loadCatReview(assessment.id)}>Review attempts <ArrowRight size={14} /></Button> : <Button disabled={assessment.state === 'upcoming' || assessment.state === 'completed'} onClick={() => void startCat(assessment.id)}>{assessment.state === 'in_progress' ? 'Resume CAT' : 'Start CAT'} <ArrowRight size={14} /></Button>}</article>) : <EmptyState icon={<ClipboardCheck size={19} />} title="No class CATs yet" text={isTeacher ? 'Create a timed CAT for one of your assigned classes.' : 'Your teacher has not assigned a timed CAT yet.'} />}
+    <section className="panel cat-list-panel"><div className="panel-heading"><div><span className="eyebrow">{isTeacher ? 'CLASS ASSESSMENTS' : 'YOUR ASSESSMENTS'}</span><h3>{isTeacher ? 'CAT results' : 'Available CATs'}</h3></div>{isTeacher ? <Button variant="secondary" onClick={() => setShowArchivedCats((current) => !current)}>{showArchivedCats ? 'Hide archived' : 'Show archived'}</Button> : <ClipboardCheck size={18} />}</div>
+      {loading ? <div className="connection-hint">Loading CATs...</div> : assessments.length ? assessments.map((assessment) => <article className="cat-list-row" key={assessment.id}><div><strong>{assessment.title}{assessment.archived_at ? ' · Archived' : ''}</strong><small>{assessment.class_name} · {assessment.subject || assessment.topic} · {assessment.duration_minutes} min · opens {new Date(assessment.opens_at).toLocaleString()}</small>{isTeacher ? <small>{assessment.completed_attempts}/{assessment.assigned_students} submitted · class average {assessment.average_score}%</small> : <small>{assessment.state === 'completed' ? `Marked: ${assessment.score}/${assessment.total}` : assessment.state === 'in_progress' ? 'In progress · resume any time before the timer ends' : assessment.state === 'upcoming' ? 'Not open yet' : 'Ready when you are'}</small>}{assessment.instructions && <p>{assessment.instructions}</p>}</div>{isTeacher ? <div className="cat-row-actions"><Button variant="secondary" onClick={() => void loadCatReview(assessment.id)}>Review attempts <ArrowRight size={14} /></Button><Button variant="quiet" onClick={() => void setCatArchived(assessment)}>{assessment.archived_at ? 'Restore' : 'Archive'}</Button></div> : <Button disabled={assessment.state === 'upcoming' || assessment.state === 'completed'} onClick={() => void startCat(assessment.id)}>{assessment.state === 'in_progress' ? 'Resume CAT' : 'Start CAT'} <ArrowRight size={14} /></Button>}</article>) : <EmptyState icon={<ClipboardCheck size={19} />} title={showArchivedCats ? 'No archived CATs' : 'No class CATs yet'} text={isTeacher ? 'Create a timed CAT for one of your assigned classes.' : 'Your teacher has not assigned a timed CAT yet.'} />}
     </section>
     {isTeacher && reviewAssessmentId && <section className="panel cat-list-panel">
       <div className="panel-heading"><div><span className="eyebrow">INDIVIDUAL REVIEW</span><h3>Learner attempts</h3></div><ShieldCheck size={18} /></div>
@@ -4979,8 +5025,13 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
   const [title, setTitle] = useState('')
   const [description, setDescription] = useState('')
   const [reflection, setReflection] = useState('')
+  const [prototypeHtml, setPrototypeHtml] = useState('')
+  const [researchQuestion, setResearchQuestion] = useState('')
+  const [researchAnswer, setResearchAnswer] = useState('')
+  const [researching, setResearching] = useState(false)
   const [institutionId, setInstitutionId] = useState(() => memberships.find((item) => item.role === 'student')?.institution_id || '')
   const [revisionDrafts, setRevisionDrafts] = useState<Record<string, { title: string; description: string; reflection: string }>>({})
+  const [portfolioDrafts, setPortfolioDrafts] = useState<Record<string, PortfolioDraft>>({})
   const [assets, setAssets] = useState<LearningAsset[]>([])
   const [inviteEmails, setInviteEmails] = useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
@@ -5001,6 +5052,12 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
     } finally { setLoading(false) }
   }
   useEffect(() => { void load() }, [])
+  useEffect(() => {
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === 'visible') void load()
+    }, 8000)
+    return () => window.clearInterval(timer)
+  }, [])
   const uploadFiles = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files || [])
     event.target.value = ''
@@ -5021,10 +5078,11 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
     if (!title.trim() || saving) return
     setSaving(true)
     try {
-      await API('/portfolios', request('POST', { title, description, reflection, institutionId: institutionId || undefined, assetIds: assets.map((asset) => asset.id), submit: publish }))
+      await API('/portfolios', request('POST', { title, description, reflection, prototypeHtml, institutionId: institutionId || undefined, assetIds: assets.map((asset) => asset.id), submit: publish }))
       setTitle('')
       setDescription('')
       setReflection('')
+      setPrototypeHtml('')
       setAssets([])
       await load()
       onError(publish ? 'Project evidence submitted to your portfolio.' : 'Project evidence saved as a draft.', 'success')
@@ -5058,6 +5116,38 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
       onError('Revised project evidence was resubmitted for teacher review.', 'success')
     } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not resubmit this project.', 'error') }
   }
+  const researchWithAi = async () => {
+    if (!researchQuestion.trim() || researching) return
+    setResearching(true)
+    try {
+      const result = await API<{ answer: string }>('/companion/answer', request('POST', { question: researchQuestion.trim() }))
+      setResearchAnswer(result.answer)
+    } catch (reason) {
+      onError(reason instanceof Error ? reason.message : 'Could not research this question.', 'error')
+    } finally { setResearching(false) }
+  }
+  const savePortfolioChanges = async (entry: LearnerPortfolioEntry) => {
+    const changes = portfolioDrafts[entry.id]
+    if (!changes) return
+    try {
+      await API(`/portfolios/${entry.id}`, request('PATCH', changes))
+      setPortfolioDrafts((current) => { const next = { ...current }; delete next[entry.id]; return next })
+      await load()
+      onError('Shared project changes saved.', 'success')
+    } catch (reason) { onError(reason instanceof Error ? reason.message : 'Could not save shared project changes.', 'error') }
+  }
+  const updatePortfolioDraft = (entry: LearnerPortfolioEntry, field: keyof PortfolioDraft, value: string) => {
+    setPortfolioDrafts((current) => ({
+      ...current,
+      [entry.id]: {
+        title: current[entry.id]?.title ?? entry.title,
+        description: current[entry.id]?.description ?? entry.description,
+        reflection: current[entry.id]?.reflection ?? entry.reflection,
+        prototypeHtml: current[entry.id]?.prototypeHtml ?? entry.prototype_html ?? '',
+        [field]: value,
+      },
+    }))
+  }
   return <>
     <PageHeading eyebrow="PROJECTS & RESEARCH" title="Project portfolio" description="Capture project work and reflect on what you learned. Entries are saved to your learner portfolio; they do not automatically change grades or official academic records." />
     <section className="panel project-entry-panel">
@@ -5066,6 +5156,9 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
         <label>Project title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="e.g. Renewable energy field study" /></label>
         <label>What did you work on?<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Describe the question, project, methods, or contribution." /></label>
         <label>Reflection<textarea maxLength={10000} value={reflection} onChange={(event) => setReflection(event.target.value)} placeholder="What did you learn? What would you improve next time?" /></label>
+        <section className="portfolio-research-tools"><label>Research question<input maxLength={1000} value={researchQuestion} onChange={(event) => setResearchQuestion(event.target.value)} placeholder="What do you need to investigate?" /></label><Button type="button" variant="secondary" disabled={!researchQuestion.trim() || researching} onClick={() => void researchWithAi()}>{researching ? 'Researching…' : 'Research with AI'} <Brain size={14} /></Button>{researchAnswer && <div className="portfolio-research-answer"><p>{researchAnswer}</p><Button type="button" variant="quiet" onClick={() => setDescription((current) => `${current}${current ? '\n\n' : ''}AI research notes:\n${researchAnswer}`)}>Add research to description <ArrowRight size={13} /></Button></div>}</section>
+        <label>Website prototype HTML<textarea className="portfolio-code-editor" maxLength={50000} value={prototypeHtml} onChange={(event) => setPrototypeHtml(event.target.value)} placeholder="Paste or write a self-contained HTML/CSS/JavaScript prototype to preview it." /></label>
+        {prototypeHtml.trim() && <div className="portfolio-preview"><div className="portfolio-preview-heading"><strong>Live preview</strong><span>Isolated from your account and network</span></div><iframe title="Website prototype preview" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={portfolioPreviewDocument(prototypeHtml)} /></div>}
         {memberships.some((item) => item.role === 'student') && <label>Institution for teacher review<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}><option value="">Keep this portfolio private</option>{memberships.filter((item) => item.role === 'student').map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>}
         <div className="project-upload-controls"><label>Upload files, photos, or videos<input type="file" multiple accept=".pdf,.docx,.pptx,.txt,.md,.csv,.jpg,.jpeg,.png,.webp,.mp4,.mov,.webm" onChange={(event) => void uploadFiles(event)} /></label><label>Take a photo<input type="file" accept="image/*" capture="environment" onChange={(event) => void uploadFiles(event)} /></label></div>
         {assets.length > 0 && <div className="portfolio-asset-grid">{assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span><button type="button" onClick={() => setAssets((current) => current.filter((item) => item.id !== asset.id))}>Remove</button></div>)}</div>}
@@ -5080,6 +5173,7 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
         <div><h4>{entry.title}{entry.owner_name && !entry.is_owner ? ` · shared by ${entry.owner_name}` : ''}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}
           {entry.assets?.length ? <div className="portfolio-asset-grid">{entry.assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span></div>)}</div> : null}
           {entry.collaborators?.length ? <div className="portfolio-collaborators"><strong>Collaborators</strong>{entry.collaborators.map((person) => <span key={person.user_id}>{person.display_name || person.email} · {person.status}</span>)}</div> : null}
+          {entry.collaborators?.some((person) => person.status === 'accepted') && <details className="portfolio-shared-editor"><summary>Edit shared project</summary><label>Project title<input maxLength={180} value={portfolioDrafts[entry.id]?.title ?? entry.title} onChange={(event) => updatePortfolioDraft(entry, 'title', event.target.value)} /></label><label>Project description<textarea maxLength={4000} value={portfolioDrafts[entry.id]?.description ?? entry.description} onChange={(event) => updatePortfolioDraft(entry, 'description', event.target.value)} /></label><label>Reflection<textarea maxLength={10000} value={portfolioDrafts[entry.id]?.reflection ?? entry.reflection} onChange={(event) => updatePortfolioDraft(entry, 'reflection', event.target.value)} /></label><label>Website prototype HTML<textarea className="portfolio-code-editor" maxLength={50000} value={portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? ''} onChange={(event) => updatePortfolioDraft(entry, 'prototypeHtml', event.target.value)} /></label>{(portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? '').trim() && <div className="portfolio-preview"><div className="portfolio-preview-heading"><strong>Live preview</strong><span>Isolated from your account and network</span></div><iframe title={`${entry.title} website prototype preview`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={portfolioPreviewDocument(portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? '')} /></div>}<Button type="button" disabled={!portfolioDrafts[entry.id]} onClick={() => void savePortfolioChanges(entry)}>Save shared changes <Check size={14} /></Button></details>}
               {entry.latest_review_feedback && <p className="connection-hint"><strong>Teacher feedback:</strong> {entry.latest_review_feedback}</p>}
               {entry.status === 'needs_revision' && entry.is_owner === 1 && <div className="workflow-student-submit">
                 <label>Revise title<input maxLength={180} value={revisionDrafts[entry.id]?.title ?? entry.title} onChange={(event) => setRevisionDrafts((current) => ({ ...current, [entry.id]: { title: event.target.value, description: current[entry.id]?.description ?? entry.description, reflection: current[entry.id]?.reflection ?? entry.reflection } }))} /></label>

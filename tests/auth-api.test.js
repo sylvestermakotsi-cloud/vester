@@ -455,6 +455,9 @@ test('auth routes, video search, and SPA links work without optional providers',
     })
     assert.equal(unsupportedSync.status, 400)
     assert.match((await unsupportedSync.json()).error, /online-only/i)
+    assert.equal((await apiRequest(`/tasks/${studyTask.id}`, classmate.cookie, 'DELETE')).status, 404)
+    assert.equal((await apiRequest(`/tasks/${studyTask.id}`, sessionCookie, 'DELETE')).status, 200)
+    assert.equal((await (await apiRequest('/tasks', sessionCookie)).json()).tasks.some(({ id }) => id === studyTask.id), false)
     assert.equal((await apiRequest('/intelligence/profile', sessionCookie)).status, 200)
     assert.equal((await apiRequest('/privacy/export', sessionCookie)).status, 200)
     const classmateContext = await apiRequest('/companion/context', classmate.cookie)
@@ -633,7 +636,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '049')
+    assert.equal(superAdminOverview.operations.schemaVersion, '054')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -988,6 +991,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     const portfolioResponse = await apiRequest('/portfolios', sessionCookie, 'POST', {
       title: 'Solar prototype',
       description: 'A collaborative classroom project.',
+      prototypeHtml: '<h1>Solar energy</h1>',
       assetIds: [portfolioImage.id],
       submit: true,
     })
@@ -1003,6 +1007,16 @@ test('auth routes, video search, and SPA links work without optional providers',
     const sharedPortfolio = (await sharedPortfolios.json()).portfolios.find((item) => item.id === portfolio.id)
     assert.equal(sharedPortfolio.is_owner, 0)
     assert.equal(sharedPortfolio.assets[0].id, portfolioImage.id)
+    assert.equal(sharedPortfolio.prototype_html, '<h1>Solar energy</h1>')
+    const collaboratorUpdate = await apiRequest(`/portfolios/${portfolio.id}`, classmate.cookie, 'PATCH', {
+      description: 'Updated together by the project team.',
+      prototypeHtml: '<h1>Solar energy prototype</h1><button>Run</button>',
+    })
+    assert.equal(collaboratorUpdate.status, 200)
+    const ownerPortfolio = (await (await apiRequest('/portfolios', sessionCookie)).json()).portfolios.find((item) => item.id === portfolio.id)
+    assert.equal(ownerPortfolio.description, 'Updated together by the project team.')
+    assert.equal(ownerPortfolio.prototype_html, '<h1>Solar energy prototype</h1><button>Run</button>')
+    assert.equal((await apiRequest(`/portfolios/${portfolio.id}`, unlinkedStudent.cookie, 'PATCH', { prototypeHtml: '<h1>Not authorized</h1>' })).status, 403)
     assert.equal((await apiRequest(`/learning-assets/${portfolioImage.id}`, classmate.cookie)).status, 200)
     assert.equal((await apiRequest(`/learning-assets/${portfolioImage.id}`, unlinkedStudent.cookie)).status, 403)
     const monthlyBills = await apiRequest(`/super-admin/monthly-bills?institutionId=${institutionId}`, platformAdmin.cookie)
@@ -1308,6 +1322,11 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(sharedFile.status, 200)
     assert.equal(await sharedFile.text(), '%PDF-1.4 chat attachment')
     assert.equal((await apiRequest(`/chat/attachments/${attachmentMessage.attachment_id}`, parent.cookie)).status, 403)
+    const removableMessageResponse = await apiRequest(`/chat/rooms/${directRoom.id}/messages`, sessionCookie, 'POST', { content: 'Remove this message after sending.' })
+    const removableMessageId = (await removableMessageResponse.json()).message.id
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/messages/${removableMessageId}`, teacher.cookie, 'DELETE')).status, 403)
+    assert.equal((await apiRequest(`/chat/rooms/${directRoom.id}/messages/${removableMessageId}`, sessionCookie, 'DELETE')).status, 200)
+    assert.equal((await (await apiRequest(`/chat/rooms/${directRoom.id}/messages?after=0`, teacher.cookie)).json()).messages.some((message) => message.id === removableMessageId), false)
     const groupRoomResponse = await apiRequest('/chat/rooms', teacher.cookie, 'POST', {
       memberIds: [account.user.id, classmate.user.id],
       title: 'Math study group',
@@ -1496,6 +1515,8 @@ test('auth routes, video search, and SPA links work without optional providers',
     const attemptId = startedCatPayload.attempt.id
     assert.equal('form_json' in startedCatPayload.attempt, false)
     assert.equal('answer' in startedCatPayload.attempt, false)
+    const activeCatArchive = await apiRequest(`/class-cats/${catId}/archive`, teacher.cookie, 'PATCH', { archived: true })
+    assert.equal(activeCatArchive.status, 409)
     const activeCat = await apiRequest(`/class-cat-attempts/${attemptId}`, sessionCookie)
     const activeCatPayload = await activeCat.json()
     assert.equal(activeCatPayload.assessment.questions.length, 3)
@@ -1604,6 +1625,13 @@ test('auth routes, video search, and SPA links work without optional providers',
     const duplicateSubmit = await apiRequest(`/class-cat-attempts/${attemptId}/submit`, sessionCookie, 'POST')
     assert.equal(duplicateSubmit.status, 200)
     assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie).then((response) => response.json())).assessments[0].completed_attempts, 1)
+    assert.equal((await apiRequest(`/class-cats/${catId}/archive`, teacher.cookie, 'PATCH', { archived: true })).status, 200)
+    assert.equal((await apiRequest('/student/class-cats', sessionCookie).then((response) => response.json())).assessments.some((assessment) => assessment.id === catId), false)
+    assert.equal((await apiRequest('/teacher/class-cats', teacher.cookie).then((response) => response.json())).assessments.some((assessment) => assessment.id === catId), false)
+    const archivedCatList = await apiRequest('/teacher/class-cats?includeArchived=1', teacher.cookie)
+    assert.ok((await archivedCatList.json()).assessments.some((assessment) => assessment.id === catId && assessment.archived_at))
+    assert.equal((await apiRequest(`/class-cats/${catId}/archive`, teacher.cookie, 'PATCH', { archived: false })).status, 200)
+    assert.equal((await apiRequest('/student/class-cats', sessionCookie).then((response) => response.json())).assessments.some((assessment) => assessment.id === catId), true)
     const eventDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
     assert.throws(
       () => eventDatabase.prepare('UPDATE assessment_attempt_events SET details_json = ? WHERE attempt_id = ? AND sequence_no = 1').run('{}', attemptId),

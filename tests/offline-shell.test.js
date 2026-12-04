@@ -9,6 +9,7 @@ const workerSource = await readFile(new URL('../public/service-worker.js', impor
 function createWorkerHarness(fetchImpl) {
   const listeners = new Map()
   const entries = new Map()
+  const openedWindows = []
   const cache = {
     async match(key) {
       return entries.get(typeof key === 'string' ? key : key.url)
@@ -39,7 +40,11 @@ function createWorkerHarness(fetchImpl) {
     self: {
       location: { origin: 'https://app.test' },
       registration: { scope: 'https://app.test/' },
-      clients: { claim: async () => {} },
+      clients: {
+        claim: async () => {},
+        matchAll: async () => [],
+        openWindow: async (url) => { openedWindows.push(url) },
+      },
       skipWaiting: async () => {},
       addEventListener(name, callback) {
         listeners.set(name, callback)
@@ -47,7 +52,7 @@ function createWorkerHarness(fetchImpl) {
     },
   }
   vm.runInNewContext(workerSource, context)
-  return { entries, listeners }
+  return { entries, listeners, openedWindows }
 }
 
 test('registers the offline shell only in production at the Vite base path', () => {
@@ -119,4 +124,15 @@ test('explicitly bypasses API requests, including authenticated student data', (
   assert.equal(intercepted, false)
   assert.equal(networkCalls, 0)
   assert.equal(entries.size, 0)
+})
+
+test('notification clicks open the app on the relevant page', async () => {
+  const { listeners, openedWindows } = createWorkerHarness(async () => new Response())
+  let clickWork
+  listeners.get('notificationclick')({
+    notification: { data: { page: 'chats' }, close() {} },
+    waitUntil(promise) { clickWork = promise },
+  })
+  await clickWork
+  assert.equal(new URL(openedWindows[0]).searchParams.get('page'), 'chats')
 })
