@@ -96,11 +96,18 @@ test('verified reward deposits, student award requests, and finance-approved pay
     assert.equal(ready, true, `API did not become ready: ${serverOutput}`)
     database = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
 
-    const apiRequest = (path, cookie, method = 'GET', body) => fetch(`${baseUrl}/api${path}`, {
-      method,
-      headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    })
+    const apiRequest = async (path, cookie, method = 'GET', body) => {
+      try {
+        return await fetch(`${baseUrl}/api${path}`, {
+          method,
+          headers: { Cookie: cookie, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          signal: AbortSignal.timeout(15000),
+        })
+      } catch (error) {
+        throw new Error(`${method} /api${path} failed: ${error.message}`)
+      }
+    }
     const registerUser = async (email) => {
       const response = await apiRequest('/auth/register', '', 'POST', { email, password: 'secure-test-password', displayName: email })
       assert.equal(response.status, 201)
@@ -108,10 +115,12 @@ test('verified reward deposits, student award requests, and finance-approved pay
       return { id: payload.user.id, cookie: response.headers.get('set-cookie').split(';', 1)[0] }
     }
     const teacher = await registerUser('reward-teacher@example.test')
+    const subjectTeacher = await registerUser('reward-subject-teacher@example.test')
     const finance = await registerUser('reward-finance@example.test')
     const student = await registerUser('reward-student@example.test')
     const institutionId = 'default-tutor-community'
     database.prepare("UPDATE institution_memberships SET role = 'teacher' WHERE institution_id = ? AND user_id = ?").run(institutionId, teacher.id)
+    database.prepare("UPDATE institution_memberships SET role = 'teacher' WHERE institution_id = ? AND user_id = ?").run(institutionId, subjectTeacher.id)
     database.prepare("UPDATE institution_memberships SET role = 'finance_officer' WHERE institution_id = ? AND user_id = ?").run(institutionId, finance.id)
     database.prepare('UPDATE users SET email_verified = 1, account_status = ? WHERE id = ?').run('active', student.id)
     const subscriptionCheckout = await apiRequest('/subscription/checkout', student.cookie, 'POST', {
@@ -203,6 +212,86 @@ test('verified reward deposits, student award requests, and finance-approved pay
       VALUES (?, ?, 'Reward Test Class', ?, ?)`).run(classId, institutionId, teacher.id, teacher.id)
     database.prepare(`INSERT INTO institution_class_students (class_id, student_user_id, assigned_by)
       VALUES (?, ?, ?)`).run(classId, student.id, finance.id)
+    const subjectAssignmentResponse = await apiRequest(
+      `/institutions/${institutionId}/classes/${classId}/subject-teachers`,
+      finance.cookie,
+      'POST',
+      { subjectName: 'Biology', teacherUserId: subjectTeacher.id },
+    )
+    assert.equal(subjectAssignmentResponse.status, 201, await subjectAssignmentResponse.text())
+    const ordinarySubjectTeacherClasses = await apiRequest('/teacher/classes', subjectTeacher.cookie)
+    assert.equal((await ordinarySubjectTeacherClasses.json()).classes.length, 0)
+    const assignedSubjectTeacherClasses = await apiRequest('/teacher/classes?includeSubjectAssignments=1', subjectTeacher.cookie)
+    const subjectTeacherClass = (await assignedSubjectTeacherClasses.json()).classes[0]
+    assert.equal(subjectTeacherClass.id, classId)
+    assert.deepEqual(subjectTeacherClass.subjects, ['Biology'])
+    assert.equal(subjectTeacherClass.is_class_teacher, false)
+    assert.equal(subjectTeacherClass.students[0].email, '')
+    assert.equal((await apiRequest(`/rewards/classes/${classId}/program`, subjectTeacher.cookie)).status, 403)
+    assert.equal((await apiRequest(`/rewards/classes/${classId}/program`, teacher.cookie)).status, 200)
+
+    database.prepare("INSERT INTO platform_settings (setting_key, setting_value) VALUES ('ai_access_mode', 'hosted') ON CONFLICT(setting_key) DO UPDATE SET setting_value = excluded.setting_value").run()
+    assert.equal((await apiRequest('/assessments', subjectTeacher.cookie)).status, 402)
+    const seatPaymentKey = randomUUID()
+    const failedSeatCheckout = await apiRequest(
+      `/institutions/${institutionId}/teacher-subscriptions/checkout`,
+      finance.cookie,
+      'POST',
+      { planId: 'plan-basic', teacherUserIds: [subjectTeacher.id], phoneNumber: '0712345678', idempotencyKey: seatPaymentKey },
+    )
+    assert.equal(failedSeatCheckout.status, 201, await failedSeatCheckout.text())
+    const failedSeatPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get((await failedSeatCheckout.json()).payment.id)
+    const failedSeatCallback = {
+      Body: { stkCallback: { CheckoutRequestID: failedSeatPayment.provider_reference, ResultCode: 1, ResultDesc: 'Payment cancelled' } },
+    }
+    const sendFailedSeatCallback = () => fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(failedSeatCallback),
+      signal: AbortSignal.timeout(15000),
+    })
+    assert.equal((await sendFailedSeatCallback()).status, 200)
+    assert.equal(database.prepare('SELECT status FROM subscriptions WHERE id = ?').get(failedSeatPayment.subscription_id).status, 'expired')
+    assert.equal((await apiRequest('/assessments', subjectTeacher.cookie)).status, 402)
+
+    const paidSeatCheckout = await apiRequest(
+      `/institutions/${institutionId}/teacher-subscriptions/checkout`,
+      finance.cookie,
+      'POST',
+      { planId: 'plan-basic', teacherUserIds: [teacher.id, subjectTeacher.id], phoneNumber: '0712345678', idempotencyKey: randomUUID() },
+    )
+    assert.equal(paidSeatCheckout.status, 201, await paidSeatCheckout.text())
+    const paidSeatCheckoutPayload = await paidSeatCheckout.json()
+    assert.equal(paidSeatCheckoutPayload.seatCount, 2)
+    assert.equal(paidSeatCheckoutPayload.totalAmountMinor, 20000)
+    assert.equal(stkPayload.Amount, 200)
+    const duplicateSeatCheckout = await apiRequest(
+      `/institutions/${institutionId}/teacher-subscriptions/checkout`,
+      finance.cookie,
+      'POST',
+      { planId: 'plan-basic', teacherUserIds: [subjectTeacher.id, teacher.id], phoneNumber: '0712345678', idempotencyKey: paidSeatCheckoutPayload.payment.idempotency_key },
+    )
+    assert.equal(duplicateSeatCheckout.status, 200)
+    assert.equal((await duplicateSeatCheckout.json()).duplicate, true)
+    const paidSeatPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get(paidSeatCheckoutPayload.payment.id)
+    const paidSeatCallback = {
+      Body: { stkCallback: { CheckoutRequestID: paidSeatPayment.provider_reference, ResultCode: 0, ResultDesc: 'Success',
+        CallbackMetadata: { Item: [{ Name: 'Amount', Value: 200 }, { Name: 'PhoneNumber', Value: 254712345678 }, { Name: 'MpesaReceiptNumber', Value: 'SCHOOL-SEATS-1' }] } } },
+    }
+    const sendPaidSeatCallback = () => fetch(`${baseUrl}/api/payments/daraja/callback?secret=${callbackSecret}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(paidSeatCallback),
+      signal: AbortSignal.timeout(15000),
+    })
+    assert.equal((await sendPaidSeatCallback()).status, 200)
+    assert.equal((await sendPaidSeatCallback()).status, 200)
+    assert.equal(database.prepare('SELECT COUNT(*) AS count FROM invoices WHERE subscription_id = ?').get(paidSeatPayment.subscription_id).count, 1)
+    const teacherSubscription = await apiRequest('/subscription', subjectTeacher.cookie)
+    assert.equal((await teacherSubscription.json()).institutionCoverage.length, 1)
+    assert.equal((await apiRequest('/assessments', subjectTeacher.cookie)).status, 200)
+    database.prepare("UPDATE institution_memberships SET role = 'student' WHERE institution_id = ? AND user_id = ?").run(institutionId, subjectTeacher.id)
+    const revokedTeacherSubscription = await apiRequest('/subscription', subjectTeacher.cookie)
+    assert.equal((await revokedTeacherSubscription.json()).institutionCoverage.length, 0)
+    assert.equal((await apiRequest('/assessments', subjectTeacher.cookie)).status, 402)
+    database.prepare("UPDATE platform_settings SET setting_value = 'testing' WHERE setting_key = 'ai_access_mode'").run()
+
     database.prepare(`INSERT INTO institution_reward_settings (institution_id, ksh_per_coin_minor, updated_by)
       VALUES (?, 100, ?)`).run(institutionId, finance.id)
     database.prepare(`INSERT INTO class_reward_programs (id, class_id, institution_id, created_by, targets_json)
