@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useState, type KeyboardEvent } from 'react'
 import { ExternalLink, ImagePlus, Search } from 'lucide-react'
 
 export type VisualResource = {
@@ -28,8 +28,7 @@ export function VisualResourceBrowser({
   const [error, setError] = useState('')
   const [searching, setSearching] = useState(false)
 
-  const search = async (event: FormEvent) => {
-    event.preventDefault()
+  const search = async () => {
     if (!query.trim() || searching) return
     setSearching(true)
     setError('')
@@ -43,16 +42,21 @@ export function VisualResourceBrowser({
       setSearching(false)
     }
   }
+  const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key !== 'Enter') return
+    event.preventDefault()
+    void search()
+  }
 
   return <section className="visual-resource-browser">
     <div className="visual-resource-browser-heading">
       <div><strong>Browse educational diagrams</strong><small>Search Wikimedia Commons for circuits, flowcharts, and other visual references.</small></div>
       <ImagePlus size={16} />
     </div>
-    <form className="visual-resource-search" onSubmit={(event) => void search(event)}>
-      <input aria-label="Search diagrams and circuits" maxLength={160} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="e.g. series circuit diagram, water cycle" />
-      <button type="submit" disabled={!query.trim() || searching}>{searching ? 'Searching…' : <><Search size={14} /> Search</>}</button>
-    </form>
+    <div className="visual-resource-search">
+      <input aria-label="Search diagrams and circuits" maxLength={160} value={query} onChange={(event) => setQuery(event.target.value)} onKeyDown={handleSearchKeyDown} placeholder="e.g. series circuit diagram, water cycle" />
+      <button type="button" disabled={!query.trim() || searching} onClick={() => void search()}>{searching ? 'Searching…' : <><Search size={14} /> Search</>}</button>
+    </div>
     {error && <p className="visual-resource-error" role="status">{error}</p>}
     {results.length > 0 && <div className="visual-resource-grid">
       {results.map((resource) => <article className="visual-resource-card" key={resource.id}>

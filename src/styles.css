@@ -3878,6 +3878,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, textarea:focus-visib
 .institution-coverage-note span { color: var(--muted); font-size: 12px; line-height: 1.5; }
 .institution-member-table { border-radius: 12px; }
 .institution-member-table-head { border-bottom: 1px solid var(--line); }
+
 .admin-workspace-bar { border-radius: 14px; box-shadow: 0 5px 16px rgba(15, 23, 42, .04); }
 .admin-workspace-bar select { min-height: 40px; padding: 0 11px; border-radius: 9px; }
 [data-theme='dark'] .super-admin-metrics .super-admin-metric-violet { border-color: #464063; background: linear-gradient(145deg, #252536, #302a46); }
@@ -6629,4 +6630,53 @@ html[data-large-text='true'] { font-size: 18px; }
   .profile-menu { margin-top: 0; padding: 10px 3px 3px; }
   .logout-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; width: auto; min-width: 76px; height: 38px; padding: 0 8px; border: 1px solid var(--line); color: var(--accent-red); font-size: 12px; font-weight: 700; }
   .logout-label { display: inline; }
+}
+
+/* Match the learner dashboard cards to the spacing and polish of reward summaries. */
+.stats-grid { gap: 14px; margin: 0 0 18px; }
+.stats-grid .metric-card {
+  min-height: 122px;
+  padding: 18px;
+  border: 1px solid var(--line);
+  border-top: 3px solid transparent;
+  border-radius: 15px;
+  box-shadow: 0 5px 16px rgba(25, 34, 55, .045);
+}
+.stats-grid .metric-card:nth-child(1) { border-color: #e8e4ff; border-top-color: #7768ef; background: linear-gradient(140deg, #f1efff, var(--surface)); }
+.stats-grid .metric-card:nth-child(2) { border-color: #d8f1e8; border-top-color: #30a887; background: linear-gradient(140deg, #e8faf4, var(--surface)); }
+.stats-grid .metric-card:nth-child(3) { border-color: #f7e1e7; border-top-color: #d56b83; background: linear-gradient(140deg, #fff0f3, var(--surface)); }
+.stats-grid .metric-card:nth-child(4) { border-color: #f9ebc8; border-top-color: #d49a3d; background: linear-gradient(140deg, #fff5df, var(--surface)); }
+.stats-grid .metric-card:hover { transform: translateY(-2px); box-shadow: 0 12px 24px rgba(26, 34, 54, .08); }
+.stats-grid .metric-label { top: 20px; left: 58px; font-size: 12px; font-weight: 600; }
+.stats-grid .metric-icon { width: 36px; height: 36px; margin-bottom: 12px; border-radius: 11px; }
+.stats-grid .metric-value { font-size: 29px; }
+.stats-grid .metric-note { margin-top: 5px; }
+.learning-loop { margin: 18px 0; padding: clamp(22px, 3vw, 30px); border-radius: 17px; box-shadow: 0 8px 24px rgba(25, 34, 55, .055); }
+.learning-loop-today { gap: 16px; }
+.learning-focus-actions { justify-content: center; gap: 9px; margin-top: 18px; }
+.learning-focus-actions button { min-height: 40px; padding: 0 15px; border-radius: 9px; }
+.learning-focus-topic > .button-primary { justify-self: center; min-height: 40px; margin-top: 10px; }
+.learning-loop-today > .button-quiet { justify-content: center; min-height: 38px; padding: 0 12px; border-radius: 9px; }
+.reward-dashboard-card { margin: 0 0 18px; padding: 22px; border-radius: 15px; }
+.reward-dashboard-card .panel-heading { margin-bottom: 14px; }
+.reward-dashboard-card > .button-primary { display: flex; width: fit-content; min-width: 190px; justify-content: center; margin: 14px auto 0; }
+[data-theme='dark'] .stats-grid .metric-card:nth-child(1) { border-color: #443c69; background: linear-gradient(140deg, #302a46, var(--surface)); }
+[data-theme='dark'] .stats-grid .metric-card:nth-child(2) { border-color: #315248; background: linear-gradient(140deg, #253b35, var(--surface)); }
+[data-theme='dark'] .stats-grid .metric-card:nth-child(3) { border-color: #543845; background: linear-gradient(140deg, #3a2932, var(--surface)); }
+[data-theme='dark'] .stats-grid .metric-card:nth-child(4) { border-color: #54482f; background: linear-gradient(140deg, #3a3225, var(--surface)); }
+@media (max-width: 760px) {
+  .stats-grid { gap: 10px; margin-bottom: 14px; }
+  .stats-grid .metric-card { min-height: 112px; padding: 14px; }
+  .stats-grid .metric-label { top: 17px; left: 50px; }
+  .stats-grid .metric-icon { width: 30px; height: 30px; margin-bottom: 10px; }
+  .learning-loop { padding: 19px; }
+  .learning-focus-actions { display: flex; flex-wrap: wrap; }
+  .learning-focus-actions button { flex: 1 1 180px; justify-content: center; }
+  .reward-dashboard-card { padding: 18px; }
+}
+@media (max-width: 420px) {
+  .stats-grid .metric-card { min-height: 106px; padding: 12px; }
+  .stats-grid .metric-value { font-size: 25px; }
+  .learning-focus-actions { display: grid; grid-template-columns: 1fr; }
+  .learning-focus-actions button { width: 100%; }
 }

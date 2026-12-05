@@ -2205,7 +2205,7 @@ function DashboardClassroomCard({ onNavigate }: { onNavigate: (page: string) => 
 
 function RewardsDashboardCard({ audience, onNavigate }: { audience: 'student' | 'teacher'; onNavigate: (page: string) => void }) {
   const isTeacher = audience === 'teacher'
-  return <section className="panel reward-panel">
+  return <section className="panel reward-panel reward-dashboard-card">
     <div className="panel-heading">
       <div>
         <span className="eyebrow">{isTeacher ? 'CLASS RECOGNITION' : 'ACADEMIC RECOGNITION'}</span>
