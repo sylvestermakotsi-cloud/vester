@@ -9,6 +9,7 @@ import {
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
+import { readOfflineRecord, writeOfflineRecord } from './offline-store'
 
 const MIN_PASSWORD_LENGTH = 12
 
@@ -143,6 +144,8 @@ type TaskSyncOperation = {
   status: 'queued' | 'syncing' | 'conflict' | 'rejected'
   conflict?: TaskSyncConflict | null
   error?: string
+  attemptCount?: number
+  nextAttemptAt?: string
 }
 type TaskSyncReceipt = {
   syncId: string
@@ -344,7 +347,7 @@ const higherEducationNavGroups = [
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const teacherNavGroups = [
-  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }] },
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }, { id: 'teacher-productivity', label: 'Teacher productivity', icon: ClipboardCheck }] },
   { heading: 'CLASSROOM', items: [{ id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
   { heading: 'TEACHER RESOURCES', items: [{ id: 'teacher-shared-resources', label: 'Shared resources', icon: BookOpen }, { id: 'teacher-growth', label: 'Professional growth', icon: TrendingUp }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
@@ -390,6 +393,7 @@ const pageTitles: Record<string, string> = {
   'teacher-lab-assignments': 'Virtual lab assignments',
   'student-lab-assignments': 'Assigned practicals',
   'teacher-command': 'AI Command Centre', 'teacher-lessons': 'AI Lesson Studio',
+  'teacher-productivity': 'Teacher productivity',
   'super-operations': 'Server & database', 'super-institutions': 'Institution oversight',
   'super-schools': 'Schools & school administrators',
   'super-users': 'User management', 'super-academic': 'Academic oversight',
@@ -610,6 +614,9 @@ function App() {
   const persistTaskSyncQueue = useCallback((queue: TaskSyncOperation[]) => {
     if (!user?.id || taskSyncUserId.current !== user.id) throw new Error('Sign in before saving offline study-task changes.')
     localStorage.setItem(`vester-task-sync-${user.id}`, JSON.stringify(queue))
+    void writeOfflineRecord(`vester-task-sync-${user.id}`, queue).catch(() => {
+      // localStorage is the synchronous fallback and IndexedDB is best-effort durable storage.
+    })
     taskSyncQueueRef.current = queue
     setTaskSyncQueue(queue)
   }, [user?.id])
@@ -626,6 +633,7 @@ function App() {
       for (const queuedOperation of [...taskSyncQueueRef.current]) {
         if (taskSyncUserId.current !== ownerId) return
         if (queuedOperation.status !== 'queued') continue
+        if (queuedOperation.nextAttemptAt && Date.now() < Date.parse(queuedOperation.nextAttemptAt)) continue
         persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
           ? { ...operation, status: 'syncing', error: undefined }
           : operation))
@@ -667,8 +675,16 @@ function App() {
             break
           }
         } catch (error) {
+          const attemptCount = (queuedOperation.attemptCount || 0) + 1
+          const delayMs = Math.min(30_000, 1_000 * (2 ** Math.min(attemptCount - 1, 5)))
           persistTaskSyncQueue(taskSyncQueueRef.current.map((operation) => operation.syncId === queuedOperation.syncId
-            ? { ...operation, status: 'queued', error: error instanceof Error ? error.message : 'Could not sync this study task.' }
+            ? {
+              ...operation,
+              status: 'queued',
+              attemptCount,
+              nextAttemptAt: new Date(Date.now() + delayMs).toISOString(),
+              error: error instanceof Error ? error.message : 'Could not sync this study task.',
+            }
             : operation))
           setTaskSyncError(error instanceof Error ? error.message : 'Could not sync study tasks.')
           break
@@ -730,6 +746,22 @@ function App() {
       setTaskSyncError('')
     } catch (error) {
       setTaskSyncError(error instanceof Error ? error.message : 'Could not read the saved study-task sync queue.')
+    }
+    if (!localStorage.getItem(`vester-task-sync-${user.id}`)) {
+      void readOfflineRecord(`vester-task-sync-${user.id}`).then((storedQueue) => {
+        if (!Array.isArray(storedQueue) || taskSyncUserId.current !== user.id) return
+        if (storedQueue.some((operation) =>
+          !operation || typeof operation.syncId !== 'string' || typeof operation.entityId !== 'string' ||
+          typeof operation.baseRevision !== 'number' || typeof operation.payload?.completed !== 'boolean')) return
+        const recoveredQueue = storedQueue.map((operation) => operation.status === 'syncing'
+          ? { ...operation, status: 'queued' as const }
+          : operation)
+        localStorage.setItem(`vester-task-sync-${user.id}`, JSON.stringify(recoveredQueue))
+        taskSyncQueueRef.current = recoveredQueue
+        taskSyncQueueReadable.current = true
+        setTaskSyncQueue(recoveredQueue)
+        setTaskSyncError('')
+      }).catch(() => {})
     }
     setTaskSyncOnline(navigator.onLine)
     const updateReceipts = () => {
@@ -1127,6 +1159,7 @@ function App() {
             studentChatDisabled={studentChatDisabled}
           />}
           {page === 'teacher-command' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherCommandCentre onNavigate={navigate} />}
+          {page === 'teacher-productivity' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherProductivityPage onNotify={notify} />}
           {page === 'teacher-lessons' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLessonStudio onNotify={notify} />}
           {page === 'ai-classroom' && ['student', 'teacher', 'lecturer', 'tutor'].includes(activeRole) && !restrictedAiPage && <Suspense fallback={<LazyPageFallback label="Opening the Vester AI classroom…" />}><AiClassroomPage api={API} userId={user.id} role={activeRole as 'student' | 'teacher' | 'lecturer' | 'tutor'} onNotify={notify} /></Suspense>}
           {page === 'teacher-parent-messages' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherParentMessagesPage onNotify={notify} />}
@@ -5029,6 +5062,205 @@ function TeacherWorkloadPanel() {
   if (error) return <section className="panel portal-note"><span className="eyebrow">WORKLOAD SUMMARY</span><p>{error}</p></section>
   if (!workload) return null
   return <section className="panel teacher-workload-panel"><div className="panel-heading"><div><span className="eyebrow">TEACHING LOAD</span><h3>Workload snapshot</h3></div><ClipboardCheck size={18} /></div><div className="dashboard-role-metrics"><MetricCard icon={<BookOpen size={17} />} label="Assigned classes" value={workload.assignedClasses} note="Current rosters" tint="violet" /><MetricCard icon={<Users size={17} />} label="Learners" value={workload.learners} note="Unique assigned learners" tint="blue" /><MetricCard icon={<ClipboardCheck size={17} />} label="To mark" value={workload.submissionsToMark} note="Submitted work" tint="orange" /><MetricCard icon={<CalendarDays size={17} />} label="Upcoming" value={workload.upcomingSessions} note="Scheduled sessions" tint="green" /></div><p className="config-footnote">{workload.advisory}</p></section>
+}
+
+function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type ProductivityTask = { id: string; title: string; details: string; category: string; priority: string; status: 'pending' | 'in_progress' | 'completed' | 'cancelled'; due_at?: string | null; revision: number; class_name?: string }
+  type BehaviorRecord = { id: string; student_name: string; class_name: string; category: string; observation: string; follow_up: string; status: string; occurred_at: string }
+  type AcademicReport = { id: string; student_name: string; class_name: string; title: string; period: string; summary: string; status: string; snapshot: unknown }
+  type QuestionBank = { id: string; title: string; subject_name: string; status: string; item_count: number }
+
+  const [tasks, setTasks] = useState<ProductivityTask[]>([])
+  const [behavior, setBehavior] = useState<BehaviorRecord[]>([])
+  const [reports, setReports] = useState<AcademicReport[]>([])
+  const [banks, setBanks] = useState<QuestionBank[]>([])
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
+  const [institutionId, setInstitutionId] = useState('')
+  const [classId, setClassId] = useState('')
+  const [studentId, setStudentId] = useState('')
+  const [taskTitle, setTaskTitle] = useState('')
+  const [taskDetails, setTaskDetails] = useState('')
+  const [taskCategory, setTaskCategory] = useState('administration')
+  const [taskPriority, setTaskPriority] = useState('normal')
+  const [taskDue, setTaskDue] = useState('')
+  const [behaviorCategory, setBehaviorCategory] = useState('positive')
+  const [observation, setObservation] = useState('')
+  const [followUp, setFollowUp] = useState('')
+  const [period, setPeriod] = useState('')
+  const [reportSummary, setReportSummary] = useState('')
+  const [bankTitle, setBankTitle] = useState('')
+  const [bankSubject, setBankSubject] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+
+  const load = useCallback(async () => {
+    try {
+      const [productivity, classResult, access] = await Promise.all([
+        API<{ tasks: ProductivityTask[]; behavior: BehaviorRecord[]; reports: AcademicReport[]; questionBanks: QuestionBank[] }>('/teacher/productivity'),
+        API<{ classes: InstitutionClass[] }>('/teacher/classes'),
+        API<{ memberships: InstitutionMembership[] }>('/access'),
+      ])
+      setTasks(productivity.tasks)
+      setBehavior(productivity.behavior)
+      setReports(productivity.reports)
+      setBanks(productivity.questionBanks)
+      setClasses(classResult.classes)
+      const eligible = access.memberships.filter((item) => ['teacher', 'lecturer', 'tutor'].includes(item.role))
+      setMemberships(eligible)
+      setInstitutionId((current) => eligible.some((item) => item.institution_id === current) ? current : eligible[0]?.institution_id || '')
+      setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not load teacher productivity data.')
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+  useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    const selected = classes.find((item) => item.id === classId)
+    setStudentId((current) => selected?.students?.some((item) => item.student_user_id === current) ? current : selected?.students?.[0]?.student_user_id || '')
+  }, [classId, classes])
+
+  const createTask = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !taskTitle.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/productivity/tasks', request('POST', {
+        institutionId, classId: classId || null, title: taskTitle, details: taskDetails,
+        category: taskCategory, priority: taskPriority, dueAt: taskDue || null,
+      }))
+      setTaskTitle('')
+      setTaskDetails('')
+      setTaskDue('')
+      await load()
+      onNotify('Teacher task added.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not add this task.') }
+    finally { setSaving(false) }
+  }
+
+  const updateTask = async (task: ProductivityTask, status: ProductivityTask['status']) => {
+    try {
+      await API(`/teacher/productivity/tasks/${task.id}`, request('PATCH', { revision: task.revision, status }))
+      await load()
+      onNotify(status === 'completed' ? 'Task completed.' : 'Task status updated.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this task.') }
+  }
+
+  const saveBehavior = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !studentId || !observation.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/productivity/behavior', request('POST', {
+        classId, studentUserId: studentId, category: behaviorCategory, observation, followUp,
+        occurredAt: new Date().toISOString(),
+      }))
+      setObservation('')
+      setFollowUp('')
+      await load()
+      onNotify('Factual classroom record saved for teacher review.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this record.') }
+    finally { setSaving(false) }
+  }
+
+  const createReport = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !studentId || !period.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/productivity/reports', request('POST', {
+        classId, studentUserId: studentId, period, summary: reportSummary,
+      }))
+      setReportSummary('')
+      await load()
+      onNotify('Evidence-based academic report draft created.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this report.') }
+    finally { setSaving(false) }
+  }
+
+  const createBank = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!institutionId || !bankTitle.trim() || saving) return
+    setSaving(true)
+    try {
+      await API('/teacher/productivity/question-banks', request('POST', {
+        institutionId, title: bankTitle, subjectName: bankSubject,
+      }))
+      setBankTitle('')
+      setBankSubject('')
+      await load()
+      onNotify('Question bank draft created.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this question bank.') }
+    finally { setSaving(false) }
+  }
+
+  const selectedClass = classes.find((item) => item.id === classId)
+  return <>
+    <PageHeading eyebrow="TEACHER OPERATIONS" title="Productivity and learner records" description="Manage teacher tasks, factual classroom observations, evidence-based report drafts and reusable question-bank containers. Human review is required." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your productivity workspace…</section> : <>
+      <div className="portal-work-grid">
+        <section className="panel workflow-panel">
+          <div className="panel-heading"><div><span className="eyebrow">MY WORKLOAD</span><h3>Tasks and deadlines</h3></div><ClipboardCheck size={18} /></div>
+          <form className="teacher-studio-form workflow-form" onSubmit={createTask}>
+            <label>Institution<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}>{memberships.map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>
+            <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}><option value="">No specific class</option>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label className="teacher-studio-wide">Task<input value={taskTitle} onChange={(event) => setTaskTitle(event.target.value)} maxLength={180} required placeholder="Mark period assessments" /></label>
+            <label>Category<select value={taskCategory} onChange={(event) => setTaskCategory(event.target.value)}>{['lesson_preparation','marking','attendance','communication','reporting','professional_development','administration'].map((item) => <option key={item} value={item}>{item.replaceAll('_', ' ')}</option>)}</select></label>
+            <label>Priority<select value={taskPriority} onChange={(event) => setTaskPriority(event.target.value)}>{['low','normal','high','urgent'].map((item) => <option key={item} value={item}>{item}</option>)}</select></label>
+            <label className="teacher-studio-wide">Details<textarea value={taskDetails} onChange={(event) => setTaskDetails(event.target.value)} rows={3} maxLength={3000} /></label>
+            <label>Deadline<input type="datetime-local" value={taskDue} onChange={(event) => setTaskDue(event.target.value)} /></label>
+            <div><Button type="submit" disabled={saving || !taskTitle.trim()}>{saving ? 'Saving…' : 'Add task'} <Plus size={14} /></Button></div>
+          </form>
+          <div className="workflow-list">{tasks.map((task) => <article className="workflow-card panel" key={task.id}><div className="workflow-card-heading"><div><span className="eyebrow">{task.category.replaceAll('_', ' ')} · {task.priority}</span><h2>{task.title}</h2></div><span className={`invitation-status ${task.status === 'completed' ? 'invitation-accepted' : 'invitation-pending'}`}>{task.status.replaceAll('_', ' ')}</span></div>{task.details && <p className="workflow-message">{task.details}</p>}<small>{task.class_name || 'General'}{task.due_at ? ` · Due ${formattedDate(task.due_at)}` : ''}</small>{task.status !== 'completed' && <Button variant="secondary" onClick={() => void updateTask(task, 'completed')}><Check size={14} /> Complete</Button>}</article>)}</div>
+        </section>
+        <aside>
+          <section className="panel workflow-panel">
+            <div className="panel-heading"><div><span className="eyebrow">CLASSROOM RECORD</span><h3>Factual observation</h3></div><Activity size={18} /></div>
+            <form className="teacher-studio-form workflow-form" onSubmit={saveBehavior}>
+              <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)} required>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+              <label>Learner<select value={studentId} onChange={(event) => setStudentId(event.target.value)} required disabled={!selectedClass?.students?.length}>{selectedClass?.students?.length ? selectedClass.students.map((item) => <option key={item.student_user_id} value={item.student_user_id}>{item.display_name || item.email}</option>) : <option value="">No learners in class</option>}</select></label>
+              <label>Category<select value={behaviorCategory} onChange={(event) => setBehaviorCategory(event.target.value)}>{['positive','concern','support_needed','follow_up'].map((item) => <option key={item} value={item}>{item.replaceAll('_', ' ')}</option>)}</select></label>
+              <label className="teacher-studio-wide">Factual observation<textarea value={observation} onChange={(event) => setObservation(event.target.value)} rows={4} maxLength={3000} required placeholder="Record what was observed, without diagnosis or speculation." /></label>
+              <label className="teacher-studio-wide">Follow-up (optional)<textarea value={followUp} onChange={(event) => setFollowUp(event.target.value)} rows={3} maxLength={3000} /></label>
+              <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !studentId || !observation.trim()}>{saving ? 'Saving…' : 'Save record'} <Check size={14} /></Button></div>
+            </form>
+          </section>
+          <section className="panel workflow-panel">
+            <div className="panel-heading"><div><span className="eyebrow">QUESTION BANKS</span><h3>Reusable assessment library</h3></div><Target size={18} /></div>
+            <form className="teacher-studio-form workflow-form" onSubmit={createBank}>
+              <label className="teacher-studio-wide">Bank title<input value={bankTitle} onChange={(event) => setBankTitle(event.target.value)} maxLength={180} required /></label>
+              <label className="teacher-studio-wide">Subject or unit<input value={bankSubject} onChange={(event) => setBankSubject(event.target.value)} maxLength={180} /></label>
+              <div className="teacher-studio-wide"><Button type="submit" variant="secondary" disabled={saving || !bankTitle.trim()}>Create draft <Plus size={14} /></Button></div>
+            </form>
+            {banks.map((bank) => <div className="workflow-option-row" key={bank.id}><span><strong>{bank.title}</strong><small>{bank.subject_name || 'General'} · {bank.item_count} items</small></span><span className="invitation-status">{bank.status}</span></div>)}
+          </section>
+        </aside>
+      </div>
+      <div className="portal-work-grid">
+        <section className="panel workflow-panel">
+          <div className="panel-heading"><div><span className="eyebrow">EVIDENCE-BASED REPORT</span><h3>Create an academic report draft</h3></div><FileText size={18} /></div>
+          <form className="teacher-studio-form workflow-form" onSubmit={createReport}>
+            <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+            <label>Learner<select value={studentId} onChange={(event) => setStudentId(event.target.value)} disabled={!selectedClass?.students?.length}>{selectedClass?.students?.length ? selectedClass.students.map((item) => <option key={item.student_user_id} value={item.student_user_id}>{item.display_name || item.email}</option>) : <option value="">No learners in class</option>}</select></label>
+            <label className="teacher-studio-wide">Reporting period<input value={period} onChange={(event) => setPeriod(event.target.value)} maxLength={120} required placeholder="Term 1 2026" /></label>
+            <label className="teacher-studio-wide">Teacher summary (optional)<textarea value={reportSummary} onChange={(event) => setReportSummary(event.target.value)} rows={4} maxLength={5000} placeholder="Add your own review of the evidence." /></label>
+            <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !studentId || !period.trim()}>{saving ? 'Creating…' : 'Create factual draft'} <FileText size={14} /></Button></div>
+          </form>
+        </section>
+        <section className="panel workflow-panel">
+          <div className="panel-heading"><div><span className="eyebrow">REPORT HISTORY</span><h3>Drafts awaiting review</h3></div><ShieldCheck size={18} /></div>
+          {reports.length ? reports.map((report) => <article className="workflow-card" key={report.id}><div className="workflow-card-heading"><div><span className="eyebrow">{report.class_name} · {report.student_name}</span><h2>{report.title}</h2></div><span className="invitation-status">{report.status}</span></div><small>{report.period}</small>{report.summary && <p className="workflow-message">{report.summary}</p>}<small>Evidence snapshot: persisted mastery, attendance and marked submissions.</small></article>) : <p className="connection-hint">No report drafts have been created.</p>}
+        </section>
+      </div>
+      {behavior.length > 0 && <section className="panel workflow-panel"><div className="panel-heading"><div><span className="eyebrow">RECENT OBSERVATIONS</span><h3>Classroom follow-up</h3></div><Users size={18} /></div><div className="workflow-list">{behavior.map((record) => <article className="workflow-card" key={record.id}><div className="workflow-card-heading"><div><span className="eyebrow">{record.class_name} · {record.student_name}</span><h2>{record.category.replaceAll('_', ' ')}</h2></div><time>{formattedDate(record.occurred_at)}</time></div><p className="workflow-message">{record.observation}</p>{record.follow_up && <small>Follow-up: {record.follow_up}</small>}</article>)}</div></section>}
+    </>}
+  </>
 }
 
 function CareerIntelligencePage({ onError }: { onError: (message: string, kind?: ToastKind) => void }) {

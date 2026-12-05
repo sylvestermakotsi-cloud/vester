@@ -38,6 +38,22 @@ self.addEventListener('install', (event) => {
     }
     const cache = await caches.open(CACHE_NAME)
     await cache.put(url.href, response.clone())
+    await Promise.all([
+      '/manifest.webmanifest',
+      '/favicon.svg',
+    ].map(async (asset) => {
+      try {
+        const assetResponse = await fetch(new URL(asset, self.registration.scope).href, {
+          credentials: 'omit',
+          cache: 'reload',
+        })
+        if (isCacheableResponse(assetResponse, /^(?:text\/|application\/manifest\+json|image\/)/i)) {
+          await cache.put(new URL(asset, self.registration.scope).href, assetResponse.clone())
+        }
+      } catch {
+        // The app shell remains usable if an optional PWA asset is unavailable.
+      }
+    }))
     await self.skipWaiting()
   })())
 })

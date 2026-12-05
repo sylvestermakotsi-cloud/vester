@@ -66,6 +66,7 @@ test('registers the offline shell only in production at the Vite base path', () 
 test('publishes the Vester Tutor AI name and search/browser favicon', () => {
   assert.match(indexSource, /<title>Vester Tutor AI<\/title>/)
   assert.match(indexSource, /<meta name="application-name" content="Vester Tutor AI"/)
+  assert.match(indexSource, /<link rel="manifest" href="\/manifest.webmanifest"/)
   assert.match(indexSource, /<link rel="icon" type="image\/svg\+xml" href="\/favicon\.svg"/)
 })
 

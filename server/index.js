@@ -9761,6 +9761,279 @@ const route = async (req, res) => {
     send(res, 201, { opportunity: db.prepare('SELECT * FROM career_opportunities WHERE id = ?').get(id) })
     return
   }
+  if (path === '/api/teacher/productivity' && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const tasks = db.prepare(`
+      SELECT task.*, class.name AS class_name
+      FROM teacher_work_tasks task
+      LEFT JOIN institution_classes class ON class.id = task.class_id
+      WHERE task.teacher_user_id = ?
+      ORDER BY CASE task.status WHEN 'pending' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
+        CASE WHEN task.due_at IS NULL THEN 1 ELSE 0 END, task.due_at, task.created_at DESC
+      LIMIT 200
+    `).all(user.id)
+    const behavior = db.prepare(`
+      SELECT record.*, class.name AS class_name, learner.display_name AS student_name
+      FROM teacher_behavior_records record
+      JOIN institution_classes class ON class.id = record.class_id
+      JOIN users learner ON learner.id = record.student_user_id
+      WHERE record.teacher_user_id = ?
+      ORDER BY record.occurred_at DESC, record.created_at DESC LIMIT 200
+    `).all(user.id)
+    const reports = db.prepare(`
+      SELECT report.*, class.name AS class_name, learner.display_name AS student_name
+      FROM teacher_academic_reports report
+      JOIN institution_classes class ON class.id = report.class_id
+      JOIN users learner ON learner.id = report.student_user_id
+      WHERE report.teacher_user_id = ?
+      ORDER BY report.updated_at DESC LIMIT 200
+    `).all(user.id).map(({ snapshot_json, ...report }) => ({
+      ...report,
+      snapshot: JSON.parse(snapshot_json),
+    }))
+    const questionBanks = db.prepare(`
+      SELECT bank.*, COUNT(item.id) AS item_count
+      FROM teacher_question_banks bank
+      LEFT JOIN teacher_question_bank_items item ON item.bank_id = bank.id
+      WHERE bank.owner_user_id = ?
+      GROUP BY bank.id
+      ORDER BY bank.updated_at DESC LIMIT 100
+    `).all(user.id)
+    send(res, 200, { tasks, behavior, reports, questionBanks })
+    return
+  }
+  if (path === '/api/teacher/productivity/tasks' && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const title = cleanString(body.title, 180)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    const classId = cleanOptionalString(body.classId, 180) || null
+    const category = ['lesson_preparation','marking','attendance','communication','reporting','professional_development','administration'].includes(body.category) ? body.category : 'administration'
+    const priority = ['low','normal','high','urgent'].includes(body.priority) ? body.priority : 'normal'
+    const dueAt = cleanOptionalString(body.dueAt, 40) || null
+    if (!institutionId || !title) throw fail(400, 'Choose an institution and enter a task title.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    if (classId) assignedTeacherClass(user.id, classId)
+    if (dueAt && !Number.isFinite(Date.parse(dueAt))) throw fail(400, 'Enter a valid task deadline.')
+    const id = randomUUID()
+    db.prepare(`INSERT INTO teacher_work_tasks
+      (id, institution_id, teacher_user_id, class_id, title, details, category, priority, due_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, institutionId, user.id, classId, title, cleanOptionalString(body.details, 3000), category, priority, dueAt)
+    recordAudit(user.id, 'teacher.productivity_task_created', 'teacher_work_task', id, { category, priority })
+    send(res, 201, { task: db.prepare('SELECT * FROM teacher_work_tasks WHERE id = ?').get(id) })
+    return
+  }
+  const teacherTaskMatch = path.match(/^\/api\/teacher\/productivity\/tasks\/([^/]+)$/)
+  if (teacherTaskMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const task = db.prepare('SELECT * FROM teacher_work_tasks WHERE id = ? AND teacher_user_id = ?').get(decodeURIComponent(teacherTaskMatch[1]), user.id)
+    if (!task) throw fail(404, 'Teacher task not found.')
+    const body = await readBody(req)
+    if (body.revision !== task.revision) throw fail(409, 'This task changed on another device. Refresh it before editing.')
+    const status = ['pending','in_progress','completed','cancelled'].includes(body.status) ? body.status : task.status
+    db.prepare(`UPDATE teacher_work_tasks
+      SET status = ?, completed_at = ?, revision = revision + 1, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND teacher_user_id = ?`)
+      .run(status, status === 'completed' ? new Date().toISOString() : null, task.id, user.id)
+    recordAudit(user.id, 'teacher.productivity_task_updated', 'teacher_work_task', task.id, { status })
+    send(res, 200, { task: db.prepare('SELECT * FROM teacher_work_tasks WHERE id = ?').get(task.id) })
+    return
+  }
+  if (path === '/api/teacher/productivity/behavior' && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const studentUserId = cleanOptionalString(body.studentUserId, 180)
+    const observation = cleanString(body.observation, 3000)
+    const category = ['positive','concern','support_needed','follow_up'].includes(body.category) ? body.category : ''
+    if (!classId || !studentUserId || !observation || !category) throw fail(400, 'Choose a class, learner, category, and factual observation.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const enrolled = db.prepare(`SELECT 1 FROM institution_class_students WHERE class_id = ? AND student_user_id = ?`).get(classId, studentUserId)
+    if (!enrolled) throw fail(403, 'This learner is not in the assigned class.')
+    const occurredAt = cleanOptionalString(body.occurredAt, 40) || new Date().toISOString()
+    if (!Number.isFinite(Date.parse(occurredAt))) throw fail(400, 'Enter a valid observation date.')
+    const id = randomUUID()
+    db.prepare(`INSERT INTO teacher_behavior_records
+      (id, institution_id, class_id, student_user_id, teacher_user_id, category, observation, follow_up, occurred_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, classRow.institution_id, classId, studentUserId, user.id, category, observation,
+        cleanOptionalString(body.followUp, 3000), occurredAt)
+    recordAudit(user.id, 'teacher.behavior_record_created', 'teacher_behavior_record', id, { classId, category })
+    send(res, 201, { record: db.prepare('SELECT * FROM teacher_behavior_records WHERE id = ?').get(id) })
+    return
+  }
+  if (path === '/api/teacher/productivity/reports' && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanOptionalString(body.classId, 180)
+    const studentUserId = cleanOptionalString(body.studentUserId, 180)
+    const period = cleanString(body.period, 120)
+    if (!classId || !studentUserId || !period) throw fail(400, 'Choose a class, learner, and reporting period.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const enrolled = db.prepare(`SELECT 1 FROM institution_class_students WHERE class_id = ? AND student_user_id = ?`).get(classId, studentUserId)
+    if (!enrolled) throw fail(403, 'This learner is not in the assigned class.')
+    const mastery = db.prepare(`
+      SELECT subject.name AS subject_name, topic.name AS topic, mastery.mastery_score, mastery.attempts, mastery.last_assessed_at
+      FROM learner_mastery mastery
+      JOIN subjects subject ON subject.id = mastery.subject_id
+      JOIN learning_topics topic ON topic.id = mastery.topic_id
+      WHERE mastery.user_id = ? AND subject.user_id = ? ORDER BY mastery.mastery_score, topic.name LIMIT 20
+    `).all(studentUserId, studentUserId)
+    const attendance = db.prepare(`
+      SELECT record.status, COUNT(*) AS count
+      FROM attendance_records record
+      JOIN attendance_sessions session ON session.id = record.session_id
+      WHERE record.student_user_id = ? AND session.class_id = ?
+      GROUP BY record.status
+    `).all(studentUserId, classId)
+    const submissions = db.prepare(`
+      SELECT assignment.title, submission.score, assignment.max_score, submission.status, submission.marked_at
+      FROM assignment_submissions submission
+      JOIN assignments assignment ON assignment.id = submission.assignment_id
+      WHERE submission.student_user_id = ? AND assignment.class_id = ?
+      ORDER BY submission.marked_at DESC LIMIT 20
+    `).all(studentUserId, classId)
+    const snapshot = {
+      generatedFor: period,
+      generatedAt: new Date().toISOString(),
+      mastery,
+      attendance,
+      submissions,
+      evidenceNotice: 'This draft contains only persisted learner records and is for teacher review. It is not an automated consequential decision.',
+    }
+    const id = randomUUID()
+    const title = cleanOptionalString(body.title, 180) || `Academic progress report – ${period}`
+    db.prepare(`INSERT INTO teacher_academic_reports
+      (id, institution_id, class_id, student_user_id, teacher_user_id, title, period, snapshot_json, summary)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, classRow.institution_id, classId, studentUserId, user.id, title, period, JSON.stringify(snapshot),
+        cleanOptionalString(body.summary, 5000))
+    recordAudit(user.id, 'teacher.academic_report_drafted', 'teacher_academic_report', id, { classId, period })
+    send(res, 201, { report: { ...db.prepare('SELECT * FROM teacher_academic_reports WHERE id = ?').get(id), snapshot } })
+    return
+  }
+  if (path === '/api/teacher/productivity/question-banks' && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const banks = db.prepare(`
+      SELECT bank.*, COUNT(item.id) AS item_count
+      FROM teacher_question_banks bank
+      LEFT JOIN teacher_question_bank_items item ON item.bank_id = bank.id
+      WHERE bank.owner_user_id = ? GROUP BY bank.id ORDER BY bank.updated_at DESC LIMIT 100
+    `).all(user.id)
+    send(res, 200, { banks })
+    return
+  }
+  if (path === '/api/teacher/productivity/question-banks' && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    const title = cleanString(body.title, 180)
+    if (!institutionId || !title) throw fail(400, 'Choose an institution and enter a question-bank title.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], institutionId)
+    const id = randomUUID()
+    db.prepare(`INSERT INTO teacher_question_banks
+      (id, institution_id, owner_user_id, title, subject_name, status)
+      VALUES (?, ?, ?, ?, ?, 'draft')`)
+      .run(id, institutionId, user.id, title, cleanOptionalString(body.subjectName, 180))
+    recordAudit(user.id, 'teacher.question_bank_created', 'teacher_question_bank', id, { institutionId })
+    send(res, 201, { bank: db.prepare('SELECT * FROM teacher_question_banks WHERE id = ?').get(id) })
+    return
+  }
+  const teacherQuestionItemMatch = path.match(/^\/api\/teacher\/productivity\/question-banks\/([^/]+)\/items$/)
+  if (teacherQuestionItemMatch && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const bank = db.prepare('SELECT * FROM teacher_question_banks WHERE id = ? AND owner_user_id = ?')
+      .get(decodeURIComponent(teacherQuestionItemMatch[1]), user.id)
+    if (!bank) throw fail(404, 'Question bank not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], bank.institution_id)
+    const body = await readBody(req)
+    const prompt = cleanString(body.prompt, 3000)
+    const options = Array.isArray(body.options)
+      ? body.options.map((option) => typeof option === 'string' ? cleanString(option, 1000) : '').filter(Boolean)
+      : []
+    const answerIndex = Number.isInteger(body.answerIndex) ? body.answerIndex : null
+    if (!prompt || (options.length > 0 && (answerIndex === null || answerIndex < 0 || answerIndex >= options.length))) {
+      throw fail(400, 'Enter a prompt and, for objective questions, a valid answer option.')
+    }
+    const difficulty = ['easy','medium','hard'].includes(body.difficulty) ? body.difficulty : 'medium'
+    const id = randomUUID()
+    db.prepare(`INSERT INTO teacher_question_bank_items
+      (id, bank_id, prompt, options_json, answer_index, explanation, difficulty, learning_outcome)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(id, bank.id, prompt, JSON.stringify(options), answerIndex,
+        cleanOptionalString(body.explanation, 3000), difficulty,
+        cleanOptionalString(body.learningOutcome, 300))
+    recordAudit(user.id, 'teacher.question_bank_item_created', 'teacher_question_bank_item', id, { bankId: bank.id, difficulty })
+    send(res, 201, { item: db.prepare('SELECT * FROM teacher_question_bank_items WHERE id = ?').get(id) })
+    return
+  }
+  const teacherBehaviorMatch = path.match(/^\/api\/teacher\/productivity\/behavior\/([^/]+)$/)
+  if (teacherBehaviorMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const record = db.prepare('SELECT * FROM teacher_behavior_records WHERE id = ? AND teacher_user_id = ?')
+      .get(decodeURIComponent(teacherBehaviorMatch[1]), user.id)
+    if (!record) throw fail(404, 'Classroom record not found.')
+    const body = await readBody(req)
+    const status = ['open','followed_up','closed'].includes(body.status) ? body.status : record.status
+    const followUp = body.followUp === undefined ? record.follow_up : cleanOptionalString(body.followUp, 3000)
+    db.prepare(`UPDATE teacher_behavior_records
+      SET follow_up = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND teacher_user_id = ?`)
+      .run(followUp, status, record.id, user.id)
+    recordAudit(user.id, 'teacher.behavior_record_updated', 'teacher_behavior_record', record.id, { status })
+    send(res, 200, { record: db.prepare('SELECT * FROM teacher_behavior_records WHERE id = ?').get(record.id) })
+    return
+  }
+  const teacherReportMatch = path.match(/^\/api\/teacher\/productivity\/reports\/([^/]+)$/)
+  if (teacherReportMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const report = db.prepare('SELECT * FROM teacher_academic_reports WHERE id = ? AND teacher_user_id = ?')
+      .get(decodeURIComponent(teacherReportMatch[1]), user.id)
+    if (!report) throw fail(404, 'Academic report not found.')
+    const body = await readBody(req)
+    const status = ['draft','reviewed','issued'].includes(body.status) ? body.status : report.status
+    if (status === 'issued' && report.status !== 'reviewed') {
+      throw fail(409, 'Review the report before issuing it.')
+    }
+    const summary = body.summary === undefined ? report.summary : cleanOptionalString(body.summary, 5000)
+    db.prepare(`UPDATE teacher_academic_reports
+      SET summary = ?, status = ?, issued_at = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND teacher_user_id = ?`)
+      .run(summary, status, status === 'issued' ? new Date().toISOString() : null, report.id, user.id)
+    recordAudit(user.id, 'teacher.academic_report_updated', 'teacher_academic_report', report.id, { status })
+    send(res, 200, { report: db.prepare('SELECT * FROM teacher_academic_reports WHERE id = ?').get(report.id) })
+    return
+  }
+  const teacherQuestionBankMatch = path.match(/^\/api\/teacher\/productivity\/question-banks\/([^/]+)$/)
+  if (teacherQuestionBankMatch && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const bank = db.prepare('SELECT * FROM teacher_question_banks WHERE id = ? AND owner_user_id = ?')
+      .get(decodeURIComponent(teacherQuestionBankMatch[1]), user.id)
+    if (!bank) throw fail(404, 'Question bank not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], bank.institution_id)
+    const items = db.prepare(`SELECT * FROM teacher_question_bank_items
+      WHERE bank_id = ? ORDER BY created_at DESC`).all(bank.id).map((item) => ({
+        ...item,
+        options: JSON.parse(item.options_json),
+      }))
+    send(res, 200, { bank: { ...bank, items } })
+    return
+  }
+  if (teacherQuestionBankMatch && method === 'PATCH') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const bank = db.prepare('SELECT * FROM teacher_question_banks WHERE id = ? AND owner_user_id = ?')
+      .get(decodeURIComponent(teacherQuestionBankMatch[1]), user.id)
+    if (!bank) throw fail(404, 'Question bank not found.')
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'], bank.institution_id)
+    const body = await readBody(req)
+    const status = ['draft','published','archived'].includes(body.status) ? body.status : bank.status
+    db.prepare(`UPDATE teacher_question_banks SET status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND owner_user_id = ?`).run(status, bank.id, user.id)
+    recordAudit(user.id, 'teacher.question_bank_updated', 'teacher_question_bank', bank.id, { status })
+    send(res, 200, { bank: db.prepare('SELECT * FROM teacher_question_banks WHERE id = ?').get(bank.id) })
+    return
+  }
   if (path === '/api/teacher/workload' && method === 'GET') {
     requireRole(user.id, ['teacher','lecturer','tutor'])
     const classes = db.prepare(`SELECT c.id FROM institution_classes c
@@ -10022,106 +10295,4 @@ const personalAssessmentMaintenance = () => {
   }
 }
 const personalAssessmentMaintenanceTimer = setInterval(
-  personalAssessmentMaintenance,
-  Number(process.env.PERSONAL_ASSESSMENT_MAINTENANCE_INTERVAL_MS || 15_000),
-)
-personalAssessmentMaintenanceTimer.unref()
-personalAssessmentMaintenance()
-const timedCatMaintenance = () => {
-  try {
-    const expired = db.prepare(`
-      SELECT a.*, cat.questions_json, cat.duration_minutes
-      FROM timed_class_attempts a
-      JOIN timed_class_assessments cat ON cat.id = a.assessment_id
-      WHERE a.submitted_at IS NULL
-        AND datetime(a.started_at, '+' || cat.duration_minutes || ' minutes') <= CURRENT_TIMESTAMP
-      ORDER BY a.started_at
-      LIMIT 100
-    `).all()
-    for (const attempt of expired) gradeTimedCatAttempt(attempt, attempt, 'time_expired')
-  } catch (error) {
-    console.error('Timed CAT marking failed:', error.message)
-  }
-}
-const timedCatMaintenanceTimer = setInterval(timedCatMaintenance, Number(process.env.TIMED_CAT_MAINTENANCE_INTERVAL_MS || 15_000))
-timedCatMaintenanceTimer.unref()
-timedCatMaintenance()
-const timedAssignmentMaintenance = () => {
-  try {
-    const expired = db.prepare(`
-      SELECT submission.assignment_id, submission.student_user_id
-      FROM assignment_submissions submission
-      JOIN assignments assignment ON assignment.id = submission.assignment_id
-      WHERE submission.submitted_at IS NULL
-        AND submission.started_at IS NOT NULL
-        AND assignment.time_limit_minutes IS NOT NULL
-        AND (
-          datetime(submission.started_at, '+' || assignment.time_limit_minutes || ' minutes') <= CURRENT_TIMESTAMP
-          OR (assignment.due_at IS NOT NULL AND datetime(assignment.due_at) <= CURRENT_TIMESTAMP)
-        )
-      ORDER BY submission.started_at
-      LIMIT 100
-    `).all()
-    for (const submission of expired) {
-      try {
-        autoSubmitTimedAssignment(submission.assignment_id, submission.student_user_id)
-      } catch (error) {
-        console.error('Timed assignment auto-submission failed:', error.message)
-      }
-    }
-  } catch (error) {
-    console.error('Timed assignment maintenance failed:', error.message)
-  }
-}
-const timedAssignmentMaintenanceTimer = setInterval(
-  timedAssignmentMaintenance,
-  Number(process.env.TIMED_ASSIGNMENT_MAINTENANCE_INTERVAL_MS || 15_000),
-)
-timedAssignmentMaintenanceTimer.unref()
-timedAssignmentMaintenance()
-const onlineClassAttendanceMaintenance = () => {
-  try {
-    finishExpiredOnlineClasses()
-  } catch (error) {
-    console.error('Online class attendance maintenance failed:', error.message)
-  }
-}
-const onlineClassAttendanceTimer = setInterval(onlineClassAttendanceMaintenance, 15_000)
-onlineClassAttendanceTimer.unref()
-onlineClassAttendanceMaintenance()
-backfillStudentEntitlements()
-subscriptionMaintenance()
-if (process.env.HOST) server.listen(port, process.env.HOST, logServerStart)
-else server.listen(port, logServerStart)
-
-server.on('error', async (error) => {
-  if (error.code === 'EADDRINUSE') {
-    try {
-      const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) })
-      const health = await response.json()
-      if (response.ok && health.ok === true && typeof health.aiConfigured === 'boolean') {
-        if (health.features?.communityChat !== true || health.features?.superAdminSchoolProvisioning !== true) {
-          console.error(`An older Vester Tutor AI API is using port ${port}. Stop that server and restart with "npm run dev" so current endpoints and database migrations load.`)
-          process.exitCode = 1
-          return
-        }
-        console.log(`A compatible Vester Tutor AI API is already running on port ${port}.`)
-        console.log('npm run dev starts both the website and API; do not start a second API with npm run server.')
-        return
-      }
-    } catch {
-      // The port may belong to another service or the existing API may not be ready.
-    }
-    console.error(`Port ${port} is already in use by another service. Stop that service before starting the tutor API.`)
-    process.exitCode = 1
-    return
-  }
-  console.error('The tutor API could not start:', error)
-  process.exitCode = 1
-})
-const stopWorkers = () => {
-  stopDocumentWorker()
-  stopActivityAnalysisWorker()
-}
-process.on('SIGINT', stopWorkers)
-process.on('SIGTERM', stopWorkers)
+  personalAssessme
