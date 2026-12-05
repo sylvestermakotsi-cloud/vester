@@ -70,3 +70,22 @@ export async function deleteOfflineRecord(key: string): Promise<void> {
     database.close()
   }
 }
+
+export async function listOfflineRecords(prefix: string): Promise<OfflineStoreRecord[]> {
+  const database = await openDatabase()
+  try {
+    return await new Promise((resolve, reject) => {
+      const transaction = database.transaction(RECORD_STORE, 'readonly')
+      const request = transaction.objectStore(RECORD_STORE).getAll()
+      request.onerror = () => reject(request.error || new Error('Could not list offline records'))
+      request.onsuccess = () => {
+        const records = (request.result as OfflineStoreRecord[]).filter(
+          (record) => record.key.startsWith(prefix)
+        )
+        resolve(records)
+      }
+    })
+  } finally {
+    database.close()
+  }
+}

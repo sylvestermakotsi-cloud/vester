@@ -222,7 +222,7 @@ const API = async <T,>(path: string, init: RequestInit = {}): Promise<T> => {
   try {
     response = await fetch(`/api${path}`, { ...init, credentials: 'same-origin', headers })
   } catch {
-    throw new Error('Cannot reach the app server. In the project folder, run “npm run dev”, then refresh this page.')
+    throw new Error('Network error. Check your connection and try again.')
   }
   const payload = await response.json().catch(() => ({}))
   if (!response.ok) throw new ApiError(payload.error || 'Something went wrong. Please try again.', response.status)
