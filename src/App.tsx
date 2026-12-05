@@ -10,6 +10,7 @@ import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts'
 import { readOfflineRecord, writeOfflineRecord } from './offline-store'
+import { VisualResourceBrowser, type VisualResource } from './VisualResourceBrowser'
 
 const MIN_PASSWORD_LENGTH = 12
 
@@ -50,7 +51,7 @@ type EducationExperience = {
   showInstitutionalUnits: boolean
 }
 type ClassRosterStudent = { student_user_id: string; display_name: string; email: string; academic_level: string }
-type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_id?: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[] }
+type InstitutionClass = { id: string; name: string; academic_level: string; teacher_user_id: string; teacher_name: string; teacher_email: string; institution_id?: string; institution_name?: string; student_count: number; students?: ClassRosterStudent[]; is_class_teacher?: boolean; subjects?: string[]; subject_teachers?: Array<{ id: string; subject_name: string; teacher_user_id: string; teacher_name: string; teacher_email: string }> }
 type AttendanceSessionRecord = { id: string; class_id: string; class_name?: string; session_date: string; title: string; created_at: string }
 type AttendanceRecord = { student_user_id: string; status: 'present' | 'absent' | 'late' | 'excused'; evidence_note?: string }
 type AttendanceDraft = { status: '' | AttendanceRecord['status']; note: string }
@@ -97,7 +98,7 @@ type MonthlyBill = { id: string; institution_id: string; institution_name: strin
 type BillingPayment = { id: string; fee_account_id: string; fee_category_id: string; category_name: string; payment_reference: string; provider: string; phone_number: string; amount_minor: number; currency: string; status: 'pending' | 'processing' | 'successful' | 'failed' | 'cancelled' | 'expired' | 'reversed'; failure_reason?: string; created_at: string; completed_at?: string; receipt_number?: string }
 type BillingOverview = { institution: { institution_id: string; institution_name: string }; accounts: BillingAccount[]; payments: BillingPayment[]; totalOutstandingMinor: number }
 type SubscriptionLifecycle = { id: string; plan_id: string; plan_name: string; amount_minor: number; currency: string; state: string; trial_started_at?: string; trial_ends_at?: string; grace_ends_at?: string; period_started_at?: string; period_ends_at?: string; auto_renew: number }
-type SubscriptionData = { entitlement: SubscriptionLifecycle | null; plans: SubscriptionPlan[]; payments: Array<{ id: string; plan_name?: string; amount_minor: number; currency: string; status: string; created_at: string }> }
+type SubscriptionData = { entitlement: SubscriptionLifecycle | null; institutionCoverage?: Array<{ institution_id: string; institution_name: string; plan_id: string; plan_name: string; starts_at: string; ends_at: string }>; plans: SubscriptionPlan[]; payments: Array<{ id: string; plan_name?: string; amount_minor: number; currency: string; status: string; created_at: string }> }
 type Role = 'student' | 'parent' | 'teacher' | 'lecturer' | 'tutor' | 'content_manager' | 'administrator' | 'registrar' | 'admissions_officer' | 'finance_officer' | 'safeguarding_officer' | 'super_admin'
 type Subject = { id: string; name: string; code: string; color: string }
 type LabId = 'electronics' | 'programming' | 'statistics' | 'chemistry' | 'biology' | 'physics' | 'mathematics' | 'engineering'
@@ -352,6 +353,10 @@ const teacherNavGroups = [
   { heading: 'TEACHER RESOURCES', items: [{ id: 'teacher-shared-resources', label: 'Shared resources', icon: BookOpen }, { id: 'teacher-growth', label: 'Professional growth', icon: TrendingUp }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
+const classTeacherOnlyPages = new Set([
+  'teacher-command', 'teacher-lessons', 'teacher-productivity', 'teacher-parent-messages',
+  'classroom-pulses', 'teacher-lab-assignments', 'attendance', 'academic-rewards', 'online-classes',
+])
 const parentNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Parent dashboard', icon: LayoutDashboard }, { id: 'parent-messages', label: 'Teacher messages', icon: MessageCircle }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
@@ -448,6 +453,7 @@ function App() {
   const [educationExperience, setEducationExperience] = useState<EducationExperience | null>(null)
   const [videoTopic, setVideoTopic] = useState('')
   const [activeRole, setActiveRole] = useState<Role>('student')
+  const [hasClassTeacherAssignment, setHasClassTeacherAssignment] = useState(false)
   const studentChatDisabled = activeRole === 'student' && memberships.some((membership) => membership.student_chat_enabled === 0)
   const [superAdminContext, setSuperAdminContext] = useState(false)
   const [aiConfigured, setAiConfigured] = useState(false)
@@ -974,6 +980,26 @@ function App() {
     setRemindersEnabled(localStorage.getItem(`tutor-reminders-${user.id}`) === 'on')
   }, [user])
   useEffect(() => {
+    if (!user || !['teacher', 'lecturer', 'tutor'].includes(activeRole)) {
+      setHasClassTeacherAssignment(false)
+      return
+    }
+    let active = true
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: assignedClasses }) => {
+        if (active) setHasClassTeacherAssignment(assignedClasses.length > 0)
+      })
+      .catch((error) => {
+        console.error('Could not check class-teacher access:', error)
+        if (active) setHasClassTeacherAssignment(false)
+      })
+    return () => { active = false }
+  }, [user?.id, activeRole])
+  useEffect(() => {
+      if (!hasClassTeacherAssignment && ['teacher', 'lecturer', 'tutor'].includes(activeRole)
+        && classTeacherOnlyPages.has(page)) setPage('dashboard')
+  }, [hasClassTeacherAssignment, activeRole, page])
+  useEffect(() => {
     if (!user || !remindersEnabled || !timetable.length) return
     const checkReminders = () => {
       const now = eastAfricaClock()
@@ -1035,8 +1061,11 @@ function App() {
     } finally { setLoading(false) }
   }
   const navigate = (next: string) => { setPage(next); setMobileNav(false); setSearch('') }
+  const educatorNavigation = hasClassTeacherAssignment ? teacherNavGroups : teacherNavGroups
+    .map((group) => ({ ...group, items: group.items.filter((item) => !classTeacherOnlyPages.has(item.id)) }))
+    .filter((group) => group.items.length > 0)
   const visibleNavGroups = ['teacher', 'lecturer', 'tutor'].includes(activeRole)
-    ? teacherNavGroups
+    ? educatorNavigation
     : activeRole === 'parent'
       ? parentNavGroups
       : activeRole === 'content_manager'
@@ -2760,6 +2789,7 @@ type AssignmentReviewSubmission = {
   aiMarkDraft?: AssignmentAiMarkDraft | null
 }
 type CatAnswer = number | boolean | string | Array<number | null>
+type CatVisualCredit = Pick<VisualResource, 'title' | 'sourceUrl' | 'license' | 'artist'>
 type TimedCatQuestion = {
   type: CatQuestionDraft['type']
   prompt: string
@@ -2767,6 +2797,8 @@ type TimedCatQuestion = {
   pairs?: Array<{ prompt: string; answer?: number }>
   answer?: CatAnswer
   imageAssetId?: string
+  imageUrl?: string
+  imageCredit?: CatVisualCredit
 }
 type CatQuestionDraft = {
   type: 'multiple-choice' | 'true-false' | 'short-answer' | 'matching'
@@ -2776,12 +2808,25 @@ type CatQuestionDraft = {
   pairs: Array<{ prompt: string; answer: number }>
   imageAssetId?: string
   imageAssetName?: string
+  imageUrl?: string
+  imageCredit?: CatVisualCredit
+  acceptedAnswers: string[]
+  markingGuide: string
   explanation?: string
 }
 type ReusableCatQuestion = { id: string; questionType: CatQuestionDraft['type']; prompt: string; content: Partial<CatQuestionDraft> & { explanation?: string } }
 type CatReviewAttempt = { id: string; student_user_id: string; display_name: string; email: string; score: number | null; original_score: number | null; revised_score: number | null; total: number; submitted_at: string | null }
 type CatIntegrityEvent = { sequence: number; eventType: string; actorRole: 'student' | 'teacher' | 'system'; occurredAt: string; details: Record<string, unknown> }
 type CatIntegrityTrail = { status: 'verified' | 'tampered' | 'unavailable'; coverage: 'complete' | 'partial' | 'in_progress' | 'unavailable'; source: string; limitations: string; events: CatIntegrityEvent[] }
+type CatAiMarkSuggestion = { questionIndex: number; awardPoint: boolean; confidence: number; evidence: string; rationale: string }
+type CatAiMarkDraft = { id: string; status: 'pending' | 'applied' | 'dismissed'; sourceSha256: string; suggestions: CatAiMarkSuggestion[] }
+type CatReviewQuestion = { prompt: string; type: string; options?: string[]; selected?: CatAnswer; correct: boolean; answer?: CatAnswer; acceptedAnswers?: string[]; explanation?: string; markingGuide?: string; imageUrl?: string; imageCredit?: CatVisualCredit }
+type CatAttemptReviewData = {
+  attempt: { id: string; studentUserId: string; studentName: string; score: number; originalScore: number; total: number }
+  integrity: CatIntegrityTrail
+  review: CatReviewQuestion[]
+  aiMarkDraft?: CatAiMarkDraft | null
+}
 type CatAppeal = { id: string; attempt_id: string; assessment_title: string; student_name: string; student_email: string; reason: string; status: string; original_score: number; original_total: number; revision_score: number | null; resolution?: string }
 const newCatQuestion = (type: CatQuestionDraft['type'] = 'multiple-choice'): CatQuestionDraft => ({
   type,
@@ -2789,7 +2834,38 @@ const newCatQuestion = (type: CatQuestionDraft['type'] = 'multiple-choice'): Cat
   options: type === 'matching' ? ['Choice 1', 'Choice 2', 'Choice 3'] : ['', '', '', ''],
   answer: type === 'true-false' ? true : type === 'short-answer' ? '' : 0,
   pairs: type === 'matching' ? [{ prompt: '', answer: 0 }, { prompt: '', answer: 1 }] : [],
+  acceptedAnswers: [],
+  markingGuide: '',
 })
+
+const visualResourceCitation = (resource: VisualResource) => [
+  `![${resource.title.replace(/^File:/, '').replace(/[\]\r\n]/g, ' ')}](${resource.thumbnailUrl})`,
+  `Visual reference: ${resource.title.replace(/^File:/, '')}`,
+  `Source: ${resource.sourceUrl}`,
+  `Creator: ${resource.artist || 'Not listed'} · License: ${resource.license}`,
+].join('\n')
+
+function LinkifiedText({ text, className }: { text: string; className?: string }) {
+  const renderLinks = (value: string, keyPrefix: string) => value.split(/(https?:\/\/[^\s<>]+)/g).map((part, index) => {
+    if (!/^https?:\/\//i.test(part)) return part
+    try {
+      const url = new URL(part)
+      if (url.protocol !== 'https:' && url.protocol !== 'http:') return part
+      return <a key={`${keyPrefix}-${index}`} href={url.toString()} target="_blank" rel="noopener noreferrer">{part}</a>
+    } catch {
+      return part
+    }
+  })
+  return <span className={className} style={{ whiteSpace: 'pre-wrap' }}>
+    {text.split(/(!\[[^\]\r\n]{1,300}\]\(https:\/\/upload\.wikimedia\.org\/[^\s)]+\))/g).map((part, index) => {
+      const image = part.match(/^!\[([^\]]{1,300})\]\((https:\/\/upload\.wikimedia\.org\/[^\s)]+)\)$/)
+      if (image) {
+        return <figure className="visual-reference-embed" key={`image-${index}`}><img src={image[2]} alt={image[1]} loading="lazy" referrerPolicy="no-referrer" /><figcaption>{image[1]}</figcaption></figure>
+      }
+      return renderLinks(part, `text-${index}`)
+    })}
+  </span>
+}
 
 function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [classes, setClasses] = useState<InstitutionClass[]>([])
@@ -2798,7 +2874,10 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   const [questionBank, setQuestionBank] = useState<ReusableCatQuestion[]>([])
   const [reviewAssessmentId, setReviewAssessmentId] = useState('')
   const [reviewAttempts, setReviewAttempts] = useState<CatReviewAttempt[]>([])
-  const [selectedReview, setSelectedReview] = useState<{ attempt: { studentName: string; score: number; originalScore: number; total: number }; integrity: CatIntegrityTrail; review: Array<{ prompt: string; options?: string[]; selected?: CatAnswer; correct: boolean; answer?: CatAnswer; explanation?: string }> } | null>(null)
+  const [selectedReview, setSelectedReview] = useState<CatAttemptReviewData | null>(null)
+  const [aiProcessingConsent, setAiProcessingConsent] = useState(false)
+  const [approvedAiQuestionIndexes, setApprovedAiQuestionIndexes] = useState<number[]>([])
+  const [aiMarkDecisionNote, setAiMarkDecisionNote] = useState('')
   const [appeals, setAppeals] = useState<CatAppeal[]>([])
   const [myAppeals, setMyAppeals] = useState<CatAppeal[]>([])
   const [appealReason, setAppealReason] = useState('')
@@ -2821,7 +2900,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     try {
       if (isTeacher) {
         const [classResult, assessmentResult, questionResult, appealResult] = await Promise.all([
-          API<{ classes: InstitutionClass[] }>('/teacher/classes'),
+          API<{ classes: InstitutionClass[] }>('/teacher/classes?includeSubjectAssignments=1'),
           API<{ assessments: TimedCatSummary[] }>(`/teacher/class-cats${showArchivedCats ? '?includeArchived=1' : ''}`),
           API<{ questions: ReusableCatQuestion[] }>('/assessment-questions'),
           API<{ appeals: CatAppeal[] }>('/assessment-appeals'),
@@ -2845,6 +2924,12 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     } finally { setLoading(false) }
   }
   useEffect(() => { void load() }, [isTeacher, showArchivedCats])
+  useEffect(() => {
+    const selectedClass = classes.find((item) => item.id === classId)
+    if (selectedClass && !selectedClass.is_class_teacher) {
+      setSubject((current) => selectedClass.subjects?.includes(current) ? current : selectedClass.subjects?.[0] || '')
+    }
+  }, [classId, classes])
   const createCat = async (event: FormEvent) => {
     event.preventDefault()
     try {
@@ -2866,7 +2951,14 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   }
   const chooseQuestionType = (index: number, type: CatQuestionDraft['type']) => {
     setQuestions((current) => current.map((item, itemIndex) => itemIndex === index
-      ? { ...newCatQuestion(type), prompt: item.prompt, imageAssetId: item.imageAssetId, imageAssetName: item.imageAssetName }
+      ? {
+          ...newCatQuestion(type),
+          prompt: item.prompt,
+          imageAssetId: item.imageAssetId,
+          imageAssetName: item.imageAssetName,
+          imageUrl: item.imageUrl,
+          imageCredit: item.imageCredit,
+        }
       : item))
   }
   const reuseQuestion = (index: number, questionId: string) => {
@@ -2889,7 +2981,7 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
     setError('')
     try {
       const asset = await uploadLearningAsset(file)
-      updateQuestion(index, { imageAssetId: asset.id, imageAssetName: asset.original_name })
+      updateQuestion(index, { imageAssetId: asset.id, imageAssetName: asset.original_name, imageUrl: undefined, imageCredit: undefined })
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not upload this question image.')
     } finally { setUploadingImageFor(null) }
@@ -2908,16 +3000,54 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       setReviewAssessmentId(id)
       setReviewAttempts(result.attempts)
       setSelectedReview(null)
+      setAiProcessingConsent(false)
+      setApprovedAiQuestionIndexes([])
+      setAiMarkDecisionNote('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not load CAT attempts.')
     }
   }
   const viewCatAttempt = async (studentId: string) => {
     try {
-      const result = await API<NonNullable<typeof selectedReview>>(`/class-cats/${reviewAssessmentId}/attempts/${studentId}`)
+      const result = await API<CatAttemptReviewData>(`/class-cats/${reviewAssessmentId}/attempts/${studentId}`)
       setSelectedReview(result)
+      setAiProcessingConsent(false)
+      setApprovedAiQuestionIndexes([])
+      setAiMarkDecisionNote('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not review this CAT attempt.')
+    }
+  }
+  const generateCatAiMark = async () => {
+    if (!selectedReview || !aiProcessingConsent) return
+    try {
+      const result = await API<{ aiMarkDraft: CatAiMarkDraft }>(
+        `/class-cats/${reviewAssessmentId}/attempts/${selectedReview.attempt.studentUserId}/ai-mark`,
+        request('POST', { confirmedAiProcessing: true }),
+      )
+      setSelectedReview((current) => current ? { ...current, aiMarkDraft: result.aiMarkDraft } : current)
+      setApprovedAiQuestionIndexes([])
+      setError('')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not generate AI marking suggestions.')
+    }
+  }
+  const decideCatAiMark = async (decision: 'apply' | 'dismiss') => {
+    if (!selectedReview?.aiMarkDraft) return
+    try {
+      await API(
+        `/class-cats/${reviewAssessmentId}/attempts/${selectedReview.attempt.studentUserId}/ai-mark/${selectedReview.aiMarkDraft.id}`,
+        request('PATCH', {
+          decision,
+          acceptedQuestionIndexes: decision === 'apply' ? approvedAiQuestionIndexes : [],
+          note: aiMarkDecisionNote,
+        }),
+      )
+      await viewCatAttempt(selectedReview.attempt.studentUserId)
+      const result = await API<{ attempts: CatReviewAttempt[] }>(`/class-cats/${reviewAssessmentId}/attempts`)
+      setReviewAttempts(result.attempts)
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not save the CAT marking decision.')
     }
   }
   const decideAppeal = async (appeal: CatAppeal, status: 'under_review' | 'resolved' | 'declined') => {
@@ -2961,7 +3091,9 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
   return <><PageHeading eyebrow="TIMED CLASS ASSESSMENTS" title="Class CATs" description={isTeacher ? 'Create and review timed assessments for learners on your assigned rosters.' : 'Your teacher’s timed CATs appear here. Answers save automatically and each CAT is marked when time ends.'} />
     {error && <div className="form-alert" role="alert">{error}</div>}
     {isTeacher && <section className="panel cat-author-panel"><div className="panel-heading"><div><span className="eyebrow">ASSESSMENT AUTHORING</span><h3>Create a timed CAT</h3></div><ClipboardCheck size={18} /></div>
-      {classes.length ? <form className="cat-author-form" onSubmit={createCat}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>CAT title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Weekly science CAT" /></label><label>Subject<input maxLength={100} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Science" /></label><label>Topic<input required maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Topic being assessed" /></label><label>Opens at<input required type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={5} max={180} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="cat-instructions">Instructions<textarea maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Instructions shown before the CAT" /></label>
+      {classes.length ? <form className="cat-author-form" onSubmit={createCat}><label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label><label>CAT title<input required maxLength={120} value={title} onChange={(event) => setTitle(event.target.value)} placeholder="Weekly science CAT" /></label><label>Subject{classes.find((item) => item.id === classId)?.is_class_teacher
+          ? <input maxLength={100} value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="Science" />
+          : <select required value={subject} onChange={(event) => setSubject(event.target.value)}>{(classes.find((item) => item.id === classId)?.subjects || []).map((name) => <option key={name} value={name}>{name}</option>)}</select>}</label><label>Topic<input required maxLength={120} value={topic} onChange={(event) => setTopic(event.target.value)} placeholder="Topic being assessed" /></label><label>Opens at<input required type="datetime-local" value={opensAt} onChange={(event) => setOpensAt(event.target.value)} /></label><label>Duration (minutes)<input required type="number" min={5} max={180} value={durationMinutes} onChange={(event) => setDurationMinutes(Number(event.target.value))} /></label><label className="cat-instructions">Instructions<textarea maxLength={1000} value={instructions} onChange={(event) => setInstructions(event.target.value)} placeholder="Instructions shown before the CAT" /></label>
         {questions.map((question, index) => <fieldset className="cat-question-editor" key={index}>
           <legend>Question {index + 1}</legend>
           {questionBank.length > 0 && <label>Reuse a saved question<select value="" onChange={(event) => reuseQuestion(index, event.target.value)}><option value="">Choose from your question bank</option>{questionBank.map((savedQuestion) => <option value={savedQuestion.id} key={savedQuestion.id}>{savedQuestion.prompt.slice(0, 100)}</option>)}</select></label>}
@@ -2971,14 +3103,34 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
           <label>Question text<textarea required maxLength={1000} value={question.prompt} onChange={(event) => updateQuestion(index, { prompt: event.target.value })} /></label>
           <div className="cat-question-media">
             <label className="cat-image-upload"><ImagePlus size={14} />{uploadingImageFor === index ? 'Uploading image…' : question.imageAssetName || 'Browse for a circuit or image'}<input type="file" accept="image/jpeg,image/png,image/webp" disabled={uploadingImageFor !== null} onChange={(event) => { void uploadQuestionImage(index, event.target.files?.[0]); event.target.value = '' }} /></label>
+            <details className="cat-visual-browser"><summary>Browse web diagrams and circuits</summary><VisualResourceBrowser
+              api={API}
+              buttonLabel="Use in question"
+              onSelect={(resource) => updateQuestion(index, {
+                imageAssetId: undefined,
+                imageAssetName: undefined,
+                imageUrl: resource.thumbnailUrl,
+                imageCredit: {
+                  title: resource.title,
+                  sourceUrl: resource.sourceUrl,
+                  license: resource.license,
+                  artist: resource.artist,
+                },
+              })}
+            /></details>
             {question.imageAssetId && <><img src={`/api/learning-assets/${question.imageAssetId}`} alt={`Question ${index + 1} attachment`} /><Button type="button" variant="quiet" onClick={() => updateQuestion(index, { imageAssetId: undefined, imageAssetName: undefined })}>Remove image <X size={13} /></Button></>}
+            {question.imageUrl && <div className="cat-web-visual"><img src={question.imageUrl} alt={question.imageCredit?.title || `Question ${index + 1} diagram`} referrerPolicy="no-referrer" /><span>{question.imageCredit?.title} · {question.imageCredit?.license}</span><a href={question.imageCredit?.sourceUrl} target="_blank" rel="noopener noreferrer">Check source and license <ArrowUpRight size={12} /></a><Button type="button" variant="quiet" onClick={() => updateQuestion(index, { imageUrl: undefined, imageCredit: undefined })}>Remove visual <X size={13} /></Button></div>}
           </div>
           {question.type === 'multiple-choice' && <>
             <div className="cat-options-editor">{question.options.map((option, optionIndex) => <label key={optionIndex}>Option {optionIndex + 1}<input required maxLength={300} value={option} onChange={(event) => updateQuestion(index, { options: question.options.map((value, valueIndex) => valueIndex === optionIndex ? event.target.value : value) })} /></label>)}</div>
             <label>Correct answer<select value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: Number(event.target.value) })}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>Option {optionIndex + 1}{option ? ` · ${option.slice(0, 42)}` : ''}</option>)}</select></label>
           </>}
           {question.type === 'true-false' && <label>Correct answer<select value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: event.target.value === 'true' })}><option value="true">True</option><option value="false">False</option></select></label>}
-          {question.type === 'short-answer' && <label>Correct answer for automatic marking<input required maxLength={1000} value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: event.target.value })} /></label>}
+          {question.type === 'short-answer' && <>
+            <label>Expected answer<input required maxLength={1000} value={String(question.answer)} onChange={(event) => updateQuestion(index, { answer: event.target.value })} /></label>
+            <label>Other accepted answers<textarea maxLength={8000} value={(question.acceptedAnswers || []).join(' | ')} onChange={(event) => updateQuestion(index, { acceptedAnswers: event.target.value.split('|').map((answer) => answer.trim()).filter(Boolean).slice(0, 8) })} placeholder="Optional. Separate clear alternatives with |" /></label>
+            <label>What makes an answer correct?<textarea maxLength={1000} value={question.markingGuide || ''} onChange={(event) => updateQuestion(index, { markingGuide: event.target.value })} placeholder="For a definition, note the essential idea. The teacher can request an AI comparison after submissions." /></label>
+          </>}
           {question.type === 'matching' && <div className="cat-matching-editor">
             <span>Write each prompt, then choose its matching case. Matches must be unique.</span>
             {question.pairs.map((pair, pairIndex) => <div key={pairIndex}><label>Match prompt {pairIndex + 1}<input required maxLength={300} value={pair.prompt} onChange={(event) => updateQuestion(index, { pairs: question.pairs.map((value, valueIndex) => valueIndex === pairIndex ? { ...value, prompt: event.target.value } : value) })} /></label><label>Matching case<select value={pair.answer} onChange={(event) => updateQuestion(index, { pairs: question.pairs.map((value, valueIndex) => valueIndex === pairIndex ? { ...value, answer: Number(event.target.value) } : value) })}>{question.options.map((option, optionIndex) => <option key={optionIndex} value={optionIndex}>{option || `Case ${optionIndex + 1}`}</option>)}</select></label></div>)}
@@ -3000,9 +3152,36 @@ function ClassCatsPage({ isTeacher }: { isTeacher: boolean }) {
       </article>)}
       {!reviewAttempts.length && <div className="connection-hint">No learner attempts yet.</div>}
       {selectedReview && <CatIntegrityTimeline integrity={selectedReview.integrity} />}
+      {selectedReview && <section className="cat-ai-mark-review">
+        <div><span className="eyebrow">ASSISTED SHORT-ANSWER REVIEW</span><h4>Compare answers by meaning</h4>
+          <p>AI suggestions are not official marks. Only unmatched short answers and their question guidance are sent for comparison; review the quoted evidence and approve each point yourself.</p></div>
+        {(!selectedReview.aiMarkDraft || selectedReview.aiMarkDraft.status !== 'pending') && <div className="cat-ai-mark-consent">
+          <label><input type="checkbox" checked={aiProcessingConsent} onChange={(event) => setAiProcessingConsent(event.target.checked)} /> I confirm this CAT data may be processed by the institution's configured AI provider.</label>
+          <Button type="button" variant="secondary" disabled={!aiProcessingConsent} onClick={() => void generateCatAiMark()}>{selectedReview.aiMarkDraft ? 'Review remaining answers' : 'Generate suggestions'} <Brain size={14} /></Button>
+        </div>}
+        {selectedReview.aiMarkDraft?.status === 'pending' && <>
+          <div className="cat-ai-mark-suggestions">{selectedReview.aiMarkDraft.suggestions.map((suggestion) => {
+            const item = selectedReview.review[suggestion.questionIndex]
+            return <article key={suggestion.questionIndex}>
+              <label className="cat-ai-mark-select"><input type="checkbox" disabled={!suggestion.awardPoint} checked={approvedAiQuestionIndexes.includes(suggestion.questionIndex)} onChange={(event) => setApprovedAiQuestionIndexes((current) => event.target.checked
+                ? [...current, suggestion.questionIndex]
+                : current.filter((index) => index !== suggestion.questionIndex))} />Question {suggestion.questionIndex + 1}: {suggestion.awardPoint ? 'suggested for a point' : 'no point suggested'}</label>
+              <small>Confidence {Math.round(suggestion.confidence * 100)}% · {item?.prompt}</small>
+              <p><strong>Learner evidence:</strong> “{suggestion.evidence || 'No exact supporting excerpt provided'}”</p>
+              <p>{suggestion.rationale}</p>
+            </article>
+          })}</div>
+          <label className="cat-ai-mark-note">Teacher decision note<input maxLength={2000} value={aiMarkDecisionNote} onChange={(event) => setAiMarkDecisionNote(event.target.value)} placeholder="Optional context for this review" /></label>
+          <div className="cat-ai-mark-actions"><Button type="button" disabled={!approvedAiQuestionIndexes.length} onClick={() => void decideCatAiMark('apply')}>Approve selected points <Check size={14} /></Button><Button type="button" variant="quiet" onClick={() => void decideCatAiMark('dismiss')}>Dismiss suggestions</Button></div>
+        </>}
+        {selectedReview.aiMarkDraft && selectedReview.aiMarkDraft.status !== 'pending' && <p className="cat-ai-mark-final">AI suggestions {selectedReview.aiMarkDraft.status}. Only points explicitly approved by the teacher affect the official CAT score.</p>}
+      </section>}
       {selectedReview && <div className="answer-review">{selectedReview.review.map((item, index) => <article className={`answer-review-item ${item.correct ? 'review-correct' : 'review-incorrect'}`} key={index}>
         <strong>{index + 1}. {item.prompt}</strong>
+        {item.imageUrl && <figure className="cat-question-web-visual"><img className="cat-question-image" src={item.imageUrl} alt={item.imageCredit?.title || 'Assessment diagram'} loading="lazy" referrerPolicy="no-referrer" /><figcaption>{item.imageCredit?.title} · {item.imageCredit?.license} <a href={item.imageCredit?.sourceUrl} target="_blank" rel="noopener noreferrer">Source</a></figcaption></figure>}
         <span>{item.correct ? 'Correct' : 'Incorrect'} · learner answered {JSON.stringify(item.selected ?? null)} · answer {JSON.stringify(item.answer ?? null)}</span>
+        {item.acceptedAnswers?.length ? <p><strong>Accepted alternatives:</strong> {item.acceptedAnswers.join(' · ')}</p> : null}
+        {item.markingGuide && <p><strong>Teacher's marking guide:</strong> {item.markingGuide}</p>}
         {item.explanation && <p>{item.explanation}</p>}
       </article>)}</div>}
     </section>}
@@ -3041,6 +3220,9 @@ function CatIntegrityTimeline({ integrity }: { integrity: CatIntegrityTrail }) {
     attempt_submitted: 'Submitted by learner',
     attempt_timed_out: 'Submitted automatically at timeout',
     teacher_reviewed: 'Teacher opened individual review',
+    ai_mark_draft_generated: 'AI suggestions generated for teacher review',
+    ai_mark_draft_approved: 'Teacher approved selected AI suggestions',
+    ai_mark_draft_dismissed: 'Teacher dismissed AI suggestions',
     appeal_opened: 'Student requested mark review',
     appeal_decision: 'Teacher recorded an appeal decision',
   }
@@ -3155,6 +3337,7 @@ function TimedCatAttempt({ attemptId, onDone }: { attemptId: string; onDone: () 
         <span className="eyebrow">QUESTION {String(currentQuestion + 1).padStart(2, '0')} OF {assessment.questions.length} · {question.type.replaceAll('-', ' ')}</span>
         <h3>{question.prompt}</h3>
         {question.imageAssetId && <img className="cat-question-image" src={`/api/learning-assets/${question.imageAssetId}`} alt="Diagram or image for this question" />}
+        {question.imageUrl && <figure className="cat-question-web-visual"><img className="cat-question-image" src={question.imageUrl} alt={question.imageCredit?.title || 'Assessment diagram'} loading="lazy" referrerPolicy="no-referrer" /><figcaption>{question.imageCredit?.title} · {question.imageCredit?.license} <a href={question.imageCredit?.sourceUrl} target="_blank" rel="noopener noreferrer">Source</a></figcaption></figure>}
         {question.type === 'multiple-choice' && <div className="cat-answer-options">{(question.options || []).map((option, optionIndex) => {
           const selected = answers[String(currentQuestion)] === optionIndex
           const correct = attempt.submittedAt && question.answer === optionIndex
@@ -3408,6 +3591,126 @@ function SuperAdminAiAccessPanel({ institutionId }: { institutionId: string }) {
   </section>
 }
 
+function ClassSubjectTeacherManager({ institutionId, classItem, teachers, onChanged }: {
+  institutionId: string
+  classItem: InstitutionClass
+  teachers: Array<Pick<AdminMember, 'user_id' | 'email' | 'display_name'>>
+  onChanged: () => Promise<void>
+}) {
+  const [subjectName, setSubjectName] = useState('')
+  const [teacherUserId, setTeacherUserId] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const assign = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!subjectName.trim() || !teacherUserId || saving) return
+    setSaving(true)
+    try {
+      await API(`/institutions/${institutionId}/classes/${classItem.id}/subject-teachers`, request('POST', {
+        subjectName: subjectName.trim(), teacherUserId,
+      }))
+      setSubjectName('')
+      setError('')
+      await onChanged()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not assign this subject teacher.') }
+    finally { setSaving(false) }
+  }
+  const unassign = async (assignmentId: string) => {
+    setSaving(true)
+    try {
+      await API(`/institutions/${institutionId}/classes/${classItem.id}/subject-teachers/${assignmentId}`, { method: 'DELETE' })
+      setError('')
+      await onChanged()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not remove this subject-teacher assignment.') }
+    finally { setSaving(false) }
+  }
+  return <details className="class-subject-teacher-manager">
+    <summary>Subject teachers ({classItem.subject_teachers?.length || 0})</summary>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {classItem.subject_teachers?.map((assignment) => <div className="class-subject-teacher-row" key={assignment.id}>
+      <span><strong>{assignment.subject_name}</strong><small>{assignment.teacher_name || assignment.teacher_email}</small></span>
+      <Button type="button" variant="quiet" disabled={saving} onClick={() => void unassign(assignment.id)}>Remove</Button>
+    </div>)}
+    <form className="institution-management-form" onSubmit={(event) => void assign(event)}>
+      <label>Subject<input required maxLength={120} value={subjectName} onChange={(event) => setSubjectName(event.target.value)} placeholder="e.g. Mathematics" /></label>
+      <label>Subject teacher<select required value={teacherUserId} onChange={(event) => setTeacherUserId(event.target.value)}><option value="">Select an educator</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select></label>
+      <Button type="submit" disabled={saving || !subjectName.trim() || !teacherUserId}>{saving ? 'Saving…' : 'Assign subject'} <Plus size={14} /></Button>
+    </form>
+  </details>
+}
+
+type InstitutionTeacherBillingData = {
+  educators: Array<{ user_id: string; email: string; display_name: string; role: Role; covered_until: string | null }>
+  plans: Array<{ id: string; name: string; amount_minor: number; currency: string; billing_period: string }>
+  subscriptions: Array<{ id: string; plan_id: string; status: string; starts_at: string | null; ends_at: string | null; plan_name: string; currency: string; seat_price_minor: number; total_amount_minor: number | null; payment_status: string | null; invoice_number: string | null; seat_count: number; created_at: string }>
+}
+
+function InstitutionTeacherBilling({ institutionId }: { institutionId: string }) {
+  const [data, setData] = useState<InstitutionTeacherBillingData | null>(null)
+  const [planId, setPlanId] = useState('')
+  const [teacherUserIds, setTeacherUserIds] = useState<string[]>([])
+  const [phone, setPhone] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [submitting, setSubmitting] = useState(false)
+  const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
+  const load = async () => {
+    if (!institutionId) { setData(null); setLoading(false); return }
+    try {
+      const result = await API<InstitutionTeacherBillingData>(`/institutions/${institutionId}/teacher-subscriptions`)
+      setData(result)
+      setPlanId((current) => result.plans.some((plan) => plan.id === current) ? current : result.plans[0]?.id || '')
+      setTeacherUserIds((current) => {
+        const valid = current.filter((id) => result.educators.some((educator) => educator.user_id === id))
+        return valid.length ? valid : result.educators.filter((educator) => educator.covered_until).map((educator) => educator.user_id)
+      })
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load teacher-seat billing.') }
+    finally { setLoading(false) }
+  }
+  useEffect(() => { setData(null); setLoading(true); setNotice(''); void load() }, [institutionId])
+  const selectedPlan = data?.plans.find((plan) => plan.id === planId)
+  const totalMinor = (selectedPlan?.amount_minor || 0) * teacherUserIds.length
+  const checkout = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!planId || !teacherUserIds.length || !phone.trim() || submitting) return
+    setSubmitting(true)
+    setNotice('')
+    try {
+      await API(`/institutions/${institutionId}/teacher-subscriptions/checkout`, request('POST', {
+        planId, teacherUserIds, phoneNumber: phone, idempotencyKey: crypto.randomUUID(),
+      }))
+      setNotice('M-PESA payment prompt sent. Teacher access begins after Safaricom verifies the payment.')
+      await load()
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not initiate teacher-seat payment.') }
+    finally { setSubmitting(false) }
+  }
+  return <section className="panel institution-teacher-billing">
+    <div className="panel-heading"><div><span className="eyebrow">TEACHER ACCESS BILLING</span><h3>School-paid monthly teacher seats</h3></div><CreditCard size={18} /></div>
+    <p>Choose the teachers the institution will cover for the next monthly period. Each selected seat uses the existing monthly plan rate. Access is granted only after the M-PESA callback verifies the full payment.</p>
+    {error && <div className="form-alert" role="alert">{error}</div>}
+    {notice && <div className="connection-hint" role="status">{notice}</div>}
+    {loading ? <div className="connection-hint">Loading teacher seats…</div> : <form className="institution-teacher-billing-form" onSubmit={(event) => void checkout(event)}>
+      <label>Monthly plan<select required value={planId} onChange={(event) => setPlanId(event.target.value)}><option value="">Select a plan</option>{data?.plans.map((plan) => <option key={plan.id} value={plan.id}>{plan.name} · {money(plan.amount_minor, plan.currency)} per teacher</option>)}</select></label>
+      <label>M-PESA phone<input required type="tel" value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="0712345678" /></label>
+      <div className="institution-teacher-seat-list"><strong>Select paid teacher seats</strong>{data?.educators.map((teacher) => <label className="institution-teacher-seat-row" key={teacher.user_id}>
+        <input type="checkbox" checked={teacherUserIds.includes(teacher.user_id)} onChange={(event) => setTeacherUserIds((current) => event.target.checked
+          ? [...current, teacher.user_id]
+          : current.filter((id) => id !== teacher.user_id))} />
+        <span><strong>{teacher.display_name || teacher.email}</strong><small>{teacher.role}{teacher.covered_until ? ` · school access through ${formattedDate(teacher.covered_until)}` : ''}</small></span>
+      </label>)}
+        {!data?.educators.length && <span className="connection-hint">Add teachers to this institution before selecting paid seats.</span>}
+      </div>
+      <div className="institution-teacher-billing-total"><span>{teacherUserIds.length} selected · one month</span><strong>{selectedPlan ? money(totalMinor, selectedPlan.currency) : 'Choose a plan'}</strong></div>
+      <Button type="submit" disabled={submitting || !planId || !teacherUserIds.length || !phone.trim()}>{submitting ? 'Starting payment…' : 'Pay for selected seats'} <ArrowRight size={14} /></Button>
+    </form>}
+    {data?.subscriptions.length ? <div className="institution-teacher-subscription-history"><h4>Recent school teacher subscriptions</h4>{data.subscriptions.slice(0, 6).map((subscription) => <div className="institution-teacher-subscription-row" key={subscription.id}>
+      <span><strong>{subscription.plan_name} · {subscription.seat_count} seats</strong><small>{subscription.payment_status || subscription.status}{subscription.invoice_number ? ` · ${subscription.invoice_number}` : ''}{subscription.ends_at ? ` · through ${formattedDate(subscription.ends_at)}` : ''}</small></span>
+      <b>{subscription.total_amount_minor ? money(subscription.total_amount_minor, subscription.currency) : subscription.status.replaceAll('_', ' ')}</b>
+    </div>)}</div> : null}
+  </section>
+}
+
 function AdminDashboardPage({ role: activeRole, requesterId, onNavigate }: { role: Role; requesterId: string; onNavigate: (page: string) => void }) {
   const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
   const [members, setMembers] = useState<AdminMember[]>([])
@@ -3602,8 +3905,9 @@ function AdminDashboardPage({ role: activeRole, requesterId, onNavigate }: { rol
       </section>
     </div>
     <section className="panel institution-classes-panel"><div className="panel-heading"><div><span className="eyebrow">CLASS DIRECTORY</span><h3>Classes, teachers, and rosters</h3></div><span className="portal-badge">{classes.length} classes</span></div>
-      {classes.length ? <div className="institution-class-table">{classes.map((item) => <article className="institution-class-row" key={item.id}><div className="institution-class-title"><strong>{item.name}</strong><small>{item.academic_level || 'No level set'} · {item.student_count} students</small></div><label>Assigned teacher<select value={item.teacher_user_id} onChange={(event) => void reassignClassTeacher(item.id, event.target.value)} aria-label={`Teacher for ${item.name}`}><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select></label><div className="institution-class-students">{item.students?.slice(0, 4).map((student) => <button key={student.student_user_id} onClick={() => void loadStudentProgress(student.student_user_id)}>{initials(student.display_name || student.email)}<span>{student.display_name || student.email}</span></button>)}</div></article>)}</div> : <div className="connection-hint">{loading ? 'Loading classes…' : teachers.length ? 'Create a class to begin organising your institution.' : 'Add a teacher before creating classes.'}</div>}
+      {classes.length ? <div className="institution-class-table">{classes.map((item) => <article className="institution-class-row" key={item.id}><div className="institution-class-title"><strong>{item.name}</strong><small>{item.academic_level || 'No level set'} · {item.student_count} students</small></div><label>Assigned class teacher<select value={item.teacher_user_id} onChange={(event) => void reassignClassTeacher(item.id, event.target.value)} aria-label={`Class teacher for ${item.name}`}><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select></label><div className="institution-class-students">{item.students?.slice(0, 4).map((student) => <button key={student.student_user_id} onClick={() => void loadStudentProgress(student.student_user_id)}>{initials(student.display_name || student.email)}<span>{student.display_name || student.email}</span></button>)}</div><ClassSubjectTeacherManager institutionId={institutionId} classItem={item} teachers={teachers} onChanged={() => loadInstitution(institutionId)} /></article>)}</div> : <div className="connection-hint">{loading ? 'Loading classes…' : teachers.length ? 'Create a class to begin organising learners.' : 'Add a teacher before creating classes.'}</div>}
     </section>
+    {activeRole === 'administrator' && institutionId && <InstitutionTeacherBilling institutionId={institutionId} />}
     <section className="panel institution-member-card"><div className="institution-member-head"><div><span className="eyebrow">INSTITUTION DIRECTORY</span><h3>People and access</h3></div><form className="institution-add-member" onSubmit={addInstitutionMember}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value as Role)} aria-label="Member role"><option value="student">Student</option><option value="teacher">Teacher</option><option value="lecturer">Lecturer</option><option value="tutor">Tutor</option><option value="parent">Parent / guardian</option></select><Button type="submit" disabled={!institutionId || !memberEmail.trim()}>Add member <Plus size={14} /></Button></form></div>
       <div className="institution-member-tools"><label className="institution-member-search"><Search size={15} /><input type="search" value={memberSearch} onChange={(event) => setMemberSearch(event.target.value)} placeholder="Search students or teachers" /></label><div className="institution-member-tabs" aria-label="Member list"><button className={activeMemberTable === 'students' ? 'active' : ''} onClick={() => setActiveMemberTable('students')}>Students <span>{filteredStudents.length}</span></button><button className={activeMemberTable === 'teachers' ? 'active' : ''} onClick={() => setActiveMemberTable('teachers')}>Teachers <span>{filteredTeachers.length}</span></button></div></div>
       {activeMemberTable === 'students' ? <div className="institution-member-table">
@@ -4292,7 +4596,8 @@ export function InstitutionPage({ onError }: { onError: (message: string) => voi
         {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) ? <><form className="institution-config-form" onSubmit={updateInstitutionSector}><label>Education level<select value={selectedEducationSector} onChange={(event) => setSelectedEducationSector(event.target.value)}>{educationLevelOptions.map((option) => <option value={option.value} key={option.value}>{option.label}</option>)}</select></label><Button type="submit">Save institution level <Check size={14} /></Button></form><div className="member-list">{members.map((member) => <div className="member-row" key={member.user_id}><span className="avatar">{initials(member.display_name || member.email)}</span><span><strong>{member.display_name || member.email}</strong><small>{member.email}</small></span><select value={member.role} onChange={(event) => setMembers((current) => current.map((item) => item.user_id === member.user_id ? { ...item, role: event.target.value } : item))} aria-label={`Role for ${member.email}`}>{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button variant="secondary" onClick={() => void assignRole(member)}>Save role</Button>{selected.role === 'administrator' && !['administrator', 'super_admin'].includes(member.role) && <Button variant="quiet" className="button-danger" onClick={() => void removeMember(member)}>Remove</Button>}</div>)}</div><form className="inline-create" onSubmit={invite}><input type="email" required value={memberEmail} onChange={(event) => setMemberEmail(event.target.value)} placeholder="Existing account email" aria-label="Existing account email" /><select value={memberRole} onChange={(event) => setMemberRole(event.target.value)} aria-label="Institution role">{portalRoles.filter((item) => item.value !== 'super_admin').map((item) => <option value={item.value} key={item.value}>{item.label}</option>)}</select><Button type="submit">Add member <Plus size={14} /></Button></form>
           <div className="class-roster-manager"><div className="panel-heading"><div><span className="eyebrow">CLASS ROSTERS</span><h3>Teacher-led classes</h3></div><GraduationCap size={18} /></div>
             <form className="inline-create" onSubmit={createClass}><input required value={className} onChange={(event) => setClassName(event.target.value)} placeholder="Class name" aria-label="Class name" /><input value={classLevel} onChange={(event) => setClassLevel(event.target.value)} placeholder="Level (optional)" aria-label="Academic level" /><select required value={classTeacherId} onChange={(event) => setClassTeacherId(event.target.value)} aria-label="Class teacher"><option value="">Select a teacher</option>{teachers.map((teacher) => <option value={teacher.user_id} key={teacher.user_id}>{teacher.display_name || teacher.email}</option>)}</select><Button type="submit" disabled={!teachers.length}>Create class <Plus size={14} /></Button></form>
-            {classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.teacher_name || item.teacher_email} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span></div>)}
+            {classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.teacher_name || item.teacher_email} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span>{selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) && <ClassSubjectTeacherManager institutionId={selectedId} classItem={item} teachers={teachers} onChanged={() => load(selectedId)} />}</div>)}
+            {selected && (selected.role === 'administrator' || selected.role === 'super_admin' || institutionAdminRoles.includes(selected.role as Role)) && <InstitutionTeacherBilling institutionId={selectedId} />}
             {classes.length > 0 && <form className="inline-create roster-add-form" onSubmit={addStudent}><select required value={selectedClassId} onChange={(event) => setSelectedClassId(event.target.value)} aria-label="Class to add student to">{classes.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select><select required value={rosterStudentId} onChange={(event) => setRosterStudentId(event.target.value)} aria-label="Student to add to class"><option value="">Select an enrolled student</option>{students.map((student) => <option value={student.user_id} key={student.user_id}>{student.display_name || student.email}</option>)}</select><Button type="submit" disabled={!students.length}>Add to roster <UserPlus size={14} /></Button></form>}
           </div>
         </> : selected && ['teacher', 'lecturer', 'tutor'].includes(selected.role) ? <div className="class-roster-manager"><div className="panel-heading"><div><span className="eyebrow">YOUR CLASSES</span><h3>Assigned rosters</h3></div><GraduationCap size={18} /></div>{classes.length ? classes.map((item) => <div className="class-roster-row" key={item.id}><span><strong>{item.name}{item.academic_level ? ` · ${item.academic_level}` : ''}</strong><small>{item.institution_name} · {item.student_count} students</small>{item.students && item.students.length > 0 && <span className="class-roster-students">{item.students.map((student) => student.display_name || student.email).join(', ')}</span>}</span></div>) : <div className="empty-state">No classes assigned yet.</div>}</div> : <div className="empty-state">Administrators can manage institution members and class rosters here.</div>}
@@ -4473,6 +4778,7 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
   const [assignments, setAssignments] = useState<AssignmentItem[]>([])
   const [classes, setClasses] = useState<InstitutionClass[]>([])
   const [classId, setClassId] = useState('')
+  const [subjectName, setSubjectName] = useState('')
   const [title, setTitle] = useState('')
   const [instructions, setInstructions] = useState('')
   const [assignmentType, setAssignmentType] = useState('written')
@@ -4506,18 +4812,26 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
     try {
       const [assignmentResult, classResult] = await Promise.all([
         API<{ assignments: AssignmentItem[] }>('/assignments'),
-        isEducator ? API<{ classes: InstitutionClass[] }>('/teacher/classes') : Promise.resolve({ classes: [] }),
+        isEducator ? API<{ classes: InstitutionClass[] }>('/teacher/classes?includeSubjectAssignments=1') : Promise.resolve({ classes: [] }),
       ])
       setAssignments(assignmentResult.assignments)
       setSubmissions((current) => Object.fromEntries(assignmentResult.assignments.map((item) => [item.id, current[item.id] ?? item.submission_content ?? ''])))
       setSubmissionAssets((current) => Object.fromEntries(assignmentResult.assignments.map((item) => [item.id, current[item.id] ?? item.submission_attachments ?? []])))
       setClasses(classResult.classes)
       setClassId((current) => classResult.classes.some((item) => item.id === current) ? current : classResult.classes[0]?.id || '')
+      const currentClass = classResult.classes.find((item) => item.id === classId) || classResult.classes[0]
+      if (currentClass && !currentClass.is_class_teacher && currentClass.subjects?.length === 1) setSubjectName(currentClass.subjects[0])
       setError('')
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Could not load assignments.')
     } finally { setLoading(false) }
   }, [isEducator])
+  useEffect(() => {
+    const selectedClass = classes.find((item) => item.id === classId)
+    if (selectedClass && !selectedClass.is_class_teacher) {
+      setSubjectName((current) => selectedClass.subjects?.includes(current) ? current : selectedClass.subjects?.[0] || '')
+    }
+  }, [classId, classes])
   useEffect(() => { void load() }, [load])
   useEffect(() => {
     const timer = window.setInterval(() => setClock(Date.now()), 1000)
@@ -4540,13 +4854,14 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
     setSaving(true)
     try {
       await API('/assignments', request('POST', {
-        classId, title, instructions, assignmentType, maxScore, status,
+        classId, subjectName, title, instructions, assignmentType, maxScore, status,
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
         timeLimitMinutes: timeLimitMinutes ? Number(timeLimitMinutes) : null,
         assetIds: assignmentAssets.map((asset) => asset.id),
       }))
       setTitle('')
       setInstructions('')
+      setSubjectName('')
       setDueAt('')
       setTimeLimitMinutes('')
       setAssignmentAssets([])
@@ -4790,6 +5105,9 @@ function AssignmentsPage({ role, onNotify }: { role: Role; onNotify: (message: s
       <div className="panel-heading"><div><span className="eyebrow">EDUCATOR TOOLS</span><h3>Create an assignment</h3></div><FileText size={18} /></div>
       {classes.length ? <form className="assignment-create-form" onSubmit={createAssignment}>
         <label>Class<select required value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option value={item.id} key={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+        <label>Subject{classes.find((item) => item.id === classId)?.is_class_teacher
+          ? <input maxLength={120} value={subjectName} onChange={(event) => setSubjectName(event.target.value)} placeholder="Optional" />
+          : <select required value={subjectName} onChange={(event) => setSubjectName(event.target.value)}>{(classes.find((item) => item.id === classId)?.subjects || []).map((subject) => <option key={subject} value={subject}>{subject}</option>)}</select>}</label>
         <label>Title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
         <label>Instructions<textarea required maxLength={10000} value={instructions} onChange={(event) => setInstructions(event.target.value)} /></label>
         <label>Type<select value={assignmentType} onChange={(event) => setAssignmentType(event.target.value)}><option value="written">Written</option><option value="practical">Practical</option><option value="project">Project</option><option value="presentation">Presentation</option><option value="portfolio">Portfolio</option></select></label>
@@ -5518,6 +5836,15 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
       onError(reason instanceof Error ? reason.message : 'Could not research this question.', 'error')
     } finally { setResearching(false) }
   }
+  const attachVisualReference = (resource: VisualResource) => {
+    const citation = visualResourceCitation(resource)
+    const nextDescription = `${description}${description ? '\n\n' : ''}${citation}`
+    if (nextDescription.length > 4000) {
+      onError('This project description is full. Shorten it before adding another visual reference.', 'error')
+      return
+    }
+    setDescription(nextDescription)
+  }
   const savePortfolioChanges = async (entry: LearnerPortfolioEntry) => {
     const changes = portfolioDrafts[entry.id]
     if (!changes) return
@@ -5549,6 +5876,7 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
         <label>What did you work on?<textarea maxLength={4000} value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Describe the question, project, methods, or contribution." /></label>
         <label>Reflection<textarea maxLength={10000} value={reflection} onChange={(event) => setReflection(event.target.value)} placeholder="What did you learn? What would you improve next time?" /></label>
         <section className="portfolio-research-tools"><label>Research question<input maxLength={1000} value={researchQuestion} onChange={(event) => setResearchQuestion(event.target.value)} placeholder="What do you need to investigate?" /></label><Button type="button" variant="secondary" disabled={!researchQuestion.trim() || researching} onClick={() => void researchWithAi()}>{researching ? 'Researching…' : 'Research with AI'} <Brain size={14} /></Button>{researchAnswer && <div className="portfolio-research-answer"><p>{researchAnswer}</p><Button type="button" variant="quiet" onClick={() => setDescription((current) => `${current}${current ? '\n\n' : ''}AI research notes:\n${researchAnswer}`)}>Add research to description <ArrowRight size={13} /></Button></div>}</section>
+        <div className="portfolio-visual-resources"><VisualResourceBrowser api={API} buttonLabel="Add source to project" onSelect={attachVisualReference} /></div>
         <label>Website prototype HTML<textarea className="portfolio-code-editor" maxLength={50000} value={prototypeHtml} onChange={(event) => setPrototypeHtml(event.target.value)} placeholder="Paste or write a self-contained HTML/CSS/JavaScript prototype to preview it." /></label>
         {prototypeHtml.trim() && <div className="portfolio-preview"><div className="portfolio-preview-heading"><strong>Live preview</strong><span>Isolated from your account and network</span></div><iframe title="Website prototype preview" sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={portfolioPreviewDocument(prototypeHtml)} /></div>}
         {memberships.some((item) => item.role === 'student') && <label>Institution for teacher review<select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}><option value="">Keep this portfolio private</option>{memberships.filter((item) => item.role === 'student').map((item) => <option key={item.institution_id} value={item.institution_id}>{item.institution_name}</option>)}</select></label>}
@@ -5562,7 +5890,7 @@ function ProjectsResearchPage({ memberships, onError }: { memberships: Instituti
       <div className="panel-heading"><div><span className="eyebrow">YOUR SUBMISSIONS</span><h3>Portfolio evidence</h3></div><FileText size={18} /></div>
       {error && <div className="form-alert" role="alert">{error}</div>}
       {loading ? <div className="connection-hint">Loading your portfolio…</div> : entries.length ? <div className="project-entry-list">{entries.map((entry) => <article className="project-entry-item" key={entry.id}>
-        <div><h4>{entry.title}{entry.owner_name && !entry.is_owner ? ` · shared by ${entry.owner_name}` : ''}</h4><p>{entry.description || 'No project description added.'}</p>{entry.reflection && <blockquote>{entry.reflection}</blockquote>}
+        <div><h4>{entry.title}{entry.owner_name && !entry.is_owner ? ` · shared by ${entry.owner_name}` : ''}</h4><p><LinkifiedText text={entry.description || 'No project description added.'} /></p>{entry.reflection && <blockquote><LinkifiedText text={entry.reflection} /></blockquote>}
           {entry.assets?.length ? <div className="portfolio-asset-grid">{entry.assets.map((asset) => <div key={asset.id}><a href={`/api/learning-assets/${asset.id}`} target="_blank" rel="noreferrer">{asset.media_type.startsWith('image/') ? <img src={`/api/learning-assets/${asset.id}`} alt={asset.original_name} /> : asset.media_type.startsWith('video/') ? <video src={`/api/learning-assets/${asset.id}`} controls /> : <FileText size={22} />}</a><span>{asset.original_name}</span></div>)}</div> : null}
           {entry.collaborators?.length ? <div className="portfolio-collaborators"><strong>Collaborators</strong>{entry.collaborators.map((person) => <span key={person.user_id}>{person.display_name || person.email} · {person.status}</span>)}</div> : null}
           {entry.collaborators?.some((person) => person.status === 'accepted') && <details className="portfolio-shared-editor"><summary>Edit shared project</summary><label>Project title<input maxLength={180} value={portfolioDrafts[entry.id]?.title ?? entry.title} onChange={(event) => updatePortfolioDraft(entry, 'title', event.target.value)} /></label><label>Project description<textarea maxLength={4000} value={portfolioDrafts[entry.id]?.description ?? entry.description} onChange={(event) => updatePortfolioDraft(entry, 'description', event.target.value)} /></label><label>Reflection<textarea maxLength={10000} value={portfolioDrafts[entry.id]?.reflection ?? entry.reflection} onChange={(event) => updatePortfolioDraft(entry, 'reflection', event.target.value)} /></label><label>Website prototype HTML<textarea className="portfolio-code-editor" maxLength={50000} value={portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? ''} onChange={(event) => updatePortfolioDraft(entry, 'prototypeHtml', event.target.value)} /></label>{(portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? '').trim() && <div className="portfolio-preview"><div className="portfolio-preview-heading"><strong>Live preview</strong><span>Isolated from your account and network</span></div><iframe title={`${entry.title} website prototype preview`} sandbox="allow-scripts" referrerPolicy="no-referrer" srcDoc={portfolioPreviewDocument(portfolioDrafts[entry.id]?.prototypeHtml ?? entry.prototype_html ?? '')} /></div>}<Button type="button" disabled={!portfolioDrafts[entry.id]} onClick={() => void savePortfolioChanges(entry)}>Save shared changes <Check size={14} /></Button></details>}
@@ -5640,6 +5968,7 @@ function BillingPage({ initialTab, memberships, onError }: { initialTab: 'statem
   }, [selectedAccount, data])
   const outstanding = data?.totalOutstandingMinor || 0
   const lifecycle = subscription?.entitlement
+  const institutionCoverage = subscription?.institutionCoverage || []
   const subscriptionExpiry = lifecycle?.state === 'TRIAL_ACTIVE' ? lifecycle.trial_ends_at : lifecycle?.state === 'GRACE_PERIOD' ? lifecycle.grace_ends_at : lifecycle?.period_ends_at
   const daysRemaining = subscriptionExpiry ? Math.max(0, Math.ceil((new Date(`${subscriptionExpiry.replace(' ', 'T')}Z`).getTime() - Date.now()) / 86400000)) : 0
   const subscribe = async (planId: string) => {
@@ -5683,7 +6012,8 @@ function BillingPage({ initialTab, memberships, onError }: { initialTab: 'statem
   }
   return <><PageHeading eyebrow="BILLING & PAYMENTS" title="Fees, payments and subscriptions" description="Review your institution fee statement, manage VESTER access, pay securely with M-PESA, and track verified transactions." />
     {billingMemberships.length > 0 && <label className="billing-institution-select"><span>Institution fee account</span><select value={institutionId} onChange={(event) => setInstitutionId(event.target.value)}>{billingMemberships.map((membership) => <option key={membership.institution_id} value={membership.institution_id}>{membership.institution_name}</option>)}</select></label>}
-    {lifecycle && <section className="panel subscription-status-card"><div><span className="eyebrow">VESTER ACCESS</span><h3>{lifecycle.plan_name || 'VESTER FREE'} · {lifecycle.state.replaceAll('_', ' ')}</h3><p>{lifecycle.state === 'GRACE_PERIOD' ? `AI activities are paused. Payment grace window: ${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining.` : subscriptionExpiry ? `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining · expires ${formattedDate(subscriptionExpiry)}` : 'Choose a plan to continue using AI learning services.'}</p></div><div className="subscription-status-actions"><label className="renew-toggle"><input type="checkbox" checked={Boolean(lifecycle.auto_renew)} onChange={() => void toggleAutoRenew()} /> Auto-renew with my consent</label>{lifecycle.state !== 'ACTIVE' && lifecycle.state !== 'TRIAL_ACTIVE' && <Button onClick={() => setTab('plans')}>Renew access <ArrowRight size={15} /></Button>}</div></section>}
+    {lifecycle && <section className="panel subscription-status-card"><div><span className="eyebrow">VESTER ACCESS</span><h3>{lifecycle.plan_name || 'VESTER FREE'} · {lifecycle.state.replaceAll('_', ' ')}</h3><p>{lifecycle.state === 'GRACE_PERIOD' ? `AI activities are paused. Payment grace window: ${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining.` : subscriptionExpiry ? `${daysRemaining} day${daysRemaining === 1 ? '' : 's'} remaining · expires ${formattedDate(subscriptionExpiry)}` : 'Choose a plan to continue using AI learning services.'}</p></div><div className="subscription-status-actions"><label className="renew-toggle"><input type="checkbox" checked={Boolean(lifecycle.auto_renew)} onChange={() => void toggleAutoRenew()} /> Auto-renew with my consent</label>{institutionCoverage.length === 0 && lifecycle.state !== 'ACTIVE' && lifecycle.state !== 'TRIAL_ACTIVE' && <Button onClick={() => setTab('plans')}>Renew access <ArrowRight size={15} /></Button>}</div></section>}
+    {institutionCoverage.map((coverage) => <section className="panel institution-coverage-note" key={coverage.institution_id}><CheckCircle2 size={18} /><div><strong>Your institution is paying for your teacher access</strong><span>{coverage.institution_name} · {coverage.plan_name} · access through {formattedDate(coverage.ends_at)}. You do not need to buy an individual plan while this seat is active.</span></div></section>)}
     {lifecycle?.state === 'TRIAL_ACTIVE' && <section className="panel billing-access-note"><CheckCircle2 size={18} /><div><strong>AI-generated services are available during your 30-day free plan</strong><span>Your free period begins after email verification. After 30 days, AI-generated activities pause until you activate a paid plan. Institution fees remain available throughout.</span></div><Button variant="secondary" onClick={() => setTab('payment')}>Pay fees <ArrowRight size={15} /></Button></section>}
     <div className="billing-summary"><MetricCard icon={<CreditCard size={17} />} label="Outstanding balance" value={money(outstanding)} note={`For ${data?.institution.institution_name || 'this institution'}`} tint="rose" /><MetricCard icon={<CheckCircle2 size={17} />} label="Verified payments" value={data?.payments.filter((item) => item.status === 'successful').length || 0} note="Successful transactions" tint="mint" /><MetricCard icon={<Clock3 size={17} />} label="Awaiting confirmation" value={data?.payments.filter((item) => ['pending', 'processing'].includes(item.status)).length || 0} note="Safaricom callbacks pending" tint="amber" /></div>
     <div className="billing-tabs">{[['statement', 'Fee statement'], ['payment', 'Make a payment'], ['history', 'Payment history'], ['receipts', 'Invoices & receipts'], ['plans', 'Payment plans']].map(([value, label]) => <button key={value} className={tab === value ? 'billing-tab-active' : ''} onClick={() => setTab(value as typeof tab)}>{label}</button>)}</div>
@@ -7599,7 +7929,7 @@ function NotesPage({ notes, documents, search, onCreate, onRefresh, onError }: {
     try { await API(`/notes/${active.id}`, request('PATCH', { title: active.title, content: active.content })); await onRefresh(); onError('Note saved.') }
     catch (error) { onError((error as Error).message) }
   }
-  return <><PageHeading eyebrow="YOUR IDEAS, KEPT CLOSE" title="My notes" description="Collect what clicks, keep track of the little insights, and give your future self a head start." action={<Button onClick={() => { setActive(null); onCreate() }}><Plus size={15} /> New note</Button>} /><DocumentLibrary documents={documents} onRefresh={onRefresh} onError={onError} /><div className="notes-layout"><div className="notes-list"><div className="notes-list-heading"><span>ALL NOTES <i>{filtered.length}</i></span><Search size={15} /></div>{filtered.length ? filtered.map((note) => <button key={note.id} className={`note-list-item ${active?.id === note.id ? 'note-item-active' : ''}`} onClick={() => setActive(note)}><span className="note-list-icon"><FileText size={16} /></span><span><strong>{note.title}</strong><small>{note.subject_name || 'Personal note'} · {formattedDate(note.updated_at)}</small><p>{note.content || 'An empty page, ready for your ideas.'}</p></span></button>) : <div className="notes-empty-small">{search ? 'Nothing matches that search.' : 'Your notes will find a home here.'}</div>}</div><div className="note-editor">{active ? <><div className="note-editor-head"><div><span className="eyebrow">{active.subject_name || 'PERSONAL NOTE'}</span><input aria-label="Note title" value={active.title} onChange={(event) => setActive({ ...active, title: event.target.value })} /></div><button className="icon-btn" title="Delete note" onClick={async () => { if (window.confirm('Delete this note permanently?')) { try { await API(`/notes/${active.id}`, request('DELETE')); setActive(null); await onRefresh() } catch (error) { onError((error as Error).message) } } }}><Trash2 size={15} /></button></div><textarea className="note-content-editor" value={active.content} onChange={(event) => setActive({ ...active, content: event.target.value })} placeholder="Start collecting your thoughts…" /><div className="note-editor-footer"><span>Saved notes stay private in your workspace.</span><Button variant="secondary" onClick={() => void save()}>Save changes <Check size={14} /></Button></div></> : <EmptyState icon={<FileText size={20} />} title="A good place for a fresh thought" text="Choose a note from the list, or start a new one and keep your learning close." action={<Button variant="secondary" onClick={onCreate}><Plus size={14} /> Start a note</Button>} />}</div></div></>
+  return <><PageHeading eyebrow="YOUR IDEAS, KEPT CLOSE" title="My notes" description="Collect what clicks, keep track of the little insights, and give your future self a head start." action={<Button onClick={() => { setActive(null); onCreate() }}><Plus size={15} /> New note</Button>} /><DocumentLibrary documents={documents} onRefresh={onRefresh} onError={onError} /><div className="notes-layout"><div className="notes-list"><div className="notes-list-heading"><span>ALL NOTES <i>{filtered.length}</i></span><Search size={15} /></div>{filtered.length ? filtered.map((note) => <button key={note.id} className={`note-list-item ${active?.id === note.id ? 'note-item-active' : ''}`} onClick={() => setActive(note)}><span className="note-list-icon"><FileText size={16} /></span><span><strong>{note.title}</strong><small>{note.subject_name || 'Personal note'} · {formattedDate(note.updated_at)}</small><p>{note.content || 'An empty page, ready for your ideas.'}</p></span></button>) : <div className="notes-empty-small">{search ? 'Nothing matches that search.' : 'Your notes will find a home here.'}</div>}</div><div className="note-editor">{active ? <><div className="note-editor-head"><div><span className="eyebrow">{active.subject_name || 'PERSONAL NOTE'}</span><input aria-label="Note title" value={active.title} onChange={(event) => setActive({ ...active, title: event.target.value })} /></div><button className="icon-btn" title="Delete note" onClick={async () => { if (window.confirm('Delete this note permanently?')) { try { await API(`/notes/${active.id}`, request('DELETE')); setActive(null); await onRefresh() } catch (error) { onError((error as Error).message) } } }}><Trash2 size={15} /></button></div><textarea className="note-content-editor" value={active.content} onChange={(event) => setActive({ ...active, content: event.target.value })} placeholder="Start collecting your thoughts…" /><div className="notes-visual-resources"><VisualResourceBrowser api={API} buttonLabel="Add source to note" onSelect={(resource) => setActive((current) => current ? { ...current, content: `${current.content}${current.content ? '\n\n' : ''}${visualResourceCitation(resource)}` } : current)} /></div><div className="note-content-preview"><strong>Note preview</strong><p><LinkifiedText text={active.content || 'Your note preview will appear here.'} /></p></div><div className="note-editor-footer"><span>Saved notes stay private in your workspace.</span><Button variant="secondary" onClick={() => void save()}>Save changes <Check size={14} /></Button></div></> : <EmptyState icon={<FileText size={20} />} title="A good place for a fresh thought" text="Choose a note from the list, or start a new one and keep your learning close." action={<Button variant="secondary" onClick={onCreate}><Plus size={14} /> Start a note</Button>} />}</div></div></>
 }
 
 function TaskSyncPanel({ online, queue, receipts, error, onRetry, onResolve }: {

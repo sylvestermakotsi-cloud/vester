@@ -109,9 +109,11 @@ test('auth routes, video search, and SPA links work without optional providers',
       }))
     assert.ok(csp['frame-src'].includes('https://phet.colorado.edu'))
     assert.ok(csp['connect-src'].includes('https://wandbox.org'))
+    assert.ok(csp['img-src'].includes('https://upload.wikimedia.org'))
 
     const unauthenticatedVideoSearch = await fetch(`${baseUrl}/api/videos/search?q=biology`)
     assert.equal(unauthenticatedVideoSearch.status, 401)
+    assert.equal((await fetch(`${baseUrl}/api/visual-resources/search?q=circuits`)).status, 401)
     assert.equal((await fetch(`${baseUrl}/api/companion/context`)).status, 401)
     assert.equal((await fetch(`${baseUrl}/api/companion/answer`, {
       method: 'POST',
@@ -657,7 +659,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '058')
+    assert.equal(superAdminOverview.operations.schemaVersion, '060')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -1610,6 +1612,9 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(teacherCatReviewPayload.review.every((item) => item.correct), true)
     assert.equal(teacherCatReviewPayload.integrity.status, 'verified')
     assert.ok(teacherCatReviewPayload.integrity.events.some((event) => event.eventType === 'teacher_reviewed'))
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}/ai-mark`, teacher.cookie, 'POST', { confirmedAiProcessing: false })).status, 400)
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}/ai-mark`, teacher.cookie, 'POST', { confirmedAiProcessing: true })).status, 409)
+    assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}/ai-mark`, otherTeacher.cookie, 'POST', { confirmedAiProcessing: true })).status, 404)
     assert.equal((await apiRequest(`/class-cats/${catId}/attempts/${account.user.id}`, otherTeacher.cookie)).status, 403)
     const createdAppeal = await apiRequest(`/class-cat-attempts/${attemptId}/appeal`, sessionCookie, 'POST', {
       reason: 'Please check the last response.',
