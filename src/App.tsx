@@ -5069,11 +5069,19 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
   type BehaviorRecord = { id: string; student_name: string; class_name: string; category: string; observation: string; follow_up: string; status: string; occurred_at: string }
   type AcademicReport = { id: string; student_name: string; class_name: string; title: string; period: string; summary: string; status: string; snapshot: unknown }
   type QuestionBank = { id: string; title: string; subject_name: string; status: string; item_count: number }
+  type QuestionBankItem = { id: string; prompt: string; options: string[]; answer_index: number | null; explanation: string; difficulty: 'easy' | 'medium' | 'hard'; learning_outcome: string }
 
   const [tasks, setTasks] = useState<ProductivityTask[]>([])
   const [behavior, setBehavior] = useState<BehaviorRecord[]>([])
   const [reports, setReports] = useState<AcademicReport[]>([])
   const [banks, setBanks] = useState<QuestionBank[]>([])
+  const [selectedBankId, setSelectedBankId] = useState('')
+  const [bankItems, setBankItems] = useState<QuestionBankItem[]>([])
+  const [bankItemPrompt, setBankItemPrompt] = useState('')
+  const [bankItemOptions, setBankItemOptions] = useState('Option A\nOption B')
+  const [bankItemAnswer, setBankItemAnswer] = useState(0)
+  const [bankItemDifficulty, setBankItemDifficulty] = useState<'easy' | 'medium' | 'hard'>('medium')
+  const [bankItemExplanation, setBankItemExplanation] = useState('')
   const [classes, setClasses] = useState<InstitutionClass[]>([])
   const [memberships, setMemberships] = useState<InstitutionMembership[]>([])
   const [institutionId, setInstitutionId] = useState('')
@@ -5106,6 +5114,8 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
       setBehavior(productivity.behavior)
       setReports(productivity.reports)
       setBanks(productivity.questionBanks)
+      setSelectedBankId((current) => productivity.questionBanks.some((bank) => bank.id === current)
+        ? current : productivity.questionBanks[0]?.id || '')
       setClasses(classResult.classes)
       const eligible = access.memberships.filter((item) => ['teacher', 'lecturer', 'tutor'].includes(item.role))
       setMemberships(eligible)
@@ -5119,6 +5129,16 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
     }
   }, [])
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!selectedBankId) {
+      setBankItems([])
+      return
+    }
+    API<{ bank: QuestionBank & { items: QuestionBankItem[] } }>(`/teacher/productivity/question-banks/${encodeURIComponent(selectedBankId)}`)
+      .then(({ bank }) => setBankItems(bank.items))
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load question-bank items.'))
+  }, [selectedBankId])
 
   useEffect(() => {
     const selected = classes.find((item) => item.id === classId)
@@ -5183,16 +5203,84 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
     finally { setSaving(false) }
   }
 
+  const updateBehavior = async (record: BehaviorRecord, status: 'followed_up' | 'closed') => {
+    try {
+      await API(`/teacher/productivity/behavior/${record.id}`, request('PATCH', {
+        status,
+        followUp: record.follow_up,
+      }))
+      await load()
+      onNotify(status === 'closed' ? 'Classroom record closed.' : 'Follow-up recorded.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this classroom record.')
+    }
+  }
+
+  const updateReport = async (report: AcademicReport, status: 'reviewed' | 'issued') => {
+    try {
+      await API(`/teacher/productivity/reports/${report.id}`, request('PATCH', {
+        status,
+        summary: report.summary,
+      }))
+      await load()
+      onNotify(status === 'issued' ? 'Report marked issued.' : 'Report reviewed.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this report.')
+    }
+  }
+
+  const addBankItem = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!selectedBankId || !bankItemPrompt.trim() || saving) return
+    const options = bankItemOptions.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+    if (options.length < 2) {
+      setError('Objective questions need at least two answer options.')
+      return
+    }
+    setSaving(true)
+    try {
+      await API(`/teacher/productivity/question-banks/${selectedBankId}/items`, request('POST', {
+        prompt: bankItemPrompt,
+        options,
+        answerIndex: bankItemAnswer,
+        explanation: bankItemExplanation,
+        difficulty: bankItemDifficulty,
+      }))
+      setBankItemPrompt('')
+      setBankItemExplanation('')
+      setSelectedBankId((current) => current)
+      await load()
+      const { bank } = await API<{ bank: QuestionBank & { items: QuestionBankItem[] } }>(`/teacher/productivity/question-banks/${encodeURIComponent(selectedBankId)}`)
+      setBankItems(bank.items)
+      onNotify('Question added to the bank.', 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not add this question.')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const updateBankStatus = async (bank: QuestionBank, status: 'draft' | 'published' | 'archived') => {
+    try {
+      await API(`/teacher/productivity/question-banks/${bank.id}`, request('PATCH', { status }))
+      await load()
+      onNotify(`Question bank ${status}.`, 'success')
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : 'Could not update this question bank.')
+    }
+  }
+
   const createBank = async (event: FormEvent) => {
     event.preventDefault()
     if (!institutionId || !bankTitle.trim() || saving) return
     setSaving(true)
     try {
-      await API('/teacher/productivity/question-banks', request('POST', {
+      const { bank } = await API<{ bank: QuestionBank }>('/teacher/productivity/question-banks', request('POST', {
         institutionId, title: bankTitle, subjectName: bankSubject,
       }))
       setBankTitle('')
       setBankSubject('')
+      setSelectedBankId(bank.id)
       await load()
       onNotify('Question bank draft created.', 'success')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this question bank.') }
@@ -5238,7 +5326,22 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
               <label className="teacher-studio-wide">Subject or unit<input value={bankSubject} onChange={(event) => setBankSubject(event.target.value)} maxLength={180} /></label>
               <div className="teacher-studio-wide"><Button type="submit" variant="secondary" disabled={saving || !bankTitle.trim()}>Create draft <Plus size={14} /></Button></div>
             </form>
-            {banks.map((bank) => <div className="workflow-option-row" key={bank.id}><span><strong>{bank.title}</strong><small>{bank.subject_name || 'General'} · {bank.item_count} items</small></span><span className="invitation-status">{bank.status}</span></div>)}
+            {banks.length > 0 && <label className="teacher-studio-wide">Selected bank<select value={selectedBankId} onChange={(event) => setSelectedBankId(event.target.value)}>{banks.map((bank) => <option key={bank.id} value={bank.id}>{bank.title} · {bank.item_count} items</option>)}</select></label>}
+            {selectedBankId && <form className="teacher-studio-form workflow-form" onSubmit={addBankItem}>
+              <label className="teacher-studio-wide">Question prompt<input value={bankItemPrompt} onChange={(event) => setBankItemPrompt(event.target.value)} maxLength={3000} required /></label>
+              <label className="teacher-studio-wide">Answer options (one per line)<textarea value={bankItemOptions} onChange={(event) => setBankItemOptions(event.target.value)} rows={3} maxLength={700} required /></label>
+              <label>Correct option index<select value={bankItemAnswer} onChange={(event) => setBankItemAnswer(Number(event.target.value))}>{bankItemOptions.split(/\r?\n/).filter((item) => item.trim()).map((item, index) => <option key={index} value={index}>{index + 1}. {item.trim()}</option>)}</select></label>
+              <label>Difficulty<select value={bankItemDifficulty} onChange={(event) => setBankItemDifficulty(event.target.value as 'easy' | 'medium' | 'hard')}><option value="easy">Easy</option><option value="medium">Medium</option><option value="hard">Hard</option></select></label>
+              <label className="teacher-studio-wide">Explanation<textarea value={bankItemExplanation} onChange={(event) => setBankItemExplanation(event.target.value)} rows={2} maxLength={3000} /></label>
+              <div className="teacher-studio-wide"><Button type="submit" disabled={saving || !bankItemPrompt.trim()}>{saving ? 'Adding…' : 'Add question'} <Plus size={14} /></Button></div>
+            </form>}
+            {banks.map((bank) => <div className="workflow-option-row" key={bank.id}>
+              <button className="subtle-link" onClick={() => setSelectedBankId(bank.id)}><strong>{bank.title}</strong></button>
+              <small>{bank.subject_name || 'General'} · {bank.item_count} items</small>
+              {bank.status !== 'published' && <Button variant="quiet" onClick={() => void updateBankStatus(bank, 'published')}>Publish</Button>}
+              {bank.status === 'published' && <Button variant="quiet" onClick={() => void updateBankStatus(bank, 'archived')}>Archive</Button>}
+            </div>)}
+            {bankItems.length > 0 && <div className="workflow-list">{bankItems.slice(0, 8).map((item) => <article className="workflow-card" key={item.id}><div className="workflow-card-heading"><span className="eyebrow">{item.difficulty}</span><h2>{item.prompt}</h2></div>{item.options.length > 0 && <small>{item.options.map((option, index) => `${index + 1}. ${option}`).join('  ·  ')}</small>}{item.explanation && <p className="workflow-message">{item.explanation}</p>}</article>)}</div>}
           </section>
         </aside>
       </div>
@@ -5255,10 +5358,24 @@ function TeacherProductivityPage({ onNotify }: { onNotify: (message: string, kin
         </section>
         <section className="panel workflow-panel">
           <div className="panel-heading"><div><span className="eyebrow">REPORT HISTORY</span><h3>Drafts awaiting review</h3></div><ShieldCheck size={18} /></div>
-          {reports.length ? reports.map((report) => <article className="workflow-card" key={report.id}><div className="workflow-card-heading"><div><span className="eyebrow">{report.class_name} · {report.student_name}</span><h2>{report.title}</h2></div><span className="invitation-status">{report.status}</span></div><small>{report.period}</small>{report.summary && <p className="workflow-message">{report.summary}</p>}<small>Evidence snapshot: persisted mastery, attendance and marked submissions.</small></article>) : <p className="connection-hint">No report drafts have been created.</p>}
+          {reports.length ? reports.map((report) => <article className="workflow-card" key={report.id}>
+            <div className="workflow-card-heading"><div><span className="eyebrow">{report.class_name} · {report.student_name}</span><h2>{report.title}</h2></div><span className="invitation-status">{report.status}</span></div>
+            <small>{report.period}</small>
+            {report.summary && <p className="workflow-message">{report.summary}</p>}
+            <small>Evidence snapshot: persisted mastery, attendance and marked submissions.</small>
+            {report.status === 'draft' && <Button variant="secondary" onClick={() => void updateReport(report, 'reviewed')}>Mark reviewed <Check size={14} /></Button>}
+            {report.status === 'reviewed' && <Button onClick={() => void updateReport(report, 'issued')}>Mark issued <Send size={14} /></Button>}
+          </article>) : <p className="connection-hint">No report drafts have been created.</p>}
         </section>
       </div>
-      {behavior.length > 0 && <section className="panel workflow-panel"><div className="panel-heading"><div><span className="eyebrow">RECENT OBSERVATIONS</span><h3>Classroom follow-up</h3></div><Users size={18} /></div><div className="workflow-list">{behavior.map((record) => <article className="workflow-card" key={record.id}><div className="workflow-card-heading"><div><span className="eyebrow">{record.class_name} · {record.student_name}</span><h2>{record.category.replaceAll('_', ' ')}</h2></div><time>{formattedDate(record.occurred_at)}</time></div><p className="workflow-message">{record.observation}</p>{record.follow_up && <small>Follow-up: {record.follow_up}</small>}</article>)}</div></section>}
+      {behavior.length > 0 && <section className="panel workflow-panel"><div className="panel-heading"><div><span className="eyebrow">RECENT OBSERVATIONS</span><h3>Classroom follow-up</h3></div><Users size={18} /></div><div className="workflow-list">{behavior.map((record) => <article className="workflow-card" key={record.id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{record.class_name} · {record.student_name}</span><h2>{record.category.replaceAll('_', ' ')}</h2></div><time>{formattedDate(record.occurred_at)}</time></div>
+        <p className="workflow-message">{record.observation}</p>
+        {record.follow_up && <small>Follow-up: {record.follow_up}</small>}
+        <span className="invitation-status">{record.status.replaceAll('_', ' ')}</span>
+        {record.status === 'open' && <Button variant="secondary" onClick={() => void updateBehavior(record, 'followed_up')}>Record follow-up <ArrowRight size={14} /></Button>}
+        {record.status === 'followed_up' && <Button variant="secondary" onClick={() => void updateBehavior(record, 'closed')}>Close record <Check size={14} /></Button>}
+      </article>)}</div></section>}
     </>}
   </>
 }

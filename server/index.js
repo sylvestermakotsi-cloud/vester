@@ -10295,4 +10295,106 @@ const personalAssessmentMaintenance = () => {
   }
 }
 const personalAssessmentMaintenanceTimer = setInterval(
-  personalAssessme
+  personalAssessmentMaintenance,
+  Number(process.env.PERSONAL_ASSESSMENT_MAINTENANCE_INTERVAL_MS || 15_000),
+)
+personalAssessmentMaintenanceTimer.unref()
+personalAssessmentMaintenance()
+const timedCatMaintenance = () => {
+  try {
+    const expired = db.prepare(`
+      SELECT a.*, cat.questions_json, cat.duration_minutes
+      FROM timed_class_attempts a
+      JOIN timed_class_assessments cat ON cat.id = a.assessment_id
+      WHERE a.submitted_at IS NULL
+        AND datetime(a.started_at, '+' || cat.duration_minutes || ' minutes') <= CURRENT_TIMESTAMP
+      ORDER BY a.started_at
+      LIMIT 100
+    `).all()
+    for (const attempt of expired) gradeTimedCatAttempt(attempt, attempt, 'time_expired')
+  } catch (error) {
+    console.error('Timed CAT marking failed:', error.message)
+  }
+}
+const timedCatMaintenanceTimer = setInterval(timedCatMaintenance, Number(process.env.TIMED_CAT_MAINTENANCE_INTERVAL_MS || 15_000))
+timedCatMaintenanceTimer.unref()
+timedCatMaintenance()
+const timedAssignmentMaintenance = () => {
+  try {
+    const expired = db.prepare(`
+      SELECT submission.assignment_id, submission.student_user_id
+      FROM assignment_submissions submission
+      JOIN assignments assignment ON assignment.id = submission.assignment_id
+      WHERE submission.submitted_at IS NULL
+        AND submission.started_at IS NOT NULL
+        AND assignment.time_limit_minutes IS NOT NULL
+        AND (
+          datetime(submission.started_at, '+' || assignment.time_limit_minutes || ' minutes') <= CURRENT_TIMESTAMP
+          OR (assignment.due_at IS NOT NULL AND datetime(assignment.due_at) <= CURRENT_TIMESTAMP)
+        )
+      ORDER BY submission.started_at
+      LIMIT 100
+    `).all()
+    for (const submission of expired) {
+      try {
+        autoSubmitTimedAssignment(submission.assignment_id, submission.student_user_id)
+      } catch (error) {
+        console.error('Timed assignment auto-submission failed:', error.message)
+      }
+    }
+  } catch (error) {
+    console.error('Timed assignment maintenance failed:', error.message)
+  }
+}
+const timedAssignmentMaintenanceTimer = setInterval(
+  timedAssignmentMaintenance,
+  Number(process.env.TIMED_ASSIGNMENT_MAINTENANCE_INTERVAL_MS || 15_000),
+)
+timedAssignmentMaintenanceTimer.unref()
+timedAssignmentMaintenance()
+const onlineClassAttendanceMaintenance = () => {
+  try {
+    finishExpiredOnlineClasses()
+  } catch (error) {
+    console.error('Online class attendance maintenance failed:', error.message)
+  }
+}
+const onlineClassAttendanceTimer = setInterval(onlineClassAttendanceMaintenance, 15_000)
+onlineClassAttendanceTimer.unref()
+onlineClassAttendanceMaintenance()
+backfillStudentEntitlements()
+subscriptionMaintenance()
+if (process.env.HOST) server.listen(port, process.env.HOST, logServerStart)
+else server.listen(port, logServerStart)
+
+server.on('error', async (error) => {
+  if (error.code === 'EADDRINUSE') {
+    try {
+      const response = await fetch(`http://127.0.0.1:${port}/api/health`, { signal: AbortSignal.timeout(2000) })
+      const health = await response.json()
+      if (response.ok && health.ok === true && typeof health.aiConfigured === 'boolean') {
+        if (health.features?.communityChat !== true || health.features?.superAdminSchoolProvisioning !== true) {
+          console.error(`An older Vester Tutor AI API is using port ${port}. Stop that server and restart with "npm run dev" so current endpoints and database migrations load.`)
+          process.exitCode = 1
+          return
+        }
+        console.log(`A compatible Vester Tutor AI API is already running on port ${port}.`)
+        console.log('npm run dev starts both the website and API; do not start a second API with npm run server.')
+        return
+      }
+    } catch {
+      // The port may belong to another service or the existing API may not be ready.
+    }
+    console.error(`Port ${port} is already in use by another service. Stop that service before starting the tutor API.`)
+    process.exitCode = 1
+    return
+  }
+  console.error('The tutor API could not start:', error)
+  process.exitCode = 1
+})
+const stopWorkers = () => {
+  stopDocumentWorker()
+  stopActivityAnalysisWorker()
+}
+process.on('SIGINT', stopWorkers)
+process.on('SIGTERM', stopWorkers)
