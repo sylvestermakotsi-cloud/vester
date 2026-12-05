@@ -75,7 +75,7 @@ test('applies platform migrations once and preserves relational constraints', as
     await applyMigrations(database, sourceMigrations)
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions', 'institution_campuses', 'institution_faculties', 'institution_departments', 'learner_question_attempts', 'learner_mastery_evidence', 'course_offering_staff', 'document_series', 'document_versions') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057'])
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058'])
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_revisions'").get())
     assert.equal(database.prepare('SELECT COALESCE((SELECT revision FROM task_sync_revisions WHERE task_id = ?), 1) AS revision').get('existing-study-task').revision, 1)
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_platform_sync_user_recent'").get().count, 1)
@@ -180,6 +180,41 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.ok(database.prepare("SELECT name FROM curriculum_competencies WHERE code = 'CRITICAL_THINKING'").get())
     assert.deepEqual(database.prepare("SELECT code FROM laboratory_definitions WHERE institution_id IS NULL ORDER BY code").all().map(({ code }) => code), ['biology', 'chemistry', 'electronics', 'engineering', 'mathematics', 'physics', 'programming', 'statistics'])
     assert.equal(database.prepare("SELECT setting_value FROM platform_settings WHERE setting_key = 'ai_access_mode'").get().setting_value, 'testing')
+    assert.equal(database.prepare("SELECT email FROM users WHERE id = 'vester-ai'").get().email, 'vester-ai@system.local')
+  } finally {
+    database.close()
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+test('restores Vester AI when an existing database is missing its system user', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'vester-ai-user-migration-'))
+  const migrationDirectory = join(directory, 'migrations')
+  const database = new DatabaseSync(join(directory, 'existing.sqlite'))
+  const migrationFile = '058_restore_vester_ai_system_user.sql'
+  await mkdir(migrationDirectory)
+  await copyFile(join(process.cwd(), 'server', 'migrations', migrationFile), join(migrationDirectory, migrationFile))
+  database.exec(`
+    CREATE TABLE users (
+      id TEXT PRIMARY KEY,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      display_name TEXT NOT NULL DEFAULT '',
+      tutor_name TEXT NOT NULL DEFAULT 'Alex',
+      personality TEXT NOT NULL DEFAULT 'Encouraging',
+      teaching_mode TEXT NOT NULL DEFAULT 'University lecturer',
+      account_status TEXT,
+      education_sector TEXT,
+      institution_type TEXT
+    );
+    CREATE TABLE schema_migrations (version TEXT PRIMARY KEY, applied_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
+    INSERT INTO schema_migrations (version) VALUES ('057');
+  `)
+
+  try {
+    await applyMigrations(database, migrationDirectory)
+    assert.equal(database.prepare("SELECT email FROM users WHERE id = 'vester-ai'").get().email, 'vester-ai@system.local')
+    assert.ok(database.prepare("SELECT version FROM schema_migrations WHERE version = '058'").get())
   } finally {
     database.close()
     await rm(directory, { recursive: true, force: true })

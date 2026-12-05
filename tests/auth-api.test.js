@@ -657,7 +657,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '057')
+    assert.equal(superAdminOverview.operations.schemaVersion, '058')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -668,6 +668,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     const deletableAccount = await registerUser('permanent-delete@example.test', 'student')
     assert.equal((await apiRequest(`/super-admin/users/${deletableAccount.user.id}`, schoolAdminCookie, 'DELETE')).status, 403)
     assert.equal((await apiRequest(`/super-admin/users/${platformAdmin.user.id}`, platformAdmin.cookie, 'DELETE')).status, 400)
+    assert.equal((await apiRequest('/super-admin/users/vester-ai', platformAdmin.cookie, 'DELETE')).status, 400)
     const deletedAccount = await apiRequest(`/super-admin/users/${deletableAccount.user.id}`, platformAdmin.cookie, 'DELETE')
     assert.equal(deletedAccount.status, 200)
     assert.deepEqual(await deletedAccount.json(), { ok: true, storageCleanupIncomplete: false })
@@ -1174,6 +1175,13 @@ test('auth routes, video search, and SPA links work without optional providers',
     const scheduledAiClass = (await scheduledAiClassResponse.json()).session
     assert.equal(scheduledAiClass.status, 'scheduled')
     assert.equal((await apiRequest('/ai-classrooms', parent.cookie)).status, 403)
+    const selfScheduledAiClass = await apiRequest('/ai-classrooms', sessionCookie, 'POST', {
+      title: 'Vester AI revision lesson',
+      topic: 'Practising equivalent fractions',
+      startsAt: aiClassStart,
+      durationMinutes: 30,
+    })
+    assert.equal(selfScheduledAiClass.status, 201)
     const assignedStudentAiClasses = await apiRequest('/ai-classrooms', sessionCookie).then((response) => response.json())
     const assignedStudentAiClass = assignedStudentAiClasses.sessions.find((session) => session.id === scheduledAiClass.id)
     assert.ok(assignedStudentAiClass)

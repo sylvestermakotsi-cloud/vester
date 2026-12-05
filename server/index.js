@@ -3354,6 +3354,7 @@ const route = async (req, res) => {
   if (superAdminPath && method === 'DELETE' && superUserMatch) {
     const target = db.prepare('SELECT id FROM users WHERE id = ?').get(superUserMatch[1])
     if (!target) throw fail(404, 'User not found.')
+    if (target.id === 'vester-ai') throw fail(400, 'The Vester AI system account cannot be deleted.')
     if (target.id === user.id) throw fail(400, 'You cannot permanently delete your own account.')
     const targetIsSuperAdmin = db.prepare(`
       SELECT 1 FROM institution_memberships WHERE user_id = ? AND role = 'super_admin' LIMIT 1
