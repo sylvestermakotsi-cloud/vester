@@ -204,8 +204,14 @@ export function DailyMotivation({
     }
     const synthesis = window.speechSynthesis
     if (synthesis.speaking || synthesis.pending) {
-      setStatus('Another voice message is active. Try again when it has finished.')
-      return
+      if (!activeUtterance.current) {
+        setStatus('Another voice message is active. Try again when it has finished.')
+        return
+      }
+      synthesis.cancel()
+      activeUtterance.current = null
+      if (playbackTimer.current !== null) window.clearTimeout(playbackTimer.current)
+      playbackTimer.current = null
     }
     if (missingSwahiliVoice) {
       setStatus('A Kiswahili voice is not installed on this device. The Kiswahili message is available as text.')
@@ -217,13 +223,12 @@ export function DailyMotivation({
     }
 
     const utterance = new SpeechSynthesisUtterance(message.text)
-    utterance.lang = preferences.language === 'sw' ? 'sw-KE' : 'en-KE'
+    utterance.lang = selectedVoice?.lang || (preferences.language === 'sw' ? 'sw-KE' : 'en-US')
     utterance.rate = 0.96
     utterance.pitch = 1.04
     utterance.volume = preferences.volume
     if (selectedVoice) utterance.voice = selectedVoice
     activeUtterance.current = utterance
-    setHasPlayed(true)
     setStatus('Starting your Vester message…')
     const started = { value: false }
     utterance.onstart = () => {
@@ -232,6 +237,7 @@ export function DailyMotivation({
       if (playbackTimer.current !== null) window.clearTimeout(playbackTimer.current)
       playbackTimer.current = null
       setIsPlaying(true)
+      setHasPlayed(true)
       setStatus('Vester is speaking.')
     }
     utterance.onend = () => {
@@ -253,14 +259,15 @@ export function DailyMotivation({
       }
     }
     try {
+      if (synthesis.paused) synthesis.resume()
       synthesis.speak(utterance)
       playbackTimer.current = window.setTimeout(() => {
         if (activeUtterance.current !== utterance || started.value) return
         activeUtterance.current = null
         synthesis.cancel()
         setIsPlaying(false)
-        setStatus('Automatic audio may be blocked. Press Play to listen, or read the message above.')
-      }, 2500)
+        setStatus('Audio did not start. Press Play to listen, or read the message above.')
+      }, 8000)
     } catch (error) {
       activeUtterance.current = null
       console.error('Could not start daily motivation audio:', error)
