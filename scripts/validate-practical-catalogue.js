@@ -63,8 +63,8 @@ export function validatePracticalCatalogueBundle(bundle, database) {
   }
   const migration = database.prepare(`SELECT MAX(CAST(version AS INTEGER)) AS version
     FROM schema_migrations`).get()
-  if (!migration?.version || migration.version < 62) {
-    addError('$database', 'Database schema version 062 or later is required.')
+  if (!migration?.version || migration.version < 63) {
+    addError('$database', 'Database schema version 063 or later is required.')
     return { errors, warnings, readyToPublish: false }
   }
 

@@ -664,7 +664,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '062')
+    assert.equal(superAdminOverview.operations.schemaVersion, '063')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -1972,12 +1972,20 @@ test('auth routes, video search, and SPA links work without optional providers',
       classId, laboratoryDefinitionId: labDefinition.id, title: 'Guided practical',
       instructions: 'Record one observation.', procedure: ['Run the virtual experiment.', 'Write down what changed.'],
       rubric: ['Observation is clear.'], practicalRevisionId: practicalDraft.id,
+      assistanceMode: 'controlled_exam', examRestricted: true, maxAttempts: 1, allowReset: false,
     })
     assert.equal(labAssignmentResponse.status, 201)
     const labAssignment = (await labAssignmentResponse.json()).assignment
     const labAssignmentId = labAssignment.id
     assert.equal(labAssignment.practical_revision_id, practicalDraft.id)
+    assert.equal(labAssignment.assistance_mode, 'controlled_exam')
+    assert.equal(labAssignment.exam_restricted, 1)
+    assert.equal(labAssignment.max_attempts, 1)
+    assert.equal(labAssignment.allow_reset, 0)
     assert.equal((await apiRequest(`/teacher/lab-assignments/${labAssignmentId}`, teacher.cookie, 'PATCH', { status: 'published' })).status, 200)
+    const labCoverage = await apiRequest(`/teacher/lab-coverage?classId=${classId}`, teacher.cookie)
+    assert.equal(labCoverage.status, 200)
+    assert.equal((await labCoverage.json()).summary.published_assignments, 1)
     const studentLabAssignments = await apiRequest('/laboratories/assignments', sessionCookie)
     assert.ok((await studentLabAssignments.json()).assignments.some((item) => item.id === labAssignmentId))
     const practicalVersionDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
@@ -1993,6 +2001,19 @@ test('auth routes, video search, and SPA links work without optional providers',
     const assignedSession = (await assignedLabSession.json()).session
     const assignedSessionId = assignedSession.id
     assert.equal(assignedSession.practical_revision_id, practicalDraft.id)
+    assert.equal(assignedSession.assistance_mode, 'controlled_exam')
+    assert.equal(assignedSession.exam_restricted, 1)
+    assert.equal(assignedSession.attempt_number, 1)
+    const savedSimulationState = await apiRequest(`/laboratories/sessions/${assignedSessionId}/state`, sessionCookie, 'PUT', {
+      state: { lab: 'chemistry', volumeMl: 12.5, paused: false },
+    })
+    assert.equal(savedSimulationState.status, 200)
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}/state`, sessionCookie)).status, 200)
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}/instructor`, sessionCookie, 'POST', {
+      question: 'Explain this titration observation.',
+      state: { lab: 'chemistry', volumeMl: 12.5 },
+    })).status, 403)
+    assert.equal((await apiRequest('/laboratories/sessions', sessionCookie, 'POST', { teacherLabAssignmentId: labAssignmentId })).status, 409)
     const invalidLabReport = await apiRequest(`/laboratories/sessions/${assignedSessionId}/report`, sessionCookie, 'PUT', {
       report: { aim: 'Test linkage.', measurementIds: [labEntryId] },
     })

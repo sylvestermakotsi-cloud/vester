@@ -3,7 +3,7 @@ import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
   Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
   Briefcase, ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
-  MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, ScanLine, Search, Send, Settings2, ShieldCheck,
+  MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, Save, ScanLine, Search, Send, Settings2, ShieldCheck,
   ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
 } from 'lucide-react'
 import {
@@ -12,6 +12,15 @@ import {
 import { readOfflineRecord, writeOfflineRecord } from './offline-store'
 import { VisualResourceBrowser, type VisualResource } from './VisualResourceBrowser'
 import { DailyMotivation } from './DailyMotivation'
+import {
+  calculateCircuit,
+  calculateProjectile,
+  calculateQuadratic,
+  calculateVoltageDivider,
+  calculateStatistics,
+  calculatePunnett,
+  type CircuitTopology,
+} from './laboratory/simulation-model'
 
 const MIN_PASSWORD_LENGTH = 12
 
@@ -104,7 +113,16 @@ type Role = 'student' | 'parent' | 'teacher' | 'lecturer' | 'tutor' | 'content_m
 type Subject = { id: string; name: string; code: string; color: string }
 type LabId = 'electronics' | 'programming' | 'statistics' | 'chemistry' | 'biology' | 'physics' | 'mathematics' | 'engineering'
 type LabNotebookEntry = { id: string; measurement: string; observation: string; conclusion: string; recordedAt: string; sessionId?: string }
-type LaboratorySession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'verified' | 'archived'; teacher_lab_assignment_id?: string | null; practical_revision_id?: string | null; notebookEntries?: LabNotebookEntry[] }
+type LaboratorySession = {
+  id: string
+  status: 'in_progress' | 'paused' | 'submitted' | 'verified' | 'archived'
+  teacher_lab_assignment_id?: string | null
+  practical_revision_id?: string | null
+  assistance_mode?: 'guided' | 'free' | 'controlled_exam'
+  exam_restricted?: number
+  parameters_json?: string
+  notebookEntries?: LabNotebookEntry[]
+}
 type LabGuideStep = { title: string; explanation: string; action: string; question: string; expectedObservation: string; calculation: string; controls: Record<string, string | number> }
 type LabGuidePlan = { title: string; objective: string; steps: LabGuideStep[] }
 type Conversation = { id: string; title: string; updated_at: string; subject_name?: string; preview?: string }
@@ -1860,7 +1878,14 @@ function TeacherSharedResourcesPage({ onNotify }: { onNotify: (message: string, 
 
 function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
   type LabDefinition = { id: string; discipline: string; code: string; title: string; description: string }
-  type LabAssignment = { id: string; class_id: string; title: string; instructions: string; due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null; status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type LabAssignment = {
+    id: string; class_id: string; title: string; instructions: string; due_at?: string | null;
+    practical_revision_id?: string | null; practical_title?: string | null;
+    status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string;
+    discipline: string; procedure: string[]; rubric: string[];
+    assistance_mode: 'guided' | 'free' | 'controlled_exam'; exam_restricted: number;
+    max_attempts?: number | null; allow_reset: number
+  }
   type PracticalOption = { revision_id: string; status: string; title: string; laboratory_definition_id?: string | null }
   type LabSubmission = { session_id: string; student_user_id: string; student_name: string; student_email: string; submitted_at: string; evidence_id: string; title: string; observation: string; conclusion: string; evidence_status: string; latest_review_decision?: string | null; latest_review_feedback?: string | null }
   type LabReport = { id: string; student_user_id: string; student_name: string; student_email: string; status: string; version: number; content: { aim: string; method: string; observations: string[]; results: string[]; discussion: string; conclusion: string; references: string[] }; latest_review_feedback?: string | null }
@@ -1883,6 +1908,13 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
   const [procedure, setProcedure] = useState('')
   const [rubric, setRubric] = useState('')
   const [dueAt, setDueAt] = useState('')
+  const [assistanceMode, setAssistanceMode] = useState<'guided' | 'free' | 'controlled_exam'>('guided')
+  const [maxAttempts, setMaxAttempts] = useState('')
+  const [allowReset, setAllowReset] = useState(true)
+  const [labCoverage, setLabCoverage] = useState<{
+    summary: { published_assignments: number; sessions_started: number; sessions_submitted: number; evidence_verified: number; reports_assessed: number }
+    assignments: Array<{ id: string; title: string; discipline: string; assigned_students: number; submitted: number; verified: number; assessed_reports: number }>
+  } | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')
@@ -1896,10 +1928,14 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     const selected = classes.find((item) => item.id === targetClassId)
     if (!selected?.institution_id) { setDefinitions([]); setPracticals([]); setAssignments([]); return }
     try {
-      const [catalog, assignmentResult, practicalResult] = await Promise.all([
+      const [catalog, assignmentResult, practicalResult, coverageResult] = await Promise.all([
         API<{ definitions: LabDefinition[] }>(`/teacher/lab-catalog?institutionId=${encodeURIComponent(selected.institution_id)}`),
         API<{ assignments: LabAssignment[] }>(`/teacher/lab-assignments?classId=${encodeURIComponent(targetClassId)}`),
         API<{ practicals: PracticalOption[] }>(`/teacher/practicals?classId=${encodeURIComponent(targetClassId)}`),
+        API<{
+          summary: { published_assignments: number; sessions_started: number; sessions_submitted: number; evidence_verified: number; reports_assessed: number }
+          assignments: Array<{ id: string; title: string; discipline: string; assigned_students: number; submitted: number; verified: number; assessed_reports: number }>
+        }>(`/teacher/lab-coverage?classId=${encodeURIComponent(targetClassId)}`),
       ])
       setDefinitions(catalog.definitions)
       setDefinitionId((current) => catalog.definitions.some((item) => item.id === current) ? current : catalog.definitions[0]?.id || '')
@@ -1907,6 +1943,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       setPracticalRevisionId((current) => practicalResult.practicals.some((item) => item.revision_id === current && item.status === 'published')
         ? current : '')
       setAssignments(assignmentResult.assignments)
+      setLabCoverage(coverageResult)
       const { portfolios } = await API<{ portfolios: PortfolioSubmission[] }>(`/teacher/portfolio-reviews?classId=${encodeURIComponent(targetClassId)}`)
       setPortfolioSubmissions(portfolios)
       setError('')
@@ -1923,12 +1960,17 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
         procedure: procedure.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
         rubric: rubric.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
+        assistanceMode, examRestricted: assistanceMode === 'controlled_exam', maxAttempts: maxAttempts ? Number(maxAttempts) : null,
+        allowReset,
       }))
       setTitle('')
       setInstructions('')
       setProcedure('')
       setRubric('')
       setDueAt('')
+      setAssistanceMode('guided')
+      setMaxAttempts('')
+      setAllowReset(true)
       await loadClass(classId)
       onNotify('Virtual-lab assignment saved as a draft.', 'success')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this lab assignment.') }
@@ -2020,14 +2062,34 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
             <label className="teacher-studio-wide">Procedure (one step per line)<textarea value={procedure} onChange={(event) => setProcedure(event.target.value)} rows={5} maxLength={10000} required /></label>
             <label className="teacher-studio-wide">Rubric (one criterion per line, optional)<textarea value={rubric} onChange={(event) => setRubric(event.target.value)} rows={3} maxLength={3600} /></label>
             <label>Due date (optional)<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
+            <label>Assistance mode<select value={assistanceMode} onChange={(event) => setAssistanceMode(event.target.value as typeof assistanceMode)}><option value="guided">Guided practice</option><option value="free">Free practice</option><option value="controlled_exam">Controlled examination</option></select></label>
+            <label>Maximum attempts<input type="number" min="1" max="20" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} placeholder="Unlimited" /></label>
+            <label className="lab-assignment-reset"><input type="checkbox" checked={allowReset} onChange={(event) => setAllowReset(event.target.checked)} /> Allow learners to reset a practical</label>
             <div className="workflow-form-action"><Button type="submit" disabled={saving || !definitionId}>{saving ? 'Saving…' : 'Save draft'} <Check size={14} /></Button></div>
           </form>}
       </section>
+      {labCoverage && <section className="panel lab-coverage-panel">
+        <div className="panel-heading"><div><span className="eyebrow">CURRICULUM & COMPETENCY COVERAGE</span><h3>Practical learning overview</h3></div><TrendingUp size={18} /></div>
+        <div className="lab-metrics">
+          <div><span>Published practicals</span><strong>{labCoverage.summary.published_assignments}</strong></div>
+          <div><span>Sessions started</span><strong>{labCoverage.summary.sessions_started}</strong></div>
+          <div><span>Submitted sessions</span><strong>{labCoverage.summary.sessions_submitted}</strong></div>
+          <div><span>Verified evidence</span><strong>{labCoverage.summary.evidence_verified}</strong></div>
+          <div><span>Assessed reports</span><strong>{labCoverage.summary.reports_assessed}</strong></div>
+        </div>
+        {labCoverage.assignments.length > 0 && <div className="lab-coverage-list">{labCoverage.assignments.map((item) => <div key={item.id}><span><strong>{item.title}</strong><small>{item.discipline}</small></span><span>{item.assigned_students} assigned · {item.submitted} submitted · {item.verified} verified · {item.assessed_reports} reports assessed</span></div>)}</div>}
+      </section>}
       {assignments.length ? <section className="workflow-list">{assignments.map((assignment) => <article className="panel workflow-card" key={assignment.id}>
-        <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.laboratory_title} · {assignment.discipline}{assignment.practical_title ? ` · ${assignment.practical_title}` : ''}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${assignment.status === 'published' ? 'invitation-accepted' : ''}`}>{assignment.status}</span></div>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.laboratory_title} · {assignment.discipline}{assignment.practical_title ? ` · ${assignment.practical_title}` : ''} · {assignment.assistance_mode?.replaceAll('_', ' ') || 'guided'}{assignment.max_attempts ? ` · ${assignment.max_attempts} attempts` : ''}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${assignment.status === 'published' ? 'invitation-accepted' : ''}`}>{assignment.status}</span></div>
         {assignment.instructions && <p className="workflow-resource-description">{assignment.instructions}</p>}
         <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
         {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
+        <p className="connection-hint">{assignment.assistance_mode === 'controlled_exam'
+          ? 'Controlled examination · AI instructor assistance is disabled.'
+          : assignment.assistance_mode === 'free'
+            ? 'Free practice · you may explore the simulator.'
+            : 'Guided practice · follow the procedure and use optional AI hints.'}
+          {assignment.max_attempts ? ` Maximum attempts: ${assignment.max_attempts}.` : ''}</p>
         {assignment.status === 'draft' && <Button onClick={() => void setStatus(assignment, 'published')}>Publish to class <ArrowRight size={14} /></Button>}
         {assignment.status === 'published' && <div className="workflow-review-controls"><Button variant="secondary" onClick={() => void loadLabSubmissions(assignment)}>{loadingReviewId === assignment.id ? 'Loading…' : openReviewAssignmentId === assignment.id ? 'Hide submissions' : 'Review submissions'} <ClipboardCheck size={14} /></Button><Button variant="quiet" onClick={() => void setStatus(assignment, 'archived')}>Archive</Button></div>}
         {openReviewAssignmentId === assignment.id && <div className="workflow-review-list">{(labSubmissions[assignment.id] || []).map((submission) => <article className="workflow-review-item" key={submission.evidence_id}>
@@ -2438,7 +2500,13 @@ function PracticalCatalogueManagementPage({ role, memberships, onNotify }: {
 }
 
 function StudentLabAssignmentsPage({ onNotify, onNavigate }: { onNotify: (message: string, kind?: ToastKind) => void; onNavigate: (page: string) => void }) {
-  type LabAssignment = { id: string; class_id: string; class_name: string; title: string; instructions: string; due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type LabAssignment = {
+    id: string; class_id: string; class_name: string; title: string; instructions: string;
+    due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null;
+    laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[];
+    assistance_mode: 'guided' | 'free' | 'controlled_exam'; exam_restricted: number;
+    max_attempts?: number | null; allow_reset: number
+  }
   type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null; evidence?: Array<{ evidence_status: string; latest_review_feedback?: string | null }> }
   type ReportContent = { aim: string; method: string; observations: string[]; results: string[]; discussion: string; conclusion: string; references: string[]; measurementIds: string[] }
   const emptyReport = (): ReportContent => ({ aim: '', method: '', observations: [], results: [], discussion: '', conclusion: '', references: [], measurementIds: [] })
@@ -6690,6 +6758,14 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const [selectedCataloguePractical, setSelectedCataloguePractical] = useState<CataloguePracticalDetail | null>(null)
   const [catalogueLoading, setCatalogueLoading] = useState(true)
   const [catalogueError, setCatalogueError] = useState('')
+  const [catalogueQuery, setCatalogueQuery] = useState('')
+  const [catalogueSubject, setCatalogueSubject] = useState('')
+  const [contextOnly, setContextOnly] = useState(true)
+  const [catalogueProfile, setCatalogueProfile] = useState<{ countryCode: string; pathway: string; gradeOrProgramme: string } | null>(null)
+  const [instructorQuestion, setInstructorQuestion] = useState('')
+  const [instructorAnswer, setInstructorAnswer] = useState('')
+  const [instructorDisclaimer, setInstructorDisclaimer] = useState('')
+  const [instructorLoading, setInstructorLoading] = useState(false)
   const [assignedSession, setAssignedSession] = useState<LaboratorySession | null>(null)
   const [assignedLab, setAssignedLab] = useState<LabId | null>(null)
   const [submittingAssignedSession, setSubmittingAssignedSession] = useState(false)
@@ -6708,12 +6784,16 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
 
   useEffect(() => {
     let active = true
-    API<{ practicals: CataloguePractical[] }>('/practicals')
-      .then(({ practicals }) => { if (active) setCataloguePracticals(practicals) })
+    API<{ practicals: CataloguePractical[]; profile?: { countryCode: string; pathway: string; gradeOrProgramme: string } }>(`/practicals?contextOnly=${contextOnly ? 'true' : 'false'}`)
+      .then(({ practicals, profile }) => {
+        if (!active) return
+        setCataloguePracticals(practicals)
+        if (profile) setCatalogueProfile(profile)
+      })
       .catch((reason) => { if (active) setCatalogueError(reason instanceof Error ? reason.message : 'Could not load published practicals.') })
       .finally(() => { if (active) setCatalogueLoading(false) })
     return () => { active = false }
-  }, [])
+  }, [contextOnly])
 
   useEffect(() => {
     let pending: { sessionId: string; lab: LabId } | null = null
@@ -6836,6 +6916,58 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       setCatalogueError('')
     } catch (reason) { setCatalogueError(reason instanceof Error ? reason.message : 'Could not open this practical.') }
   }
+  const askLaboratoryInstructor = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!instructorQuestion.trim() || instructorLoading) return
+    setInstructorLoading(true)
+    setInstructorAnswer('')
+    setInstructorDisclaimer('')
+    setSyncError('')
+    try {
+      const session = await ensureSession(lab)
+      if (session.exam_restricted || session.assistance_mode === 'controlled_exam') {
+        throw new Error('AI laboratory assistance is disabled in controlled examination mode.')
+      }
+      const result = await API<{ guidance: string; disclaimer: string }>(
+        `/laboratories/sessions/${encodeURIComponent(session.id)}/instructor`,
+        request('POST', {
+          question: instructorQuestion,
+          procedureStep: 0,
+          state: {
+            lab,
+            assignedPracticalId: session.practical_revision_id || null,
+            parameters: session.parameters_json || '{}',
+          },
+          observations: [],
+        }),
+      )
+      setInstructorAnswer(result.guidance)
+      setInstructorDisclaimer(result.disclaimer)
+    } catch (reason) {
+      setSyncError(reason instanceof Error ? reason.message : 'The AI Laboratory Instructor could not respond.')
+    } finally {
+      setInstructorLoading(false)
+    }
+  }
+  const saveLaboratoryState = async () => {
+    try {
+      const session = await ensureSession(lab)
+      await API(
+        `/laboratories/sessions/${encodeURIComponent(session.id)}/state`,
+        request('PUT', {
+          state: {
+            lab,
+            parameters: session.parameters_json || '{}',
+            savedAt: new Date().toISOString(),
+          },
+        }),
+      )
+      setSyncError('')
+      setInstructorDisclaimer('Simulation state saved to your Vester account.')
+    } catch (reason) {
+      setSyncError(reason instanceof Error ? reason.message : 'Could not save the laboratory state.')
+    }
+  }
   const submitAssignedSession = async () => {
     if (!assignedSession || !assignedLab || submittingAssignedSession) return
     setSubmittingAssignedSession(true)
@@ -6863,14 +6995,28 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
     }))
   }
 
+  const visibleCataloguePracticals = cataloguePracticals.filter((practical) => {
+    const query = catalogueQuery.trim().toLowerCase()
+    const subject = catalogueSubject.trim().toLowerCase()
+    return (!query || [practical.title, practical.summary, practical.topic, practical.subject_name]
+      .some((value) => value?.toLowerCase().includes(query)))
+      && (!subject || practical.subject_name?.toLowerCase().includes(subject))
+  })
+
   return <>
     <PageHeading eyebrow="PRACTICAL LEARNING" title="Laboratories" description="Choose a laboratory, adjust its parameters and observe the result." />
     <section className="panel workflow-panel">
       <div className="panel-heading"><div><span className="eyebrow">KENYA-FIRST SYLLABUS CATALOGUE</span><h2>Published practicals</h2></div><FlaskConical size={18} /></div>
       <p className="workflow-resource-description">Browse reviewed practicals by subject and programme. Catalogue entries show their source attribution and are not official unless explicitly verified as such.</p>
+      <div className="lab-catalogue-controls">
+        <label><span>Search practicals</span><input value={catalogueQuery} onChange={(event) => setCatalogueQuery(event.target.value)} placeholder="Title, subject or topic" maxLength={120} /></label>
+        <label><span>Subject</span><input value={catalogueSubject} onChange={(event) => setCatalogueSubject(event.target.value)} placeholder="Chemistry, Biology…" maxLength={120} /></label>
+        <label className="lab-catalogue-context-toggle"><input type="checkbox" checked={contextOnly} onChange={(event) => setContextOnly(event.target.checked)} /><span>Use my academic context</span></label>
+      </div>
+      {catalogueProfile && <p className="lab-catalogue-profile" role="status">Profile context: {catalogueProfile.countryCode || 'Country not set'} · {catalogueProfile.pathway.replaceAll('_', ' ') || 'Pathway not set'}{catalogueProfile.gradeOrProgramme ? ` · ${catalogueProfile.gradeOrProgramme}` : ''}</p>}
       {catalogueError && <p className="form-alert" role="alert">{catalogueError}</p>}
       {catalogueLoading ? <p role="status">Loading published practicals…</p>
-        : cataloguePracticals.length ? <div className="workflow-list">{cataloguePracticals.map((practical) => <article className="workflow-review-item" key={practical.revision_id}>
+        : visibleCataloguePracticals.length ? <div className="workflow-list">{visibleCataloguePracticals.map((practical) => <article className="workflow-review-item" key={practical.revision_id}>
           <div className="workflow-card-heading"><div><span className="eyebrow">{practical.classification.replaceAll('_', ' ')}{practical.subject_name ? ` · ${practical.subject_name}` : ''}{practical.grade_or_programme ? ` · ${practical.grade_or_programme}` : ''}</span><h3>{practical.title}</h3></div></div>
           {practical.summary && <p>{practical.summary}</p>}
           {practical.topic && <small>{practical.topic}</small>}
@@ -6891,12 +7037,26 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
             </p>)}
           </div>}
         </article>)}</div>
-        : <p className="connection-hint">No published practicals are available yet. Existing laboratory simulations and teacher-assigned practicals remain available below and in Assigned practicals.</p>}
+        : <p className="connection-hint">{cataloguePracticals.length
+          ? 'No practicals match the current search and subject filters.'
+          : 'No published practicals are available for this context. Existing laboratory simulations and teacher-assigned practicals remain available below and in Assigned practicals.'}</p>}
     </section>
     {assignedSession && <section className="panel workflow-panel" role="status">
       <div><span className="eyebrow">ASSIGNED PRACTICAL SESSION</span><h2>Simulator results are linked to your assignment</h2><p>Save your measurements and evidence, then submit the practical when you are ready.</p></div>
       <Button disabled={submittingAssignedSession} onClick={() => void submitAssignedSession()}>{submittingAssignedSession ? 'Submitting…' : 'Submit practical session'} <Send size={14} /></Button>
     </section>}
+    <section className="panel lab-instructor-panel" aria-labelledby="lab-instructor-title">
+      <div className="panel-heading"><div><span className="eyebrow">AI LABORATORY INSTRUCTOR</span><h2 id="lab-instructor-title">Guidance for this experiment</h2></div><Brain size={18} /></div>
+      <p>{assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam'
+        ? 'AI assistance is disabled for this controlled examination. Follow the practical procedure and submit your own evidence.'
+        : 'Ask for theory explanations, safe procedural hints or help interpreting unexpected observations.'}</p>
+      <form className="lab-instructor-form" onSubmit={(event) => void askLaboratoryInstructor(event)}>
+        <label><span>Question or observation</span><textarea value={instructorQuestion} onChange={(event) => setInstructorQuestion(event.target.value)} maxLength={1200} rows={3} placeholder="What does this observation suggest? What should I check next?" /></label>
+        <Button type="submit" disabled={instructorLoading || !instructorQuestion.trim() || Boolean(assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam')}>{instructorLoading ? 'Preparing guidance…' : 'Ask the instructor'} <Brain size={14} /></Button>
+      </form>
+      <Button type="button" variant="secondary" onClick={() => void saveLaboratoryState()}><Save size={14} /> Save experiment state</Button>
+      {instructorAnswer && <div className="lab-instructor-answer" role="status"><strong>AI-generated guidance</strong><p>{instructorAnswer}</p>{instructorDisclaimer && <small>{instructorDisclaimer}</small>}</div>}
+    </section>
     <nav className="lab-category-grid" aria-label="Laboratory categories">
       {labs.map((item) => <button type="button" key={item.id} className={`lab-category ${lab === item.id ? 'active' : ''}`} onClick={() => setLab(item.id)}><span>{item.icon}</span><div><strong>{item.title}</strong><small>{item.description}</small></div></button>)}
     </nav>
@@ -7223,17 +7383,16 @@ function ElectronicsLaboratory() {
   const [voltage, setVoltage] = useState(12)
   const [resistance, setResistance] = useState(4)
   const [secondResistance, setSecondResistance] = useState(6)
-  const [topology, setTopology] = useState<'single' | 'series' | 'parallel'>('single')
+  const [topology, setTopology] = useState<CircuitTopology>('single')
   const [switchClosed, setSwitchClosed] = useState(true)
   const [workspace, setWorkspace] = useState(false)
   const [circuitInput, setCircuitInput] = useState('')
   const [circuitEmbedUrl, setCircuitEmbedUrl] = useState('')
   const [circuitError, setCircuitError] = useState('')
-  const equivalentResistance = topology === 'single' ? resistance
-    : topology === 'series' ? resistance + secondResistance
-      : (resistance * secondResistance) / (resistance + secondResistance)
-  const current = switchClosed && equivalentResistance > 0 ? voltage / equivalentResistance : 0
-  const power = voltage * current
+  const circuit = calculateCircuit(topology, voltage, resistance, secondResistance)
+  const equivalentResistance = circuit.equivalentResistance
+  const current = switchClosed ? circuit.current : 0
+  const power = switchClosed ? circuit.power : 0
   useLaboratoryAction('electronics', (parameters) => {
     if (typeof parameters.voltage === 'number' && parameters.voltage >= 1 && parameters.voltage <= 24) setVoltage(parameters.voltage)
     if (typeof parameters.resistance === 'number' && parameters.resistance >= 0.5 && parameters.resistance <= 20) setResistance(parameters.resistance)
@@ -7349,15 +7508,14 @@ function StatisticsLaboratory() {
     if (typeof parameters.data === 'string' && parameters.data.length <= 200) setRaw(parameters.data)
   })
   const values = raw.split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value))
-  const mean = values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0
-  const sorted = [...values].sort((left, right) => left - right)
-  const middle = Math.floor(sorted.length / 2)
-  const median = sorted.length ? (sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2) : 0
-  const variance = values.length ? values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / values.length : 0
+  const statistics = calculateStatistics(values)
+  const mean = statistics.mean
+  const median = statistics.median
+  const variance = statistics.variance
+  const modes = statistics.modes
   const frequency = new Map<number, number>()
   values.forEach((value) => frequency.set(value, (frequency.get(value) || 0) + 1))
   const maxFrequency = Math.max(0, ...frequency.values())
-  const modes = [...frequency].filter(([, count]) => count === maxFrequency && maxFrequency > 1).map(([value]) => value)
   return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">STATISTICS LABORATORY</span><h2>Dataset analysis</h2></div></div><label className="lab-text-field"><span>Comma-separated data</span><input value={raw} onChange={(event) => setRaw(event.target.value)} /></label><div className="lab-metrics"><div><span>Count</span><strong>{values.length}</strong></div><div><span>Mean</span><strong>{mean.toFixed(2)}</strong></div><div><span>Median</span><strong>{median.toFixed(2)}</strong></div><div><span>Mode</span><strong>{modes.length ? modes.join(', ') : 'No mode'}</strong></div><div><span>Std. deviation</span><strong>{Math.sqrt(variance).toFixed(2)}</strong></div></div><div className="lab-bars">{[...frequency].map(([value, count]) => <div key={value}><span>{value}</span><i style={{ height: `${Math.max(12, count / Math.max(1, maxFrequency) * 120)}px` }} /><b>{count}</b></div>)}</div></section>
 }
 
@@ -7487,18 +7645,18 @@ function TitrationPractical() {
 
 function BiologyLaboratory() {
   const [activity, setActivity] = useState<'microscope' | 'genetics'>('microscope')
-  const [first, setFirst] = useState('Bb')
-  const [second, setSecond] = useState('Bb')
+  const [first, setFirst] = useState<'BB' | 'Bb' | 'bb'>('Bb')
+  const [second, setSecond] = useState<'BB' | 'Bb' | 'bb'>('Bb')
   useLaboratoryAction('biology', (parameters) => {
-    if (typeof parameters.first === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.first)) setFirst(parameters.first)
-    if (typeof parameters.second === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.second)) setSecond(parameters.second)
+    if (typeof parameters.first === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.first)) setFirst(parameters.first as 'BB' | 'Bb' | 'bb')
+    if (typeof parameters.second === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.second)) setSecond(parameters.second as 'BB' | 'Bb' | 'bb')
   })
-  const combine = (a: string, b: string) => a === b ? a : ([a, b].sort().join('').replace('bb', 'bb'))
+  const combine = (a: string, b: string) => a === b ? a : [a, b].sort().join('')
   const alleles = [first[0], first[1]]
   const others = [second[0], second[1]]
-  const outcomes = alleles.flatMap((a) => others.map((b) => combine(a, b)))
-  const dominant = outcomes.filter((item) => item.includes('B')).length / outcomes.length * 100
-  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">BIOLOGY LABORATORY · VIRTUAL BENCH</span><h2>Microscope & genetics practicals</h2><p>Explore prepared digital specimens or investigate inheritance.</p></div></div><div className="lab-activity-tabs" role="tablist" aria-label="Biology practical"><button type="button" role="tab" aria-selected={activity === 'microscope'} className={activity === 'microscope' ? 'active' : ''} onClick={() => setActivity('microscope')}>Virtual microscope</button><button type="button" role="tab" aria-selected={activity === 'genetics'} className={activity === 'genetics' ? 'active' : ''} onClick={() => setActivity('genetics')}>Genetics cross</button></div>{activity === 'microscope' ? <MicroscopePractical /> : <><div className="lab-control-grid"><label><span>First genotype</span><select value={first} onChange={(event) => setFirst(event.target.value)}><option>BB</option><option>Bb</option><option>bb</option></select></label><label><span>Second genotype</span><select value={second} onChange={(event) => setSecond(event.target.value)}><option>BB</option><option>Bb</option><option>bb</option></select></label></div><div className="lab-punnett"><div /><b>{others[0]}</b><b>{others[1]}</b><b>{alleles[0]}</b><strong>{combine(alleles[0], others[0])}</strong><strong>{combine(alleles[0], others[1])}</strong><b>{alleles[1]}</b><strong>{combine(alleles[1], others[0])}</strong><strong>{combine(alleles[1], others[1])}</strong></div><div className="lab-formula"><span>Dominant phenotype</span><strong>{dominant.toFixed(0)}%</strong><p>Recessive phenotype: {(100 - dominant).toFixed(0)}%</p></div></>}</section>
+  const punnett = calculatePunnett(first, second)
+  const dominant = punnett.dominantPercent
+  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">BIOLOGY LABORATORY · VIRTUAL BENCH</span><h2>Microscope & genetics practicals</h2><p>Explore prepared digital specimens or investigate inheritance.</p></div></div><div className="lab-activity-tabs" role="tablist" aria-label="Biology practical"><button type="button" role="tab" aria-selected={activity === 'microscope'} className={activity === 'microscope' ? 'active' : ''} onClick={() => setActivity('microscope')}>Virtual microscope</button><button type="button" role="tab" aria-selected={activity === 'genetics'} className={activity === 'genetics' ? 'active' : ''} onClick={() => setActivity('genetics')}>Genetics cross</button></div>  {activity === 'microscope' ? <MicroscopePractical /> : <><div className="lab-control-grid"><label><span>First genotype</span><select value={first} onChange={(event) => setFirst(event.target.value as 'BB' | 'Bb' | 'bb')}><option>BB</option><option>Bb</option><option>bb</option></select></label><label><span>Second genotype</span><select value={second} onChange={(event) => setSecond(event.target.value as 'BB' | 'Bb' | 'bb')}><option>BB</option><option>Bb</option><option>bb</option></select></label></div><div className="lab-punnett"><div /><b>{others[0]}</b><b>{others[1]}</b><b>{alleles[0]}</b><strong>{combine(alleles[0], others[0])}</strong><strong>{combine(alleles[0], others[1])}</strong><b>{alleles[1]}</b><strong>{combine(alleles[1], others[0])}</strong><strong>{combine(alleles[1], others[1])}</strong></div><div className="lab-formula"><span>Dominant phenotype</span><strong>{dominant.toFixed(0)}%</strong><p>Recessive phenotype: {(100 - dominant).toFixed(0)}%</p></div></>}</section>
 }
 
 function MicroscopePractical() {
@@ -7569,10 +7727,11 @@ function PhysicsLaboratory() {
     if (typeof parameters.speed === 'number' && parameters.speed >= 5 && parameters.speed <= 50) { setSpeed(parameters.speed); setElapsed(0); setRunning(false) }
     if (typeof parameters.angle === 'number' && parameters.angle >= 5 && parameters.angle <= 85) { setAngle(parameters.angle); setElapsed(0); setRunning(false) }
   })
-  const radians = angle * Math.PI / 180
-  const range = speed * speed * Math.sin(2 * radians) / 9.81
-  const height = (speed * Math.sin(radians)) ** 2 / (2 * 9.81)
-  const time = 2 * speed * Math.sin(radians) / 9.81
+  const projectile = calculateProjectile(speed, angle)
+  const radians = projectile.radians
+  const range = projectile.range
+  const height = projectile.maximumHeight
+  const time = projectile.time
   useEffect(() => {
     if (!running) return
     const timer = window.setInterval(() => setElapsed((current) => Math.min(time, current + 0.05)), 50)
@@ -7602,17 +7761,22 @@ function MathematicsLaboratory() {
     if (typeof parameters.b === 'number' && parameters.b >= -100 && parameters.b <= 100) setB(parameters.b)
     if (typeof parameters.c === 'number' && parameters.c >= -100 && parameters.c <= 100) setC(parameters.c)
   })
-  const discriminant = b * b - 4 * a * c
-  const roots = discriminant < 0 || a === 0 ? 'No real roots' : discriminant === 0 ? `${(-b / (2 * a)).toFixed(2)} (repeated)` : `${((-b + Math.sqrt(discriminant)) / (2 * a)).toFixed(2)}, ${((-b - Math.sqrt(discriminant)) / (2 * a)).toFixed(2)}`
+  const quadratic = calculateQuadratic(a, b, c)
+  const discriminant = quadratic.discriminant
+  const roots = quadratic.linear
+    ? 'No quadratic roots'
+    : quadratic.roots.length === 0
+      ? 'No real roots'
+      : quadratic.roots.length === 1
+        ? `${quadratic.roots[0].toFixed(2)} (repeated)`
+        : `${quadratic.roots.map((root) => root.toFixed(2)).join(', ')}`
   const plotLimit = Math.max(10, Math.abs(a) * 100 + Math.abs(b) * 10 + Math.abs(c))
   const plot = Array.from({ length: 61 }, (_, index) => {
     const xValue = -10 + index / 3
     const yValue = a * xValue ** 2 + b * xValue + c
     return `${index === 0 ? 'M' : 'L'}${20 + index * 5},${90 - yValue / plotLimit * 75}`
   }).join(' ')
-  const rootPoints = discriminant < 0 || a === 0 ? [] : discriminant === 0
-    ? [-b / (2 * a)]
-    : [(-b - Math.sqrt(discriminant)) / (2 * a), (-b + Math.sqrt(discriminant)) / (2 * a)]
+  const rootPoints = quadratic.roots
   return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">MATHEMATICS LABORATORY · GRAPHING</span><h2>Explore how coefficients shape a quadratic</h2><p>Change a, b or c and watch the parabola and real roots update.</p></div></div><div className="lab-control-grid"><label><span>Coefficient a</span><input type="number" value={a} onChange={(event) => setA(Number(event.target.value))} /></label><label><span>Coefficient b</span><input type="number" value={b} onChange={(event) => setB(Number(event.target.value))} /></label><label><span>Constant c</span><input type="number" value={c} onChange={(event) => setC(Number(event.target.value))} /></label></div><div className="lab-math-plot"><svg viewBox="0 0 340 190" role="img" aria-label={`Graph of ${a} x squared plus ${b} x plus ${c}; roots ${roots}`}><line x1="20" x2="320" y1="90" y2="90" /><line x1="170" x2="170" y1="15" y2="165" /><path d={plot} />{rootPoints.filter((root) => Math.abs(root) <= 10).map((root, index) => <circle key={`${root}-${index}`} cx={20 + (root + 10) * 15} cy="90" r="5" />)}<text x="316" y="104">x</text><text x="177" y="21">y</text><text x="20" y="183">−10</text><text x="306" y="183">10</text></svg></div><div className="lab-formula"><span>Equation</span><strong>{a}x² + ({b})x + ({c}) = 0</strong><p>Discriminant: {discriminant.toFixed(2)} · Roots: {a === 0 ? 'A must not be zero' : roots}</p></div></section>
 }
 
@@ -7625,9 +7789,10 @@ function EngineeringLaboratory() {
     if (typeof parameters.r1 === 'number' && parameters.r1 >= 1 && parameters.r1 <= 10000) setR1(parameters.r1)
     if (typeof parameters.r2 === 'number' && parameters.r2 >= 1 && parameters.r2 <= 10000) setR2(parameters.r2)
   })
-  const output = r1 + r2 > 0 ? source * r2 / (r1 + r2) : 0
-  const current = r1 + r2 > 0 ? source / (r1 + r2) : 0
-  const power = source * current
+  const divider = calculateVoltageDivider(source, r1, r2)
+  const output = divider.outputVoltage
+  const current = divider.current
+  const power = divider.power
   return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">ENGINEERING LABORATORY</span><h2>Voltage-divider analysis</h2></div></div><div className="lab-control-grid"><label><span>Source voltage (V)</span><input type="number" min="0" value={source} onChange={(event) => setSource(Number(event.target.value))} /></label><label><span>R1 (Ω)</span><input type="number" min="1" value={r1} onChange={(event) => setR1(Number(event.target.value))} /></label><label><span>R2 (Ω)</span><input type="number" min="1" value={r2} onChange={(event) => setR2(Number(event.target.value))} /></label></div><div className="lab-metrics"><div><span>Output voltage</span><strong>{output.toFixed(2)} V</strong></div><div><span>Series current</span><strong>{(current * 1000).toFixed(2)} mA</strong></div><div><span>Source power</span><strong>{power.toFixed(3)} W</strong></div></div></section>
 }
 

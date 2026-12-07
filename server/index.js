@@ -3897,6 +3897,23 @@ const route = async (req, res) => {
       }
       definitionId = teacherAssignment.laboratory_definition_id
     }
+    const requestedMode = body.assistanceMode === undefined ? 'guided' : body.assistanceMode
+    if (!['guided', 'free', 'controlled_exam'].includes(requestedMode)) {
+      throw fail(400, 'Choose guided, free practice or controlled examination mode.')
+    }
+    const assistanceMode = teacherAssignment?.assistance_mode || requestedMode
+    const examRestricted = teacherAssignment?.exam_restricted === 1
+      || assistanceMode === 'controlled_exam'
+    if (assistanceMode === 'controlled_exam' && !teacherAssignment) {
+      throw fail(400, 'Controlled examination sessions must be opened from a teacher assignment.')
+    }
+    if (teacherAssignment?.max_attempts) {
+      const attemptCount = db.prepare(`SELECT COUNT(*) AS count FROM laboratory_sessions
+        WHERE user_id = ? AND teacher_lab_assignment_id = ?`).get(user.id, teacherAssignment.id).count
+      if (attemptCount >= teacherAssignment.max_attempts) {
+        throw fail(409, 'The maximum number of attempts for this practical has been reached.')
+      }
+    }
     if (!definitionId) throw fail(400, 'Choose an active laboratory or published class assignment.')
     const assignmentInstitutionId = teacherAssignment
       ? db.prepare('SELECT institution_id FROM institution_classes WHERE id = ?').get(teacherAssignment.class_id)?.institution_id || null
@@ -3941,14 +3958,28 @@ const route = async (req, res) => {
       throw fail(400, 'Choose a supported practical completion mode.')
     }
     const id = randomUUID()
+    const attemptNumber = teacherAssignment
+      ? db.prepare(`SELECT COUNT(*) AS count FROM laboratory_sessions
+          WHERE user_id = ? AND teacher_lab_assignment_id = ?`)
+        .get(user.id, teacherAssignment.id).count + 1
+      : 1
     db.prepare(`
       INSERT INTO laboratory_sessions
         (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json,
-         teacher_lab_assignment_id,practical_revision_id,completion_mode)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         teacher_lab_assignment_id,practical_revision_id,completion_mode,assistance_mode,exam_restricted,attempt_number)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, assignmentInstitutionId, user.id, definition.id, unitOfferingId || null, outcomeId || null,
       JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}),
-      teacherAssignment?.id || null, teacherAssignment?.practical_revision_id || null, completionMode)
+      teacherAssignment?.id || null, teacherAssignment?.practical_revision_id || null, completionMode,
+      assistanceMode, examRestricted ? 1 : 0, attemptNumber)
+    db.prepare(`INSERT INTO laboratory_attempt_events
+      (id, session_id, user_id, event_type, attempt_number, event_json)
+      VALUES (?, ?, ?, 'started', ?, ?)`)
+      .run(randomUUID(), id, user.id, attemptNumber, JSON.stringify({
+        assistanceMode,
+        examRestricted: Boolean(examRestricted),
+        teacherLabAssignmentId: teacherAssignment?.id || null,
+      }))
     recordAudit(user.id,'laboratory.session_started','laboratory_session',id,{ laboratoryDefinitionId:definition.id, teacherLabAssignmentId:teacherAssignment?.id || null })
     send(res,201,{ session:db.prepare('SELECT * FROM laboratory_sessions WHERE id=?').get(id) })
     return
@@ -3964,9 +3995,24 @@ const route = async (req, res) => {
     }
     const body=await readBody(req)
     const status=['in_progress','paused','submitted','archived'].includes(body.status)?body.status:session.status
-    db.prepare(`UPDATE laboratory_sessions SET status=?,parameters_json=?,submitted_at=? WHERE id=?`).run(status,
+    db.prepare(`UPDATE laboratory_sessions SET status=?,parameters_json=?,submitted_at=?,paused_at=? WHERE id=?`).run(status,
       JSON.stringify(body.parameters&&typeof body.parameters==='object'?body.parameters:JSON.parse(session.parameters_json||'{}')),
-      status==='submitted'?new Date().toISOString():session.submitted_at,session.id)
+      status==='submitted'?new Date().toISOString():session.submitted_at,
+      status==='paused'?new Date().toISOString():null,session.id)
+    if (['paused', 'in_progress', 'submitted', 'archived'].includes(status) && status !== session.status) {
+      const eventType = status === 'paused'
+        ? 'paused'
+        : status === 'in_progress'
+          ? 'resumed'
+          : status === 'submitted'
+            ? 'submitted'
+            : 'archived'
+      db.prepare(`INSERT INTO laboratory_attempt_events
+        (id, session_id, user_id, event_type, attempt_number, event_json)
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), session.id, user.id, eventType, session.attempt_number,
+          JSON.stringify({ previousStatus: session.status, status }))
+    }
     if (status === 'submitted') {
       const definition = db.prepare('SELECT title, discipline FROM laboratory_definitions WHERE id = ?').get(session.laboratory_definition_id)
       const measurements = db.prepare(`
@@ -3992,6 +4038,140 @@ const route = async (req, res) => {
     }
     recordAudit(user.id,status==='submitted'?'laboratory.session_submitted':'laboratory.session_updated','laboratory_session',session.id,{ status })
     send(res,200,{ session:db.prepare('SELECT * FROM laboratory_sessions WHERE id=?').get(session.id) })
+    return
+  }
+  const laboratoryStateMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)\/state$/)
+  if (laboratoryStateMatch && ['GET', 'PUT'].includes(method)) {
+    requireRole(user.id, ['student'])
+    const sessionId = decodeURIComponent(laboratoryStateMatch[1])
+    const session = db.prepare(`SELECT * FROM laboratory_sessions
+      WHERE id = ? AND user_id = ?`).get(sessionId, user.id)
+    if (!session) throw fail(404, 'Laboratory session not found.')
+    if (method === 'GET') {
+      const state = db.prepare(`SELECT * FROM laboratory_simulation_states
+        WHERE session_id = ?`).get(session.id)
+      send(res, 200, {
+        state: state ? { ...state, content: JSON.parse(state.state_json) } : null,
+      })
+      return
+    }
+    if (['submitted', 'verified', 'archived'].includes(session.status)) {
+      throw fail(409, 'Submitted or archived laboratory sessions cannot change simulation state.')
+    }
+    const body = await readBody(req)
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
+      throw fail(400, 'A simulation state object is required.')
+    }
+    const stateJson = JSON.stringify(body.state)
+    if (stateJson.length > 20000) throw fail(400, 'Simulation state must be under 20,000 characters.')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      const existing = db.prepare(`SELECT * FROM laboratory_simulation_states
+        WHERE session_id = ?`).get(session.id)
+      const revision = existing ? existing.revision + 1 : 1
+      if (existing) {
+        db.prepare(`UPDATE laboratory_simulation_states
+          SET state_json = ?, revision = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE session_id = ?`).run(stateJson, revision, session.id)
+      } else {
+        db.prepare(`INSERT INTO laboratory_simulation_states
+          (session_id, state_json, revision) VALUES (?, ?, ?)`)
+          .run(session.id, stateJson, revision)
+      }
+      db.prepare(`UPDATE laboratory_sessions
+        SET state_json = ?
+        WHERE id = ?`).run(stateJson, session.id)
+      db.prepare(`INSERT INTO laboratory_attempt_events
+        (id, session_id, user_id, event_type, attempt_number, event_json)
+        VALUES (?, ?, ?, 'state_saved', ?, ?)`)
+        .run(randomUUID(), session.id, user.id, session.attempt_number,
+          JSON.stringify({ revision }))
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'laboratory.state_saved', 'laboratory_session', session.id, { revision: db.prepare(`SELECT revision FROM laboratory_simulation_states WHERE session_id = ?`).get(session.id).revision })
+    send(res, 200, {
+      state: db.prepare(`SELECT * FROM laboratory_simulation_states
+        WHERE session_id = ?`).get(session.id),
+    })
+    return
+  }
+  const laboratoryInstructorMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)\/instructor$/)
+  if (laboratoryInstructorMatch && method === 'POST') {
+    requireRole(user.id, ['student'])
+    const sessionId = decodeURIComponent(laboratoryInstructorMatch[1])
+    const session = db.prepare(`SELECT session.*, definition.code AS laboratory_code,
+        definition.title AS laboratory_title
+      FROM laboratory_sessions session
+      JOIN laboratory_definitions definition ON definition.id = session.laboratory_definition_id
+      WHERE session.id = ? AND session.user_id = ?`).get(sessionId, user.id)
+    if (!session) throw fail(404, 'Laboratory session not found.')
+    if (session.exam_restricted === 1 || session.assistance_mode === 'controlled_exam') {
+      throw fail(403, 'AI laboratory assistance is disabled in controlled examination mode.')
+    }
+    const body = await readBody(req)
+    const question = cleanString(body.question, 1200)
+    if (!question) throw fail(400, 'Ask a specific laboratory instruction or theory question.')
+    if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
+      throw fail(400, 'Include the current simulation state with your question.')
+    }
+    const stateJson = JSON.stringify(body.state)
+    if (stateJson.length > 20000) throw fail(400, 'Simulation state must be under 20,000 characters.')
+    const revision = session.practical_revision_id
+      ? db.prepare(`SELECT revision.* FROM practical_revisions revision WHERE revision.id = ?`)
+        .get(session.practical_revision_id)
+      : null
+    const allowedState = {
+      laboratoryCode: session.laboratory_code,
+      practicalTitle: revision?.title || null,
+      objectives: revision ? JSON.parse(revision.objectives_json || '[]') : [],
+      procedureStep: typeof body.procedureStep === 'number'
+        ? Math.max(0, Math.min(body.procedureStep, 30))
+        : null,
+      state: body.state,
+      observations: Array.isArray(body.observations)
+        ? body.observations.slice(0, 20).map((item) => typeof item === 'string' ? cleanString(item, 500) : '').filter(Boolean)
+        : [],
+    }
+    const requestJson = JSON.stringify({ question, context: allowedState })
+    const requestHash = createHash('sha256').update(requestJson).digest('hex')
+    const content = await aiRequest([
+      {
+        role: 'system',
+        content: `You are the Vester AI Laboratory Instructor for ${session.laboratory_title}.
+Use only the supplied practical context and simulation state. Explain theory, give safe procedural hints,
+identify observable mistakes and prepare learners to write a report. Do not claim that a simulation proves
+physical completion or invent observations, measurements, marks or progress. Never reveal protected exam
+answers. For controlled examination sessions, assistance is unavailable. Clearly label guidance as AI guidance,
+and separate it from verified curriculum content.`
+      },
+      { role: 'user', content: `${JSON.stringify({ question, context: allowedState })}` },
+    ], { userId: user.id, purpose: 'laboratory_instructor', json: false })
+    const responseJson = JSON.stringify({
+      guidance: content,
+      disclaimer: 'Generated guidance; verify scientific conclusions with the practical instructions and teacher.',
+    })
+    const interactionId = randomUUID()
+    db.prepare(`INSERT INTO laboratory_ai_interactions
+      (id, session_id, user_id, practical_revision_id, assistance_mode, request_hash,
+       response_json, provider_name, model_name)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(interactionId, session.id, user.id, session.practical_revision_id,
+        session.assistance_mode === 'free' ? 'free' : 'guided',
+        requestHash, responseJson,
+        (process.env.OPENAI_BASE_URL || 'https://api.openai.com/v1').replace(/\/+$/, ''),
+        process.env.OPENAI_MODEL || 'gpt-6-luna')
+    recordAudit(user.id, 'laboratory.ai_instructor_used', 'laboratory_session', session.id, {
+      practicalRevisionId: session.practical_revision_id,
+      assistanceMode: session.assistance_mode,
+    })
+    send(res, 200, {
+      interactionId,
+      guidance: content,
+      disclaimer: 'Generated guidance; verify scientific conclusions with the practical instructions and teacher.',
+    })
     return
   }
   if (method === 'POST' && path.match(/^\/api\/laboratories\/sessions\/[^/]+\/measurements$/)) {
@@ -5589,6 +5769,21 @@ const route = async (req, res) => {
   if (method === 'GET' && path === '/api/practicals') {
     const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
     const catalogueId = cleanOptionalString(url.searchParams.get('catalogueId'), 180)
+    const countryCodeParam = cleanOptionalString(url.searchParams.get('countryCode'), 2).toUpperCase()
+    const pathwayParam = cleanOptionalString(url.searchParams.get('pathway'), 40)
+    const gradeParam = cleanOptionalString(url.searchParams.get('grade'), 120)
+    const contextOnly = url.searchParams.get('contextOnly') === 'true'
+    const learnerContext = db.prepare(`SELECT * FROM learner_education_contexts
+      WHERE user_id = ?`).get(user.id)
+    const learnerExperience = resolveLearnerExperience(user)
+    const countryCode = countryCodeParam
+      || (institutionId
+        ? db.prepare('SELECT country_code FROM institutions WHERE id = ?').get(institutionId)?.country_code
+        : learnerExperience.institutionId
+          ? db.prepare('SELECT country_code FROM institutions WHERE id = ?').get(learnerExperience.institutionId)?.country_code
+          : 'KE')
+    const pathway = pathwayParam || learnerContext?.education_pathway || learnerExperience.pathway
+    const grade = gradeParam || learnerContext?.grade_or_cohort || ''
     const memberships = membershipsFor(user.id).filter((membership) => practicalViewRoles.includes(membership.role))
     if (!isSuperAdmin(user.id) && !memberships.length) throw fail(403, 'You do not have permission to browse practicals.')
     if (institutionId && !isSuperAdmin(user.id)
@@ -5603,6 +5798,7 @@ const route = async (req, res) => {
       : ''
     const catalogues = db.prepare(`SELECT revision.id AS revision_id, activity.id AS activity_id,
         activity.classification, catalogue.id AS catalogue_id, catalogue.title AS catalogue_title,
+        catalogue.country_code, catalogue.education_pathway,
         revision.title, revision.summary, revision.subject_code, revision.subject_name,
         revision.grade_or_programme, revision.topic, revision.strand_or_module,
         revision.laboratory_definition_id, revision.published_at
@@ -5619,7 +5815,25 @@ const route = async (req, res) => {
       ORDER BY revision.subject_name, revision.grade_or_programme, revision.title
       LIMIT 200`)
       .all(...visibleInstitutionIds, catalogueId, catalogueId)
-    send(res, 200, { practicals: catalogues })
+    const filtered = catalogues.filter((practical) => {
+      if (contextOnly) {
+        if (countryCode && practical.country_code !== countryCode) return false
+        if (pathway && practical.education_pathway !== pathway) return false
+      }
+      if (grade && practical.grade_or_programme
+        && practical.grade_or_programme.toLowerCase() !== grade.toLowerCase()) return false
+      return true
+    })
+    send(res, 200, {
+      practicals: filtered,
+      profile: {
+        countryCode: countryCode || '',
+        pathway: pathway || '',
+        gradeOrProgramme: grade || '',
+        curriculumId: learnerContext?.curriculum_id || null,
+        curriculumVersionId: learnerContext?.curriculum_version_id || null,
+      },
+    })
     return
   }
   const practicalRevisionMatch = path.match(/^\/api\/practicals\/([^/]+)$/)
@@ -6142,6 +6356,46 @@ const route = async (req, res) => {
     send(res, 200, { definitions })
     return
   }
+  if (method === 'GET' && path === '/api/teacher/lab-coverage') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    if (!classId) throw fail(400, 'Choose one of your assigned classes.')
+    const classRow = assignedTeacherClass(user.id, classId)
+    const assignments = db.prepare(`SELECT assignment.id, assignment.title,
+        definition.discipline, practical.id AS practical_revision_id,
+        COUNT(DISTINCT roster.student_user_id) AS assigned_students
+      FROM teacher_lab_assignments assignment
+      JOIN laboratory_definitions definition ON definition.id = assignment.laboratory_definition_id
+      LEFT JOIN institution_class_students roster ON roster.class_id = assignment.class_id
+      LEFT JOIN practical_revisions practical ON practical.id = assignment.practical_revision_id
+      WHERE assignment.class_id = ? AND assignment.status = 'published'
+      GROUP BY assignment.id, assignment.title, definition.discipline, practical.id
+      ORDER BY assignment.created_at DESC`).all(classRow.id)
+      .map((assignment) => {
+        const sessions = db.prepare(`SELECT
+            COUNT(DISTINCT CASE WHEN session.status = 'submitted' THEN session.user_id END) AS submitted,
+            COUNT(DISTINCT CASE WHEN evidence.evidence_status = 'verified' THEN session.user_id END) AS verified,
+            COUNT(DISTINCT CASE WHEN report.status = 'assessed' THEN report.user_id END) AS assessed_reports
+          FROM laboratory_sessions session
+          LEFT JOIN laboratory_evidence evidence ON evidence.session_id = session.id
+          LEFT JOIN laboratory_reports report ON report.session_id = session.id
+          WHERE session.teacher_lab_assignment_id = ?`).get(assignment.id)
+        return { ...assignment, ...sessions }
+      })
+    const summary = db.prepare(`SELECT
+        COUNT(DISTINCT assignment.id) AS published_assignments,
+        COUNT(DISTINCT session.id) AS sessions_started,
+        COUNT(DISTINCT CASE WHEN session.status = 'submitted' THEN session.id END) AS sessions_submitted,
+        COUNT(DISTINCT CASE WHEN evidence.evidence_status = 'verified' THEN evidence.id END) AS evidence_verified,
+        COUNT(DISTINCT CASE WHEN report.status = 'assessed' THEN report.id END) AS reports_assessed
+      FROM teacher_lab_assignments assignment
+      LEFT JOIN laboratory_sessions session ON session.teacher_lab_assignment_id = assignment.id
+      LEFT JOIN laboratory_evidence evidence ON evidence.session_id = session.id
+      LEFT JOIN laboratory_reports report ON report.session_id = session.id
+      WHERE assignment.class_id = ?`).get(classRow.id)
+    send(res, 200, { summary, assignments })
+    return
+  }
   if (method === 'GET' && path === '/api/teacher/lab-assignments') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
     const classId = cleanString(url.searchParams.get('classId'), 180)
@@ -6165,6 +6419,7 @@ const route = async (req, res) => {
     const assignments = db.prepare(`SELECT assignment.id, assignment.class_id, assignment.title,
       assignment.instructions, assignment.procedure_json, assignment.rubric_json, assignment.due_at,
       assignment.practical_revision_id, practical.title AS practical_title,
+      assignment.assistance_mode, assignment.exam_restricted, assignment.max_attempts, assignment.allow_reset,
       definition.code AS laboratory_code, definition.title AS laboratory_title, definition.discipline,
       class.name AS class_name
       FROM teacher_lab_assignments assignment
@@ -6189,6 +6444,18 @@ const route = async (req, res) => {
     const classId = cleanOptionalString(body.classId, 180)
     const definitionId = cleanOptionalString(body.laboratoryDefinitionId, 180)
     const practicalRevisionId = cleanOptionalString(body.practicalRevisionId, 180)
+    const assistanceMode = body.assistanceMode === undefined ? 'guided' : body.assistanceMode
+    if (!['guided', 'free', 'controlled_exam'].includes(assistanceMode)) {
+      throw fail(400, 'Choose guided, free practice or controlled examination mode.')
+    }
+    const examRestricted = assistanceMode === 'controlled_exam' || body.examRestricted === true
+    const maxAttempts = body.maxAttempts === undefined || body.maxAttempts === null
+      ? null
+      : Number(body.maxAttempts)
+    if (maxAttempts !== null && (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20)) {
+      throw fail(400, 'Maximum attempts must be a whole number from 1 to 20.')
+    }
+    const allowReset = body.allowReset === undefined ? 1 : body.allowReset === true ? 1 : 0
     const title = cleanString(body.title, 180)
     const instructions = typeof body.instructions === 'string' ? cleanString(body.instructions, 4000) : ''
     let procedure = Array.isArray(body.procedure)
@@ -6231,9 +6498,10 @@ const route = async (req, res) => {
     const id = randomUUID()
     db.prepare(`INSERT INTO teacher_lab_assignments
       (id, class_id, teacher_user_id, laboratory_definition_id, title, instructions, procedure_json,
-       rubric_json, due_at, practical_revision_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
-      JSON.stringify(procedure), JSON.stringify(rubric), dueAt, practicalRevisionId || null)
+       rubric_json, due_at, practical_revision_id, assistance_mode, exam_restricted, max_attempts, allow_reset)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
+      JSON.stringify(procedure), JSON.stringify(rubric), dueAt, practicalRevisionId || null,
+      assistanceMode, examRestricted ? 1 : 0, maxAttempts, allowReset)
     recordAudit(user.id, 'teacher.lab_assignment_drafted', 'teacher_lab_assignment', id, {
       classId: classRow.id, definitionId, practicalRevisionId: practicalRevisionId || null,
     })
@@ -6249,8 +6517,24 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const status = body.status === undefined ? assignment.status : body.status
     if (!['draft', 'published', 'archived'].includes(status)) throw fail(400, 'Choose draft, published, or archived status.')
-    const result = db.prepare(`UPDATE teacher_lab_assignments SET status = ?, updated_at = CURRENT_TIMESTAMP
-      WHERE id = ? AND teacher_user_id = ?`).run(status, assignment.id, user.id)
+    const assistanceMode = body.assistanceMode === undefined ? assignment.assistance_mode : body.assistanceMode
+    if (!['guided', 'free', 'controlled_exam'].includes(assistanceMode)) {
+      throw fail(400, 'Choose guided, free practice or controlled examination mode.')
+    }
+    const examRestricted = assistanceMode === 'controlled_exam'
+      ? 1
+      : body.examRestricted === undefined ? assignment.exam_restricted : body.examRestricted ? 1 : 0
+    const maxAttempts = body.maxAttempts === undefined
+      ? assignment.max_attempts
+      : body.maxAttempts === null ? null : Number(body.maxAttempts)
+    if (maxAttempts !== null && (!Number.isInteger(maxAttempts) || maxAttempts < 1 || maxAttempts > 20)) {
+      throw fail(400, 'Maximum attempts must be a whole number from 1 to 20.')
+    }
+    const allowReset = body.allowReset === undefined ? assignment.allow_reset : body.allowReset ? 1 : 0
+    const result = db.prepare(`UPDATE teacher_lab_assignments SET status = ?, assistance_mode = ?,
+      exam_restricted = ?, max_attempts = ?, allow_reset = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ? AND teacher_user_id = ?`)
+      .run(status, assistanceMode, examRestricted, maxAttempts, allowReset, assignment.id, user.id)
     if (!result.changes) throw fail(409, 'Virtual-lab assignment changed while saving.')
     recordAudit(user.id, `teacher.lab_assignment_${status}`, 'teacher_lab_assignment', assignment.id)
     send(res, 200, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(assignment.id) })

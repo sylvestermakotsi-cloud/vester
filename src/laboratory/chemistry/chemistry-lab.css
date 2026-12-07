@@ -293,3 +293,75 @@
 .chemistry-dose-row > button, .chemistry-calculation-actions button {
   border-radius: 9px;
 }
+
+.chemistry-low-resource-fallback {
+  display: flex;
+  min-height: 300px;
+  align-items: center;
+  justify-content: center;
+  gap: 48px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #dce8ed, #cbd8de);
+}
+.chemistry-fallback-burette,
+.chemistry-fallback-flask {
+  position: relative;
+  display: grid;
+  place-items: end center;
+  color: #334155;
+  font-size: 11px;
+  font-weight: 700;
+}
+.chemistry-fallback-burette {
+  width: 52px;
+  height: 220px;
+  border: 3px solid #94a3b8;
+  border-top-width: 8px;
+  border-radius: 5px 5px 12px 12px;
+  overflow: hidden;
+}
+.chemistry-fallback-burette span {
+  position: absolute;
+  bottom: 0;
+  width: 100%;
+  background: #76cee2;
+  opacity: 0.8;
+}
+.chemistry-fallback-burette small,
+.chemistry-fallback-flask small {
+  position: relative;
+  z-index: 2;
+  margin-bottom: 8px;
+}
+.chemistry-fallback-flask {
+  width: 150px;
+  height: 150px;
+  align-items: end;
+  clip-path: polygon(38% 0, 62% 0, 62% 46%, 88% 82%, 88% 100%, 12% 100%, 12% 82%, 38% 46%);
+  border: 2px solid #94a3b8;
+  background: #eaf4f6;
+}
+.chemistry-fallback-flask span {
+  position: absolute;
+  bottom: 0;
+  width: 76%;
+  height: 32%;
+  border-radius: 70% 70% 12px 12px;
+  opacity: 0.9;
+}
+.chemistry-fallback-flask.endpoint span {
+  box-shadow: 0 0 18px #f3a5cc;
+}
+@media (max-width: 760px) {
+  .chemistry-low-resource-fallback {
+    min-height: 240px;
+    gap: 24px;
+  }
+  .chemistry-fallback-burette {
+    height: 180px;
+  }
+  .chemistry-fallback-flask {
+    width: 120px;
+    height: 120px;
+  }
+}

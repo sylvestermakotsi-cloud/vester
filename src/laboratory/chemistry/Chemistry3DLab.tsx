@@ -324,6 +324,17 @@ function LaboratoryScene(props: React.ComponentProps<typeof ApparatusSet>) {
 }
 
 export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLabProps) {
+  const [render3D, setRender3D] = useState(true)
+  useEffect(() => {
+    try {
+      const lowWidth = window.matchMedia('(max-width: 760px)').matches
+      const canvas = document.createElement('canvas')
+      const webglAvailable = Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'))
+      setRender3D(!lowWidth && webglAvailable)
+    } catch {
+      setRender3D(false)
+    }
+  }, [])
   const [sampleIndex, setSampleIndex] = useState(0)
   const [volumeFromBurette, setVolumeFromBurette] = useState(0)
   const [volumeInFlask, setVolumeInFlask] = useState(0)
@@ -539,19 +550,24 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
       <div className="chemistry-lab-layout">
         <div className="chemistry-scene-column">
           <div className="chemistry-lab-scene">
-            <LaboratoryScene
-              delivered={volumeFromBurette}
-              tapOpen={tapOpen}
-              pouring={pouring}
-              aligned={aligned}
-              flaskPosition={flaskPosition}
-              flaskLiquidColour={liquidColour}
-              flaskLiquidHeight={liquidHeight}
-              swirling={swirling}
-              onToggleTap={toggleTap}
-              onSelectFlask={() => { setSelectedEquipment('flask'); setFeedback('Conical flask selected. Use the position controls to centre it under the burette.') }}
-              selectedEquipment={selectedEquipment}
-            />
+            {render3D
+              ? <LaboratoryScene
+                  delivered={volumeFromBurette}
+                  tapOpen={tapOpen}
+                  pouring={pouring}
+                  aligned={aligned}
+                  flaskPosition={flaskPosition}
+                  flaskLiquidColour={liquidColour}
+                  flaskLiquidHeight={liquidHeight}
+                  swirling={swirling}
+                  onToggleTap={toggleTap}
+                  onSelectFlask={() => { setSelectedEquipment('flask'); setFeedback('Conical flask selected. Use the position controls to centre it under the burette.') }}
+                  selectedEquipment={selectedEquipment}
+                />
+              : <div className="chemistry-low-resource-fallback" role="img" aria-label={`Accessible 2D titration bench. ${volumeInFlask.toFixed(2)} millilitres delivered; pH ${ph.toFixed(2)}.`}>
+                  <div className="chemistry-fallback-burette"><span style={{ height: `${Math.max(8, (50 - volumeInFlask) / 50 * 100)}%` }} /><small>Burette {volumeInFlask.toFixed(2)} mL</small></div>
+                  <div className={`chemistry-fallback-flask ${indicatorAdded && inIndicatorRange ? 'endpoint' : ''}`}><span style={{ background: liquidColour }} /><small>Flask pH {ph.toFixed(2)}</small></div>
+                </div>}
             <span className="chemistry-scene-badge"><Waves size={13} /> Interactive 3D bench</span>
             <span className="chemistry-scene-help">Drag to rotate · pinch or scroll to zoom</span>
           </div>

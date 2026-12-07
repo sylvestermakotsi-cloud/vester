@@ -75,7 +75,7 @@ test('applies platform migrations once and preserves relational constraints', as
     await applyMigrations(database, sourceMigrations)
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions', 'institution_campuses', 'institution_faculties', 'institution_departments', 'learner_question_attempts', 'learner_mastery_evidence', 'course_offering_staff', 'document_series', 'document_versions', 'institution_class_subject_teachers', 'institution_teacher_subscription_seats') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060', '061', '062'])
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060', '061', '062', '063'])
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_revisions'").get())
     assert.equal(database.prepare('SELECT COALESCE((SELECT revision FROM task_sync_revisions WHERE task_id = ?), 1) AS revision').get('existing-study-task').revision, 1)
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_platform_sync_user_recent'").get().count, 1)
@@ -184,7 +184,14 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'teacher_lab_assignment_id'))
     assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'practical_revision_id'))
     assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'completion_mode'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'assistance_mode'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'exam_restricted'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'attempt_number'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'state_json'))
     assert.ok(database.prepare('PRAGMA table_info(teacher_lab_assignments)').all().some(({ name }) => name === 'practical_revision_id'))
+    assert.ok(database.prepare('PRAGMA table_info(teacher_lab_assignments)').all().some(({ name }) => name === 'assistance_mode'))
+    assert.ok(database.prepare('PRAGMA table_info(teacher_lab_assignments)').all().some(({ name }) => name === 'exam_restricted'))
+    assert.ok(database.prepare('PRAGMA table_info(teacher_lab_assignments)').all().some(({ name }) => name === 'max_attempts'))
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'institution_collaboration_requests'").get())
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cross_institution_projects'").get())
     assert.ok(database.prepare("SELECT name FROM curricula WHERE code = 'KENYA-CBE'").get())
@@ -195,6 +202,7 @@ test('applies platform migrations once and preserves relational constraints', as
       'practical_catalogues', 'practical_sources', 'practical_activities', 'practical_revisions',
       'practical_source_review_events', 'practical_revision_sources', 'practical_revision_curriculum_links', 'practical_review_events',
       'laboratory_evidence_measurements', 'laboratory_reports', 'laboratory_report_reviews',
+      'laboratory_simulation_states', 'laboratory_ai_interactions', 'laboratory_attempt_events',
     ]) {
       assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), `${table} should be created`)
     }
@@ -296,6 +304,12 @@ test('applies platform migrations once and preserves relational constraints', as
       VALUES ('lab-session-test', 'existing-task-owner', 'lab-chemistry-v1')`).run()
     database.prepare(`INSERT INTO laboratory_sessions (id, user_id, laboratory_definition_id)
       VALUES ('lab-session-other-test', 'existing-task-owner', 'lab-chemistry-v1')`).run()
+    assert.throws(
+      () => database.prepare(`INSERT INTO laboratory_sessions
+        (id, user_id, laboratory_definition_id, assistance_mode, exam_restricted)
+        VALUES ('controlled-mismatch-test', 'existing-task-owner', 'lab-chemistry-v1', 'controlled_exam', 0)`).run(),
+      /disable AI assistance/i,
+    )
     database.prepare(`INSERT INTO laboratory_measurements
       (id, session_id, measurement_type, value_json) VALUES
       ('measurement-test', 'lab-session-test', 'volume', '{"value":12.5}')`).run()
@@ -315,6 +329,28 @@ test('applies platform migrations once and preserves relational constraints', as
       () => database.prepare(`UPDATE laboratory_evidence_measurements SET measurement_id = 'measurement-other-test'
         WHERE evidence_id = 'evidence-test' AND measurement_id = 'measurement-test'`).run(),
       /same laboratory session/i,
+    )
+
+    database.prepare(`INSERT INTO laboratory_simulation_states
+      (session_id, state_json, revision) VALUES ('lab-session-test', '{"lab":"chemistry"}', 1)`).run()
+    database.prepare(`INSERT INTO laboratory_attempt_events
+      (id, session_id, user_id, event_type, attempt_number, event_json)
+      VALUES ('attempt-event-test', 'lab-session-test', 'existing-task-owner', 'started', 1, '{}')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE laboratory_attempt_events SET event_json = '{}' WHERE id = 'attempt-event-test'").run(),
+      /append-only/i,
+    )
+    assert.throws(
+      () => database.prepare("DELETE FROM laboratory_attempt_events WHERE id = 'attempt-event-test'").run(),
+      /append-only/i,
+    )
+    database.prepare(`INSERT INTO laboratory_ai_interactions
+      (id, session_id, user_id, assistance_mode, request_hash, response_json)
+      VALUES ('lab-ai-interaction-test', 'lab-session-test', 'existing-task-owner', 'guided',
+        'test-request-hash', '{"guidance":"Test guidance"}')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE laboratory_ai_interactions SET response_json = '{}' WHERE id = 'lab-ai-interaction-test'").run(),
+      /append-only/i,
     )
 
     database.prepare(`UPDATE laboratory_sessions SET practical_revision_id = 'revision-test' WHERE id = 'lab-session-test'`).run()
