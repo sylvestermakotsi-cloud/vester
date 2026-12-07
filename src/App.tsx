@@ -426,6 +426,7 @@ function App() {
   })
   const pageScrollRef = useRef<HTMLDivElement>(null)
   const [mobileNav, setMobileNav] = useState(false)
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(() => localStorage.getItem('vester-sidebar-collapsed') === 'true')
   const [darkMode, setDarkMode] = useState(localStorage.getItem('tutor-theme') === 'dark')
   const [toast, setToast] = useState<ToastNotice | null>(null)
   const [sessionAnimation, setSessionAnimation] = useState<{ kind: 'welcome' | 'exit'; name: string } | null>(null)
@@ -957,6 +958,9 @@ function App() {
     localStorage.setItem('tutor-theme', darkMode ? 'dark' : 'light')
   }, [darkMode])
   useEffect(() => {
+    localStorage.setItem('vester-sidebar-collapsed', String(sidebarCollapsed))
+  }, [sidebarCollapsed])
+  useEffect(() => {
     if (['/verify-email', '/reset-password', '/forgot-password'].includes(window.location.pathname)) {
       setChecking(false)
       return
@@ -1101,13 +1105,25 @@ function App() {
   const restrictedAiPage = activeRole !== 'super_admin' && premiumAccessRestricted && aiGeneratedServicePages.has(page)
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell ${sidebarCollapsed ? 'sidebar-collapsed' : ''}`} onKeyDown={(event) => {
+      if (event.key === 'Escape' && mobileNav) setMobileNav(false)
+    }}>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
       {sessionAnimation && <SessionAnimation kind={sessionAnimation.kind} name={sessionAnimation.name} />}
       {mobileNav && <button className="mobile-backdrop" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
-      <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`}>
+      <aside className={`sidebar ${mobileNav ? 'sidebar-open' : ''}`} id="primary-sidebar">
         <div className="sidebar-brand">
           <div className="brand-mark"><GraduationCap size={21} strokeWidth={2.2} /></div>
           <div className="brand-copy"><strong>Vester<span> Tutor AI</span></strong><small>YOUR LEARNING, ELEVATED</small></div>
+          <button
+            className="icon-btn sidebar-collapse-toggle"
+            type="button"
+            aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            aria-expanded={!sidebarCollapsed}
+            aria-controls="primary-sidebar"
+            onClick={() => setSidebarCollapsed((collapsed) => !collapsed)}
+            title={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          ><ChevronLeft size={18} /></button>
           <button className="icon-btn sidebar-close" onClick={() => setMobileNav(false)} aria-label="Close menu"><X size={18} /></button>
         </div>
         <button className="workspace-picker" onClick={() => navigate('settings')} title="Edit your education and programme">
@@ -1122,13 +1138,15 @@ function App() {
               key={label}
               className={assignedTo.includes(activeRole) ? 'workspace-role-active' : ''}
               aria-current={assignedTo.includes(activeRole) ? 'page' : undefined}
+              aria-label={label}
+              title={label}
               onClick={() => { setActiveRole(role); setPage('dashboard'); setMobileNav(false) }}
             >
               <Icon size={15} /><span>{label}</span>
             </button>
           ))}
         </div>}
-        <nav className="primary-nav">
+        <nav className="primary-nav" aria-label="Primary">
           {visibleNavGroups.map((group) => (
             <section key={group.heading} className="nav-group">
               <p className="nav-heading">{group.heading}</p>
@@ -1136,7 +1154,7 @@ function App() {
                 id === 'chats' && activeRole === 'student' && (studentChatDisabled || (learningAccess.teacherLinkRequired && !learningAccess.teacherLinked))
                   ? null
                   :
-                <button key={id} onClick={() => navigate(id)} className={`nav-link ${page === id ? 'nav-active' : ''}`}>
+                <button key={id} onClick={() => navigate(id)} className={`nav-link ${page === id ? 'nav-active' : ''}`} aria-current={page === id ? 'page' : undefined} aria-label={label} title={label}>
                   <Icon size={17} strokeWidth={1.8} /><span>{label}</span>
                   {'badge' in rest && typeof rest.badge === 'string' && <span className="nav-badge">{rest.badge}</span>}
                   {id === 'chats' && unreadChats > 0 && <span className="nav-badge chat-nav-badge">{unreadChats > 99 ? '99+' : unreadChats}</span>}
@@ -1150,14 +1168,14 @@ function App() {
           <div className="profile-menu">
             <div className={`avatar ${user.profileImageData ? 'avatar-photo' : ''}`}>{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</div>
             <div className="profile-identity"><strong>{user.displayName || 'Your profile'}</strong><span>{portalRoles.find((item) => item.value === activeRole)?.label || 'Personal account'}</span></div>
-            <button className="icon-btn logout-btn" onClick={() => signOut(true, user.displayName || 'friend')} title="Sign out"><LogOut size={16} /><span className="logout-label">Sign out</span></button>
+            <button className="icon-btn logout-btn" onClick={() => signOut(true, user.displayName || 'friend')} title="Sign out" aria-label="Sign out"><LogOut size={16} /><span className="logout-label">Sign out</span></button>
           </div>
         </div>
       </aside>
-      <main className="main-panel">
+      <main className="main-panel" id="main-content" tabIndex={-1}>
         <header className="topbar">
-          <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
-          <div className="topbar-actions">{!institutionAdminRoles.includes(activeRole) && activeRole !== 'super_admin' && <div className="searchbox"><Search size={16} /><input placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Need a hand? Try the AI tutor or update your preferences in Settings.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
+          <div className="topbar-title"><button className="icon-btn mobile-menu" onClick={() => setMobileNav(true)} aria-label="Open menu" aria-expanded={mobileNav} aria-controls="primary-sidebar"><Menu size={20} /></button>          <div className="breadcrumb"><span>Workspace</span><ChevronRight size={14} /><strong>{page === 'dashboard' && activeRole !== 'student' ? `${portalRoles.find((item) => item.value === activeRole)?.label || 'Workspace'} dashboard` : pageTitles[page]}</strong></div></div>
+          <div className="topbar-actions">{activeRole === 'student' && <div className="searchbox"><Search size={16} /><input aria-label="Search notes" placeholder="Search your notes..." value={search} onChange={(event) => setSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Enter') navigate('notes') }} /><kbd>↵</kbd></div>}<span className="topbar-divider" /><button className="icon-btn theme-toggle" onClick={() => setDarkMode((value) => !value)} aria-label={darkMode ? 'Switch to light mode' : 'Switch to dark mode'} title={darkMode ? 'Switch to light mode' : 'Switch to dark mode'}>{darkMode ? <Sun size={18} /> : <Moon size={18} />}</button><button className="help-button" onClick={() => notify('Visit your role dashboard or Settings to review your available tools.')}><CircleHelp size={17} /><span>Help</span></button><button className={`avatar avatar-small ${user.profileImageData ? 'avatar-photo' : ''}`} onClick={() => navigate('settings')} aria-label="Your profile" title="Your profile">{user.profileImageData ? <img src={user.profileImageData} alt="" /> : initials(user.displayName || user.email)}</button></div>
         </header>
         <div className={`page-scroll ${page === 'dashboard' ? 'dashboard-scroll' : ''}`} ref={pageScrollRef}>
           {page === 'dashboard' && <div className="dashboard-backdrop" aria-hidden="true">
@@ -1180,7 +1198,7 @@ function App() {
             </div>
             <Button variant="secondary" onClick={() => navigate('planner')}>Review sync</Button>
           </section>}
-          {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}<DailyMotivation user={user} tasks={tasks} attempts={attempts} ready={Boolean(dashboard) || (learningAccess.teacherLinkRequired && !learningAccess.teacherLinked)} canAutoPlay={!sessionAnimation} />{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} pendingTaskIds={taskSyncQueue.map((operation) => operation.entityId)} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={toggleStudyTask} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={setActiveRole} />)}
+          {page === 'dashboard' && (activeRole === 'super_admin' ? <SuperAdminPage section="overview" /> : activeRole === 'student' ? <>{superAdminContext && <div className="super-admin-return"><Button variant="secondary" onClick={() => { setActiveRole('super_admin'); setPage('dashboard') }}>Return to super admin</Button></div>}<details className="dashboard-disclosure daily-motivation-disclosure"><summary><span>DAILY MOTIVATION</span><strong>Open your daily learning note</strong></summary><DailyMotivation user={user} tasks={tasks} attempts={attempts} ready={Boolean(dashboard) || (learningAccess.teacherLinkRequired && !learningAccess.teacherLinked)} canAutoPlay={!sessionAnimation} /></details>{learningAccess.teacherLinkRequired && !learningAccess.teacherLinked ? <><StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} /><RewardsDashboardCard audience="student" onNavigate={navigate} /></> : <><DashboardPage user={user} data={dashboard} tasks={tasks} attempts={attempts} mastery={mastery} pendingTaskIds={taskSyncQueue.map((operation) => operation.entityId)} onNavigate={navigate} onCreateSubject={() => setModal('subject')} onOpenVideos={(topic) => { setVideoTopic(topic); navigate('videos') }} onToggleTask={toggleStudyTask} />{learningAccess.teacherLinkRequired && <StudentConnectionsPanel learningAccess={learningAccess} memberships={memberships} onRefreshAccess={refreshLearningAccess} />}</>}</> : ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer'].includes(activeRole) ? <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} /> : <RoleDashboardPage role={activeRole} onNavigate={navigate} onRoleChange={superAdminContext ? setActiveRole : undefined} />)}
           {page === 'dashboard' && <DashboardExperienceLinks
             role={activeRole}
             memberships={memberships}
@@ -1470,7 +1488,15 @@ function RoleDashboardPage({ role: activeRole, onNavigate, onRoleChange }: { rol
   const role = portalRoles.find((item) => item.value === activeRole) || portalRoles[0]
   return <><PageHeading eyebrow="ROLE-BASED DASHBOARD" title={`${role.label} dashboard`} description={`Your workspace is tailored for ${role.description.toLowerCase()}`} action={onRoleChange ? <Button variant="secondary" onClick={() => onRoleChange('super_admin')}>Return to super admin</Button> : undefined} />
     {activeRole === 'parent' && <><GuardianInvitationsPanel /><section className="panel portal-note"><span className="eyebrow">TEACHER COMMUNICATION</span><h3>Messages about your learners</h3><p>Teachers can send updates to your secure parent inbox after accepting your learner’s invitation.</p><Button variant="secondary" onClick={() => onNavigate('parent-messages')}>Open teacher messages <ArrowRight size={14} /></Button></section></>}
-    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <><TeacherCommandCentre onNavigate={onNavigate} compact /><TeacherWorkloadPanel /><TeacherClassesPanel /><RewardsDashboardCard audience="teacher" onNavigate={onNavigate} /></>}
+    {['teacher', 'lecturer', 'tutor'].includes(activeRole) && <>
+      <TeacherCommandCentre onNavigate={onNavigate} compact />
+      <details className="dashboard-disclosure">
+        <summary><span>TEACHING OVERVIEW</span><strong>Workload, classes and academic rewards</strong></summary>
+        <TeacherWorkloadPanel />
+        <TeacherClassesPanel />
+        <RewardsDashboardCard audience="teacher" onNavigate={onNavigate} />
+      </details>
+    </>}
     {activeRole === 'content_manager' && <><DashboardWelcome eyebrow="CONTENT WORKSPACE" title="Your content workspace." description="Institution-wide curriculum, document, and question-bank review tools are not currently connected to this role. Your dashboard will show them once your institution enables those workflows." icon={<BookOpen size={23} />} />
       <section className="panel portal-note content-manager-notice"><span className="eyebrow">WORKSPACE STATUS</span><h3>No content review queues are assigned</h3><p>This role does not currently have a dedicated content-review API or queue. Contact your institution administrator to confirm the role assignment and enabled modules.</p></section>
     </>}
@@ -2125,11 +2151,11 @@ function DashboardExperienceLinks({ role, memberships, onNavigate, premiumAccess
           : []
   if (!canOpenClassroom && !canManageCollaboration && shortcuts.length === 0) return null
 
-  return <section className="dashboard-experiences">
-    <div className="dashboard-experiences-heading"><div>
+  return <details className="dashboard-disclosure dashboard-experiences">
+    <summary className="dashboard-experiences-heading"><div>
       <span className="eyebrow">{role === 'student' ? 'YOUR LEARNING TOOLS' : ['teacher', 'lecturer', 'tutor'].includes(role) ? 'TEACHING WORKSPACE' : role === 'super_admin' ? 'PLATFORM WORKSPACE' : isInstitutionAdmin ? 'INSTITUTION WORKSPACE' : 'LEARN TOGETHER'}</span>
       <h2>{role === 'student' ? 'Continue learning' : ['teacher', 'lecturer', 'tutor'].includes(role) ? 'Your teaching tools' : role === 'super_admin' ? 'Platform operations' : isInstitutionAdmin ? 'Institution services' : 'Classrooms & collaboration'}</h2>
-    </div></div>
+    </div></summary>
     <div className="dashboard-experiences-grid">
       {shortcuts.map((shortcut) => {
         const requiresPlan = role === 'student' && premiumAccessRestricted && aiGeneratedServicePages.has(shortcut.page)
@@ -2170,7 +2196,7 @@ function DashboardExperienceLinks({ role, memberships, onNavigate, premiumAccess
         <Button variant="secondary" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button>
       </article>}
     </div>
-  </section>
+  </details>
 }
 
 function DashboardClassroomCard({ onNavigate }: { onNavigate: (page: string) => void }) {
@@ -3895,6 +3921,8 @@ function AdminDashboardPage({ role: activeRole, requesterId, onNavigate }: { rol
       </section>
       <section className="panel admin-chat-policy"><div className="admin-policy-heading"><span className={`admin-policy-icon ${studentChatEnabled ? 'policy-enabled' : 'policy-restricted'}`}><MessageCircle size={18} /></span><span className="eyebrow">STUDENT CHAT POLICY</span></div><h3>{studentChatEnabled ? 'Student chat is enabled' : 'Student chat is restricted'}</h3><p>{studentChatEnabled ? 'Students can chat with classmates and teachers connected through institution classes.' : 'Students in this institution cannot open or send class chat messages until access is restored.'}</p><Button variant={studentChatEnabled ? 'secondary' : 'primary'} onClick={() => void toggleStudentChat()} disabled={!institutionId}>{studentChatEnabled ? 'Restrict student chat' : 'Enable student chat'}</Button></section>
     </div>
+    <details className="dashboard-disclosure admin-management-disclosure">
+      <summary><span>INSTITUTION MANAGEMENT</span><strong>Classes, enrolment, people and learner records</strong></summary>
     <div className="institution-management-grid">
       <section className="panel institution-create-card">
         <div className="panel-heading"><div><span className="eyebrow">CLASS MANAGEMENT</span><h3>Create a class</h3></div><GraduationCap size={18} /></div>
@@ -3936,6 +3964,7 @@ function AdminDashboardPage({ role: activeRole, requesterId, onNavigate }: { rol
       </div>}
     </section>
     <div className="admin-progress-grid">{selectedStudentId && studentProgress ? <LearnerProgressPanel progress={studentProgress} /> : <section className="panel admin-progress-placeholder"><span className="eyebrow">SCHOOL-WIDE PROGRESS</span><h3>Review learner progress</h3><p>Select a student from a class roster or student table to view assessment results, recent practice, and topic mastery.</p></section>}<section className="panel portal-note admin-permissions"><span className="eyebrow">ROLE RESPONSIBILITIES</span><h3>{role.label}</h3><p>{activeRole === 'finance_officer' ? 'Monitor billing activity, subscriptions and payment follow-up for this institution.' : activeRole === 'safeguarding_officer' ? 'Keep learner support workflows private, documented and ready for authorised follow-up.' : activeRole === 'admissions_officer' ? 'Coordinate applicant onboarding and connect new learners to the right programme.' : activeRole === 'registrar' ? 'Maintain accurate enrolment, programme and academic records.' : 'Coordinate institution users, class assignments, progress reports and student chat access.'}</p><Button variant="quiet" onClick={() => onNavigate('institutions')}>Open institution hub <ArrowRight size={14} /></Button></section></div>
+    </details>
     {['administrator', 'registrar', 'safeguarding_officer'].includes(activeRole) && <AdminActionQueue institutionId={institutionId} students={students} requesterId={requesterId} />}
   </>
 }
@@ -4291,9 +4320,14 @@ function SuperAdminPage({ section }: { section: string }) {
         { label: 'Accounts', value: data.metrics.users, note: `${data.metrics.activeUsers} active · ${data.metrics.suspendedUsers} suspended`, tint: 'blue', icon: <Users size={18} /> },
         { label: 'Learners', value: data.metrics.students, note: `${data.metrics.educators} educators`, tint: 'mint', icon: <GraduationCap size={18} /> },
         { label: 'Classes', value: data.institutions.reduce((total, item) => total + item.class_count, 0), note: 'Across all institutions', tint: 'amber', icon: <BookOpen size={18} /> },
-        { label: 'Active plans', value: data.metrics.activeSubscriptions, note: `${data.metrics.trialUsers} trials · ${data.metrics.graceUsers} grace`, tint: 'rose', icon: <CreditCard size={18} /> },
-        { label: 'Collected', value: money(data.metrics.revenueMinor), note: `${money(data.metrics.monthlyRecurringRevenueMinor)} active plan MRR`, tint: 'teal', icon: <TrendingUp size={18} /> },
       ].map((item) => <MetricCard key={item.label} className={`super-admin-metric super-admin-metric-${item.tint}`} icon={item.icon} label={item.label} value={item.value} note={item.note} tint={item.tint} />)}</div>
+      <details className="dashboard-disclosure super-admin-secondary-metrics">
+        <summary><span>FINANCE SNAPSHOT</span><strong>Active plans and revenue</strong></summary>
+        <div className="super-admin-metrics">
+          <MetricCard className="super-admin-metric super-admin-metric-rose" icon={<CreditCard size={18} />} label="Active plans" value={data.metrics.activeSubscriptions} note={`${data.metrics.trialUsers} trials · ${data.metrics.graceUsers} grace`} tint="rose" />
+          <MetricCard className="super-admin-metric super-admin-metric-teal" icon={<TrendingUp size={18} />} label="Collected" value={money(data.metrics.revenueMinor)} note={`${money(data.metrics.monthlyRecurringRevenueMinor)} active plan MRR`} tint="teal" />
+        </div>
+      </details>
       <div className="super-admin-grid">
         <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">PLATFORM ACTIVITY</span><h3>Learning events · last 7 days</h3></div><Activity size={19} /></div><div className="super-admin-chart"><ResponsiveContainer width="100%" height={220}><AreaChart data={data.activity}><defs><linearGradient id="platformActivity" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#6366f1" stopOpacity={0.35} /><stop offset="95%" stopColor="#6366f1" stopOpacity={0} /></linearGradient></defs><CartesianGrid strokeDasharray="3 3" stroke="var(--line)" /><XAxis dataKey="day" tickFormatter={(value: string) => value.slice(5)} /><YAxis allowDecimals={false} /><Tooltip /><Area type="monotone" dataKey="events" stroke="#6366f1" fill="url(#platformActivity)" /></AreaChart></ResponsiveContainer></div></section>
         <section className="panel super-admin-panel"><div className="panel-heading"><div><span className="eyebrow">ATTENTION REQUIRED</span><h3>Platform watchlist</h3></div><ShieldAlert size={19} /></div><div className="admin-detail-grid"><div><strong>{data.metrics.unverifiedUsers}</strong><small>Unverified accounts</small></div><div><strong>{data.operations.failedDocuments}</strong><small>Failed documents</small></div><div><strong>{data.operations.failedPayments}</strong><small>Failed payments</small></div><div><strong>{data.metrics.expiredSubscriptions}</strong><small>Expired plans</small></div></div><p className="config-footnote">These counts are sourced from account, document, payment, and subscription records.</p></section>
@@ -4740,7 +4774,6 @@ function DashboardPage({ user, data, tasks, attempts, mastery, pendingTaskIds, o
       <MetricCard icon={<Target size={17} />} label="Average score" value={`${data?.metrics.averageScore ?? 0}%`} note="Across submitted practice" tint="amber" />
       <MetricCard icon={<CalendarDays size={17} />} label="Coming up" value={data?.metrics.activeTasks ?? 0} note="Open study activities" tint="rose" />
     </div>
-    <RewardsDashboardCard audience="student" onNavigate={onNavigate} />
     <section className="learning-loop panel">
       <div className="learning-loop-main">
         <div className="learning-loop-heading"><span className="learning-loop-icon"><Target size={17} /></span><div><span className="eyebrow">YOUR PERSONAL STUDY LOOP</span><h2>A good next step for today</h2></div></div>
@@ -4753,6 +4786,9 @@ function DashboardPage({ user, data, tasks, attempts, mastery, pendingTaskIds, o
       </div>
       <div className="learning-loop-today"><span className="eyebrow">TODAY · {formatEastAfricaDate(now, { weekday: 'short', month: 'short', day: 'numeric' }).toUpperCase()}</span><div><CheckCircle2 size={16} /><span><strong>{practicedToday}</strong><small>practice {practicedToday === 1 ? 'result' : 'results'} today</small></span></div><div><CalendarDays size={16} /><span><strong>{dueTasks}</strong><small>{dueTasks === 1 ? 'study step' : 'study steps'} due</small></span></div><Button variant="quiet" onClick={() => onNavigate('planner')}>View my study plan <ArrowRight size={14} /></Button></div>
     </section>
+    <details className="dashboard-disclosure dashboard-secondary-disclosure">
+      <summary><span>MORE FROM YOUR LEARNING</span><strong>Courses, tasks, progress and recent activity</strong></summary>
+      <RewardsDashboardCard audience="student" onNavigate={onNavigate} />
     <div className="dashboard-columns">
       <section className="panel subject-panel"><div className="panel-heading"><div><span className="eyebrow">YOUR COURSES</span><h3>Keep your momentum</h3></div><button className="icon-btn" onClick={onCreateSubject} aria-label="Add a subject"><Plus size={18} /></button></div>
         {data?.subjects.length ? <div className="subject-list">{data.subjects.slice(0, 4).map((subject, i) => <button className="subject-row" key={subject.id} onClick={() => onNavigate('subjects')}><span className="subject-icon" style={{ '--subject-color': subject.color || subjectColors[i % subjectColors.length] } as React.CSSProperties}><BookOpen size={17} /></span><span className="subject-details"><strong>{subject.name}</strong><small>{subject.code || 'Your course'}</small></span><span className="subject-open"><ArrowUpRight size={15} /></span></button>)}</div> : <EmptyState icon={<BookOpen size={19} />} title="Your subjects live here" text="Add a course to shape your personal learning space." action={<Button variant="secondary" onClick={onCreateSubject}>Add your first subject <Plus size={14} /></Button>} />}
@@ -4771,6 +4807,7 @@ function DashboardPage({ user, data, tasks, attempts, mastery, pendingTaskIds, o
       <section className="panel recent-panel"><div className="panel-heading"><div><span className="eyebrow">LITTLE WINS</span><h3>Recent practice</h3></div><button className="subtle-link" onClick={() => onNavigate('progress')}>See all <ArrowRight size={14} /></button></div>{data?.recent.length ? data.recent.slice(0, 4).map((item) => <div className="recent-item" key={item.id}><span className="recent-icon"><CheckCircle2 size={16} /></span><div className="recent-copy"><strong>{item.title}</strong><small>{item.subject_name || item.topic} · {formattedDate(item.submitted_at)}</small></div><span className="recent-score">{Math.round(item.score / item.total * 100)}%</span></div>) : <div className="panel-empty-inline"><span className="empty-icon-sm"><Target size={17} /></span><span>Each practice is a chance to grow. Your results will appear here.</span></div>}</section>
       <section className="quote-card"><span className="quote-mark">“</span><p>Education is not the filling of a pail, but the lighting of a fire.</p><small>W. B. Yeats <span>·</span> Keep your curiosity lit</small><div className="quote-stars">✳</div></section>
     </div>
+    </details>
     <span className="sr-only">Welcome to your personalized learning dashboard.</span>
   </>
 }
