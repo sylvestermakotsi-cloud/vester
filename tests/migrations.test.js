@@ -75,7 +75,7 @@ test('applies platform migrations once and preserves relational constraints', as
     await applyMigrations(database, sourceMigrations)
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions', 'institution_campuses', 'institution_faculties', 'institution_departments', 'learner_question_attempts', 'learner_mastery_evidence', 'course_offering_staff', 'document_series', 'document_versions', 'institution_class_subject_teachers', 'institution_teacher_subscription_seats') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060', '061'])
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060', '061', '062'])
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_revisions'").get())
     assert.equal(database.prepare('SELECT COALESCE((SELECT revision FROM task_sync_revisions WHERE task_id = ?), 1) AS revision').get('existing-study-task').revision, 1)
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_platform_sync_user_recent'").get().count, 1)
@@ -152,6 +152,9 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.ok(lifecycleColumns.includes('trial_ends_at'))
     assert.ok(lifecycleColumns.includes('grace_ends_at'))
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'curricula'").get())
+    const curriculumColumns = database.prepare('PRAGMA table_info(curricula)').all().map(({ name }) => name)
+    assert.ok(curriculumColumns.includes('education_framework_id'))
+    assert.equal(database.prepare("SELECT education_framework_id FROM curricula WHERE id = 'kenya-cbe-curriculum'").get().education_framework_id, 'framework-cbe')
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'learner_evidence'").get())
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'learner_digital_twin'").get())
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'autonomous_academic_tasks'").get())
@@ -195,6 +198,32 @@ test('applies platform migrations once and preserves relational constraints', as
     ]) {
       assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), `${table} should be created`)
     }
+
+    database.prepare(`INSERT INTO education_curriculum_versions
+      (id, framework_id, version_code, name, status)
+      VALUES ('cbe-framework-version-test', 'framework-cbe', 'TEST', 'CBE test version', 'active')`).run()
+    database.prepare(`INSERT INTO education_curriculum_versions
+      (id, framework_id, version_code, name, status)
+      VALUES ('legacy-framework-version-test', 'framework-844', 'TEST', 'Legacy test version', 'active')`).run()
+    database.prepare(`INSERT INTO practical_catalogues
+      (id, country_code, education_pathway, curriculum_id, curriculum_version_id, catalogue_code, title)
+      VALUES ('matching-framework-catalogue-test', 'KE', 'cbe', 'kenya-cbe-curriculum',
+        'cbe-framework-version-test', 'KE-CBE-MATCH-TEST', 'Matching framework test')`).run()
+    assert.throws(
+      () => database.prepare(`INSERT INTO practical_catalogues
+        (id, country_code, education_pathway, curriculum_id, curriculum_version_id, catalogue_code, title)
+        VALUES ('mismatched-framework-catalogue-test', 'KE', 'cbe', 'kenya-cbe-curriculum',
+          'legacy-framework-version-test', 'KE-CBE-MISMATCH-TEST', 'Mismatched framework test')`).run(),
+      /framework version must match/i,
+    )
+    assert.throws(
+      () => database.prepare("UPDATE curricula SET education_framework_id = 'framework-844' WHERE id = 'kenya-cbe-curriculum'").run(),
+      /linked to a practical catalogue/i,
+    )
+    assert.throws(
+      () => database.prepare("UPDATE education_curriculum_versions SET framework_id = 'framework-844' WHERE id = 'cbe-framework-version-test'").run(),
+      /linked to a practical catalogue/i,
+    )
 
     database.prepare(`INSERT INTO practical_catalogues
       (id, country_code, education_pathway, catalogue_code, title, created_by)

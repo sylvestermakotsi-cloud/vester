@@ -8,6 +8,7 @@ import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
 import { DoubleSide, type Mesh } from 'three'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Beaker, Check, ChevronDown, Gauge, Lightbulb, Pause, Play, RotateCcw, Save, ShieldAlert, TestTube2, Waves } from 'lucide-react'
+import { calculateStrongAcidBasePH, calculateStrongMonoproticAcidConcentration } from './chemistry-model.js'
 import './chemistry-lab.css'
 
 type Sample = { name: string; concentration: number }
@@ -28,15 +29,8 @@ const acidVolumeMl = 25
 const sodiumHydroxideMolarity = 0.1
 const maximumBuretteVolume = 50
 
-function calculatePH(acidMolarity: number, baseVolumeMl: number) {
-  const acidMoles = acidMolarity * acidVolumeMl / 1000
-  const baseMoles = sodiumHydroxideMolarity * baseVolumeMl / 1000
-  const totalLitres = (acidVolumeMl + baseVolumeMl) / 1000
-  const excessMoles = acidMoles - baseMoles
-  if (Math.abs(excessMoles) < 1e-12) return 7
-  if (excessMoles > 0) return -Math.log10(excessMoles / totalLitres)
-  return 14 + Math.log10(-excessMoles / totalLitres)
-}
+const calculatePH = (acidMolarity: number, baseVolumeMl: number) =>
+  calculateStrongAcidBasePH(acidMolarity, acidVolumeMl, sodiumHydroxideMolarity, baseVolumeMl)
 
 function LaboratoryBench() {
   return (
@@ -456,7 +450,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
 
   const calculateResult = () => {
     if (endpoint === null) return
-    const result = sodiumHydroxideMolarity * endpoint / acidVolumeMl
+    const result = calculateStrongMonoproticAcidConcentration(sodiumHydroxideMolarity, endpoint, acidVolumeMl)
     setCalculatedConcentration(result)
     setResultSaved(false)
     const percentError = Math.abs(result - sample.concentration) / sample.concentration * 100
@@ -584,6 +578,10 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
             <label><span>Unknown acid sample</span><select value={sampleIndex} onChange={selectSample}>{samples.map((item, index) => <option key={item.name} value={index}>{item.name}</option>)}</select></label>
             <div className="chemistry-known-reagent"><Beaker size={17} /><span><strong>Standard sodium hydroxide</strong><small>0.100 mol/L · titrant in the burette</small></span></div>
             <div className="chemistry-volume-readings"><div><span>Burette reading</span><strong>{volumeFromBurette.toFixed(2)} mL</strong></div><div><span>Delivered to flask</span><strong>{volumeInFlask.toFixed(2)} mL</strong></div><div><span>Flask volume</span><strong>{(acidVolumeMl + volumeInFlask).toFixed(2)} mL</strong></div></div>
+            <details className="chemistry-model-assumptions">
+              <summary>Model assumptions and limits</summary>
+              <p>Each unknown is modelled as a strong monoprotic acid reacting 1:1 with strong sodium hydroxide. The calculation assumes complete dissociation, ideal solutions and 25°C; it omits activity effects. The phenolphthalein endpoint may fall slightly past equivalence. These fixed reference samples are for simulation practice, not laboratory measurements.</p>
+            </details>
           </section>
 
           <section className="chemistry-action-card">

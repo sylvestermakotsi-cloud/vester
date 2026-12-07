@@ -5694,19 +5694,28 @@ const route = async (req, res) => {
     const description = cleanOptionalString(body.description, 2000)
     const curriculumId = cleanOptionalString(body.curriculumId, 180)
     const curriculumVersionId = cleanOptionalString(body.curriculumVersionId, 180)
+    const curriculum = curriculumId
+      ? db.prepare(`SELECT id, country_code, education_framework_id FROM curricula
+          WHERE id = ? AND status IN ('active', 'draft')
+            AND (institution_id IS NULL OR institution_id = ?)
+            AND (country_code = '' OR country_code = ?)`)
+        .get(curriculumId, institutionId || null, countryCode)
+      : null
     if (curriculumId) {
-      const curriculum = db.prepare(`SELECT id FROM curricula WHERE id = ? AND status IN ('active', 'draft')
-        AND (institution_id IS NULL OR institution_id = ?)`)
-        .get(curriculumId, institutionId || null)
       if (!curriculum) throw fail(400, 'Choose a curriculum available to this catalogue.')
     }
+    let curriculumVersion = null
     if (curriculumVersionId) {
-      const version = db.prepare(`SELECT version.id FROM education_curriculum_versions version
+      curriculumVersion = db.prepare(`SELECT version.id, version.framework_id FROM education_curriculum_versions version
         JOIN education_frameworks framework ON framework.id = version.framework_id
         WHERE version.id = ? AND version.status IN ('active', 'draft')
-          AND json_extract(framework.metadata_json, '$.countryCode') IN (?, '')`)
+          AND COALESCE(json_extract(framework.metadata_json, '$.countryCode'), '') IN (?, '')`)
         .get(curriculumVersionId, countryCode)
-      if (!version) throw fail(400, 'Choose a curriculum version available to this country.')
+      if (!curriculumVersion) throw fail(400, 'Choose a curriculum version available to this country.')
+    }
+    if (curriculum && curriculumVersion
+      && (!curriculum.education_framework_id || curriculum.education_framework_id !== curriculumVersion.framework_id)) {
+      throw fail(400, 'Link the selected curriculum to the selected education framework before creating this catalogue.')
     }
     const id = randomUUID()
     try {

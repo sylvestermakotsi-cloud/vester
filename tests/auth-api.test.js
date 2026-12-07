@@ -664,7 +664,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '061')
+    assert.equal(superAdminOverview.operations.schemaVersion, '062')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -1894,8 +1894,23 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(labCatalog.status, 200)
     const labDefinition = (await labCatalog.json()).definitions[0]
     assert.ok(labDefinition)
+    const catalogueVersionDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    catalogueVersionDatabase.prepare(`INSERT INTO education_curriculum_versions
+      (id, framework_id, version_code, name, status)
+      VALUES ('api-cbe-framework-version', 'framework-cbe', 'API-TEST-CBE', 'API test CBE version', 'active')`).run()
+    catalogueVersionDatabase.prepare(`INSERT INTO education_curriculum_versions
+      (id, framework_id, version_code, name, status)
+      VALUES ('api-legacy-framework-version', 'framework-844', 'API-TEST-LEGACY', 'API test legacy version', 'active')`).run()
+    catalogueVersionDatabase.close()
+    const mismatchedFrameworkCatalogue = await apiRequest('/practical-catalogues', administrator.cookie, 'POST', {
+      institutionId, curriculumId: 'kenya-cbe-curriculum', curriculumVersionId: 'api-legacy-framework-version',
+      educationPathway: 'cbe', catalogueCode: 'TEST-CBE-MISMATCH',
+      title: 'Mismatched framework catalogue',
+    })
+    assert.equal(mismatchedFrameworkCatalogue.status, 400)
     const practicalCatalogueResponse = await apiRequest('/practical-catalogues', administrator.cookie, 'POST', {
-      institutionId, educationPathway: 'cbe', catalogueCode: 'TEST-CBE-PRACTICALS',
+      institutionId, curriculumId: 'kenya-cbe-curriculum', curriculumVersionId: 'api-cbe-framework-version',
+      educationPathway: 'cbe', catalogueCode: 'TEST-CBE-PRACTICALS',
       title: 'Test CBE practical catalogue',
     })
     assert.equal(practicalCatalogueResponse.status, 201)
