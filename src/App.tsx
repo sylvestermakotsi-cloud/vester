@@ -104,7 +104,7 @@ type Role = 'student' | 'parent' | 'teacher' | 'lecturer' | 'tutor' | 'content_m
 type Subject = { id: string; name: string; code: string; color: string }
 type LabId = 'electronics' | 'programming' | 'statistics' | 'chemistry' | 'biology' | 'physics' | 'mathematics' | 'engineering'
 type LabNotebookEntry = { id: string; measurement: string; observation: string; conclusion: string; recordedAt: string; sessionId?: string }
-type LaboratorySession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'verified' | 'archived'; notebookEntries?: LabNotebookEntry[] }
+type LaboratorySession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'verified' | 'archived'; teacher_lab_assignment_id?: string | null; practical_revision_id?: string | null; notebookEntries?: LabNotebookEntry[] }
 type LabGuideStep = { title: string; explanation: string; action: string; question: string; expectedObservation: string; calculation: string; controls: Record<string, string | number> }
 type LabGuidePlan = { title: string; objective: string; steps: LabGuideStep[] }
 type Conversation = { id: string; title: string; updated_at: string; subject_name?: string; preview?: string }
@@ -350,27 +350,27 @@ const higherEducationNavGroups = [
 ]
 const teacherNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Overview', icon: LayoutDashboard }, { id: 'teacher-command', label: 'AI Command Centre', icon: Zap }, { id: 'teacher-lessons', label: 'AI Lesson Studio', icon: BookOpen }, { id: 'teacher-productivity', label: 'Teacher productivity', icon: ClipboardCheck }] },
-  { heading: 'CLASSROOM', items: [{ id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
+  { heading: 'CLASSROOM', items: [{ id: 'ai-classroom', label: 'Vester AI classroom', icon: Brain, badge: 'NEW' }, { id: 'chats', label: 'Class chats', icon: MessageCircle }, { id: 'teacher-parent-messages', label: 'Parent messages', icon: Users }, { id: 'classroom-pulses', label: 'Classroom check-ins', icon: Activity }, { id: 'assignments', label: 'Assignments', icon: FileText }, { id: 'teacher-lab-assignments', label: 'Virtual lab assignments', icon: FlaskConical }, { id: 'practical-catalogue', label: 'Practical catalogue', icon: ClipboardCheck }, { id: 'class-cats', label: 'Timed class CATs', icon: ClipboardCheck }, { id: 'attendance', label: 'Attendance & records', icon: ClipboardCheck }, { id: 'academic-rewards', label: 'Academic rewards', icon: CreditCard }, { id: 'online-classes', label: 'Virtual classes & whiteboard', icon: CalendarDays, badge: 'NEW' }] },
   { heading: 'TEACHER RESOURCES', items: [{ id: 'teacher-shared-resources', label: 'Shared resources', icon: BookOpen }, { id: 'teacher-growth', label: 'Professional growth', icon: TrendingUp }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const classTeacherOnlyPages = new Set([
   'teacher-command', 'teacher-lessons', 'teacher-productivity', 'teacher-parent-messages',
-  'classroom-pulses', 'teacher-lab-assignments', 'attendance', 'academic-rewards', 'online-classes',
+  'classroom-pulses', 'teacher-lab-assignments', 'practical-catalogue', 'attendance', 'academic-rewards', 'online-classes',
 ])
 const parentNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Parent dashboard', icon: LayoutDashboard }, { id: 'parent-messages', label: 'Teacher messages', icon: MessageCircle }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const contentManagerNavGroups = [
-  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Content workspace', icon: LayoutDashboard }] },
+  { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Content workspace', icon: LayoutDashboard }, { id: 'practical-catalogue', label: 'Practical catalogue', icon: FlaskConical }] },
   { heading: 'PREFERENCES', items: [{ id: 'settings', label: 'Settings', icon: Settings2 }] },
 ]
 const institutionAdminRoles: Role[] = ['administrator', 'registrar', 'admissions_officer', 'finance_officer', 'safeguarding_officer']
 const aiGeneratedServicePages = new Set(['tutor', 'ai-classroom', 'laboratories', 'exams', 'class-cats', 'chats'])
 const adminNavGroups = [
   { heading: 'OVERVIEW', items: [{ id: 'dashboard', label: 'Admin overview', icon: LayoutDashboard }] },
-  { heading: 'INSTITUTION', items: [{ id: 'institutions', label: 'Institution & collaborations', icon: Building2, badge: 'NEW' }] },
+  { heading: 'INSTITUTION', items: [{ id: 'institutions', label: 'Institution & collaborations', icon: Building2, badge: 'NEW' }, { id: 'practical-catalogue', label: 'Practical catalogue', icon: FlaskConical }] },
   { heading: 'FINANCE', items: [{ id: 'finance', label: 'Finance dashboard', icon: CreditCard }] },
 ]
 const financeNavGroups = [
@@ -381,7 +381,7 @@ const safeguardingNavGroups = [
 ]
 const superAdminNavGroups = [
   { heading: 'PLATFORM', items: [{ id: 'dashboard', label: 'Global overview', icon: ShieldCheck }, { id: 'super-operations', label: 'Server & database', icon: Activity }] },
-  { heading: 'GOVERNANCE', items: [{ id: 'super-schools', label: 'Schools & school admins', icon: Building2 }, { id: 'super-institutions', label: 'Institution directory', icon: Users }, { id: 'super-users', label: 'Users & permissions', icon: Users }] },
+  { heading: 'GOVERNANCE', items: [{ id: 'super-schools', label: 'Schools & school admins', icon: Building2 }, { id: 'super-institutions', label: 'Institution directory', icon: Users }, { id: 'super-users', label: 'Users & permissions', icon: Users }, { id: 'practical-catalogue', label: 'Practical catalogue', icon: FlaskConical }] },
   { heading: 'OVERSIGHT', items: [{ id: 'super-academic', label: 'Academic performance', icon: TrendingUp }, { id: 'super-finance', label: 'Finance', icon: CreditCard }, { id: 'super-monthly-bills', label: 'Monthly bills', icon: CalendarDays }, { id: 'super-rewards', label: 'Academic rewards', icon: Award }] },
   { heading: 'SECURITY & CONFIGURATION', items: [{ id: 'super-audit', label: 'Audit trails', icon: FileText }, { id: 'super-config', label: 'Platform configuration', icon: Settings2 }] },
 ]
@@ -397,6 +397,7 @@ const pageTitles: Record<string, string> = {
   'teacher-growth': 'Professional growth',
   'teacher-shared-resources': 'Shared teaching resources',
   'teacher-lab-assignments': 'Virtual lab assignments',
+  'practical-catalogue': 'Practical syllabus catalogue',
   'student-lab-assignments': 'Assigned practicals',
   'teacher-command': 'AI Command Centre', 'teacher-lessons': 'AI Lesson Studio',
   'teacher-productivity': 'Teacher productivity',
@@ -1216,7 +1217,9 @@ function App() {
           {page === 'teacher-growth' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherGrowthPage onNotify={notify} />}
           {page === 'teacher-shared-resources' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherSharedResourcesPage onNotify={notify} />}
           {page === 'teacher-lab-assignments' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherLabAssignmentsPage onNotify={notify} />}
-          {page === 'student-lab-assignments' && activeRole === 'student' && <StudentLabAssignmentsPage onNotify={notify} />}
+          {page === 'practical-catalogue' && ['teacher', 'lecturer', 'tutor'].includes(activeRole) && <TeacherPracticalCataloguePage onNotify={notify} />}
+          {page === 'practical-catalogue' && ['administrator', 'registrar', 'content_manager', 'super_admin'].includes(activeRole) && <PracticalCatalogueManagementPage role={activeRole} memberships={memberships} onNotify={notify} />}
+          {page === 'student-lab-assignments' && activeRole === 'student' && <StudentLabAssignmentsPage onNotify={notify} onNavigate={navigate} />}
           {activeRole === 'super_admin' && page.startsWith('super-') && <SuperAdminPage section={page.slice('super-'.length)} />}
           {page === 'admin-reports' && institutionAdminRoles.includes(activeRole) && <AdminDashboardPage role={activeRole} requesterId={user.id} onNavigate={navigate} />}
           {page === 'institutions' && (activeRole === 'super_admin' ? <SuperAdminPage section="institutions" /> : <InstitutionPage onError={notify} />)}
@@ -1270,7 +1273,7 @@ function App() {
           {page === 'academic-rewards' && !restrictedAiPage && (activeRole === 'teacher' || activeRole === 'lecturer' || activeRole === 'tutor' ? <AcademicRewardsTeacher /> : activeRole === 'student' ? <AcademicRewardsStudent /> : activeRole === 'super_admin' ? <SuperAdminPage section="rewards" /> : null)}
           {page === 'billing' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="statement" memberships={memberships} onError={notify} />}
           {page === 'payments' && ['student', 'parent'].includes(activeRole) && <BillingPage initialTab="payment" memberships={memberships} onError={notify} />}
-          {page === 'laboratories' && activeRole === 'student' && !restrictedAiPage && <LaboratoriesPage userId={user.id} />}
+          {page === 'laboratories' && activeRole === 'student' && !restrictedAiPage && <LaboratoriesPage userId={user.id} onNavigate={navigate} />}
           {page === 'library' && activeRole === 'student' && <LibraryPage subjects={subjects} />}
           {page === 'videos' && activeRole === 'student' && <StudyVideosPage subjects={subjects} initialTopic={videoTopic} />}
           {page === 'online-classes' && <OnlineClassesPage isTeacher={['teacher', 'lecturer', 'tutor'].includes(activeRole)} onNotify={notify} />}
@@ -1857,19 +1860,24 @@ function TeacherSharedResourcesPage({ onNotify }: { onNotify: (message: string, 
 
 function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
   type LabDefinition = { id: string; discipline: string; code: string; title: string; description: string }
-  type LabAssignment = { id: string; class_id: string; title: string; instructions: string; due_at?: string | null; status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type LabAssignment = { id: string; class_id: string; title: string; instructions: string; due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null; status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+  type PracticalOption = { revision_id: string; status: string; title: string; laboratory_definition_id?: string | null }
   type LabSubmission = { session_id: string; student_user_id: string; student_name: string; student_email: string; submitted_at: string; evidence_id: string; title: string; observation: string; conclusion: string; evidence_status: string; latest_review_decision?: string | null; latest_review_feedback?: string | null }
+  type LabReport = { id: string; student_user_id: string; student_name: string; student_email: string; status: string; version: number; content: { aim: string; method: string; observations: string[]; results: string[]; discussion: string; conclusion: string; references: string[] }; latest_review_feedback?: string | null }
   type PortfolioSubmission = { id: string; user_id: string; title: string; description: string; reflection: string; status: string; student_name: string; student_email: string; latest_review_feedback?: string | null; assets?: LearningAsset[] }
   const [classes, setClasses] = useState<InstitutionClass[]>([])
   const [classId, setClassId] = useState('')
   const [definitions, setDefinitions] = useState<LabDefinition[]>([])
+  const [practicals, setPracticals] = useState<PracticalOption[]>([])
   const [assignments, setAssignments] = useState<LabAssignment[]>([])
   const [labSubmissions, setLabSubmissions] = useState<Record<string, LabSubmission[]>>({})
+  const [labReports, setLabReports] = useState<Record<string, LabReport[]>>({})
   const [portfolioSubmissions, setPortfolioSubmissions] = useState<PortfolioSubmission[]>([])
   const [openReviewAssignmentId, setOpenReviewAssignmentId] = useState('')
   const [reviewFeedback, setReviewFeedback] = useState<Record<string, string>>({})
   const [loadingReviewId, setLoadingReviewId] = useState('')
   const [definitionId, setDefinitionId] = useState('')
+  const [practicalRevisionId, setPracticalRevisionId] = useState('')
   const [title, setTitle] = useState('')
   const [instructions, setInstructions] = useState('')
   const [procedure, setProcedure] = useState('')
@@ -1886,14 +1894,18 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
   }, [])
   const loadClass = async (targetClassId: string) => {
     const selected = classes.find((item) => item.id === targetClassId)
-    if (!selected?.institution_id) { setDefinitions([]); setAssignments([]); return }
+    if (!selected?.institution_id) { setDefinitions([]); setPracticals([]); setAssignments([]); return }
     try {
-      const [catalog, assignmentResult] = await Promise.all([
+      const [catalog, assignmentResult, practicalResult] = await Promise.all([
         API<{ definitions: LabDefinition[] }>(`/teacher/lab-catalog?institutionId=${encodeURIComponent(selected.institution_id)}`),
         API<{ assignments: LabAssignment[] }>(`/teacher/lab-assignments?classId=${encodeURIComponent(targetClassId)}`),
+        API<{ practicals: PracticalOption[] }>(`/teacher/practicals?classId=${encodeURIComponent(targetClassId)}`),
       ])
       setDefinitions(catalog.definitions)
       setDefinitionId((current) => catalog.definitions.some((item) => item.id === current) ? current : catalog.definitions[0]?.id || '')
+      setPracticals(practicalResult.practicals)
+      setPracticalRevisionId((current) => practicalResult.practicals.some((item) => item.revision_id === current && item.status === 'published')
+        ? current : '')
       setAssignments(assignmentResult.assignments)
       const { portfolios } = await API<{ portfolios: PortfolioSubmission[] }>(`/teacher/portfolio-reviews?classId=${encodeURIComponent(targetClassId)}`)
       setPortfolioSubmissions(portfolios)
@@ -1907,7 +1919,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     setSaving(true)
     try {
       await API('/teacher/lab-assignments', request('POST', {
-        classId, laboratoryDefinitionId: definitionId, title, instructions,
+        classId, laboratoryDefinitionId: definitionId, practicalRevisionId: practicalRevisionId || undefined, title, instructions,
         procedure: procedure.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
         rubric: rubric.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
@@ -1937,8 +1949,12 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     setOpenReviewAssignmentId(assignment.id)
     setLoadingReviewId(assignment.id)
     try {
-      const result = await API<{ submissions: LabSubmission[] }>(`/teacher/lab-assignments/${assignment.id}/submissions`)
+      const [result, reportResult] = await Promise.all([
+        API<{ submissions: LabSubmission[] }>(`/teacher/lab-assignments/${assignment.id}/submissions`),
+        API<{ reports: LabReport[] }>(`/teacher/lab-assignments/${assignment.id}/reports`),
+      ])
       setLabSubmissions((current) => ({ ...current, [assignment.id]: result.submissions }))
+      setLabReports((current) => ({ ...current, [assignment.id]: reportResult.reports }))
       setError('')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load practical submissions.') }
     finally { setLoadingReviewId('') }
@@ -1956,6 +1972,21 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       setLabSubmissions((current) => ({ ...current, [assignment.id]: result.submissions }))
       onNotify(decision === 'verified' ? 'Practical evidence verified and added to learner progress.' : 'Practical returned with revision feedback.', 'success')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this practical review.') }
+    finally { setLoadingReviewId('') }
+  }
+  const reviewLabReport = async (assignment: LabAssignment, report: LabReport, decision: 'verified' | 'needs_revision') => {
+    const feedback = reviewFeedback[report.id]?.trim() || ''
+    if (decision === 'needs_revision' && !feedback) {
+      setError('Add feedback before returning the report for revision.')
+      return
+    }
+    setLoadingReviewId(report.id)
+    try {
+      await API(`/teacher/lab-reports/${report.id}/review`, request('POST', { decision, feedback }))
+      const result = await API<{ reports: LabReport[] }>(`/teacher/lab-assignments/${assignment.id}/reports`)
+      setLabReports((current) => ({ ...current, [assignment.id]: result.reports }))
+      onNotify(decision === 'verified' ? 'Practical report assessed.' : 'Practical report returned with feedback.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this report review.') }
     finally { setLoadingReviewId('') }
   }
   const reviewPortfolio = async (portfolio: PortfolioSubmission, decision: 'verified' | 'needs_revision') => {
@@ -1983,6 +2014,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
           : <form className="teacher-studio-form workflow-form" onSubmit={(event) => void createAssignment(event)}>
             <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
             <label>Laboratory<select value={definitionId} onChange={(event) => setDefinitionId(event.target.value)} disabled={!definitions.length} required>{definitions.map((item) => <option key={item.id} value={item.id}>{item.title} · {item.discipline}</option>)}</select></label>
+            <label className="teacher-studio-wide">Published catalogue practical (optional)<select value={practicalRevisionId} onChange={(event) => setPracticalRevisionId(event.target.value)}><option value="">Use a teacher-written procedure</option>{practicals.filter((item) => item.status === 'published').map((item) => <option key={item.revision_id} value={item.revision_id}>{item.title}</option>)}</select></label>
             <label className="teacher-studio-wide">Assignment title<input value={title} onChange={(event) => setTitle(event.target.value)} maxLength={180} required /></label>
             <label className="teacher-studio-wide">Instructions<textarea value={instructions} onChange={(event) => setInstructions(event.target.value)} rows={3} maxLength={4000} /></label>
             <label className="teacher-studio-wide">Procedure (one step per line)<textarea value={procedure} onChange={(event) => setProcedure(event.target.value)} rows={5} maxLength={10000} required /></label>
@@ -1992,7 +2024,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
           </form>}
       </section>
       {assignments.length ? <section className="workflow-list">{assignments.map((assignment) => <article className="panel workflow-card" key={assignment.id}>
-        <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.laboratory_title} · {assignment.discipline}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${assignment.status === 'published' ? 'invitation-accepted' : ''}`}>{assignment.status}</span></div>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{assignment.laboratory_title} · {assignment.discipline}{assignment.practical_title ? ` · ${assignment.practical_title}` : ''}</span><h2>{assignment.title}</h2></div><span className={`invitation-status ${assignment.status === 'published' ? 'invitation-accepted' : ''}`}>{assignment.status}</span></div>
         {assignment.instructions && <p className="workflow-resource-description">{assignment.instructions}</p>}
         <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
         {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
@@ -2006,6 +2038,23 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
           {submission.evidence_status !== 'verified' && <><label>Feedback<textarea value={reviewFeedback[submission.evidence_id] || ''} onChange={(event) => setReviewFeedback((current) => ({ ...current, [submission.evidence_id]: event.target.value }))} maxLength={2000} rows={2} placeholder="Feedback for the learner" /></label><div className="workflow-review-controls"><Button variant="secondary" disabled={loadingReviewId === submission.evidence_id} onClick={() => void reviewLabEvidence(assignment, submission, 'needs_revision')}>Return for revision</Button><Button disabled={loadingReviewId === submission.evidence_id} onClick={() => void reviewLabEvidence(assignment, submission, 'verified')}>Verify evidence <Check size={14} /></Button></div></>}
         </article>)}
           {!(labSubmissions[assignment.id] || []).length && <p className="connection-hint">No practical submissions have been received yet.</p>}
+          {(labReports[assignment.id] || []).map((report) => <article className="workflow-review-item" key={report.id}>
+            <div className="workflow-card-heading"><div><strong>{report.student_name || report.student_email} · report v{report.version}</strong><small>{report.status.replaceAll('_', ' ')}</small></div></div>
+            <p><strong>Aim:</strong> {report.content.aim || 'Not provided.'}</p>
+            {report.content.method && <p><strong>Method:</strong> {report.content.method}</p>}
+            {report.content.observations.length > 0 && <p><strong>Observations:</strong> {report.content.observations.join(' ')}</p>}
+            {report.content.results.length > 0 && <p><strong>Results:</strong> {report.content.results.join(' ')}</p>}
+            {report.content.discussion && <p><strong>Discussion:</strong> {report.content.discussion}</p>}
+            <p><strong>Conclusion:</strong> {report.content.conclusion || 'Not provided.'}</p>
+            {report.latest_review_feedback && <p className="connection-hint">Previous feedback: {report.latest_review_feedback}</p>}
+            {report.status === 'submitted' && <>
+              <label>Feedback<textarea value={reviewFeedback[report.id] || ''} onChange={(event) => setReviewFeedback((current) => ({ ...current, [report.id]: event.target.value }))} maxLength={2000} rows={2} placeholder="Feedback for the learner" /></label>
+              <div className="workflow-review-controls">
+                <Button variant="secondary" disabled={loadingReviewId === report.id} onClick={() => void reviewLabReport(assignment, report, 'needs_revision')}>Return for revision</Button>
+                <Button disabled={loadingReviewId === report.id} onClick={() => void reviewLabReport(assignment, report, 'verified')}>Assess report <Check size={14} /></Button>
+              </div>
+            </>}
+          </article>)}
         </div>}
       </article>)}</section> : <section className="panel connection-hint">No practicals for this class yet.</section>}
       {classes.length > 0 && <section className="panel workflow-panel">
@@ -2023,11 +2072,380 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
   </>
 }
 
-function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
-  type LabAssignment = { id: string; class_id: string; class_name: string; title: string; instructions: string; due_at?: string | null; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
+function TeacherPracticalCataloguePage({ onNotify }: { onNotify: (message: string, kind?: ToastKind) => void }) {
+  type Catalogue = { id: string; title: string; catalogue_code: string; status: string }
+  type Practical = { revision_id: string; status: string; title: string; subject_name: string; grade_or_programme: string; topic: string; source_count: number }
+  const [classes, setClasses] = useState<InstitutionClass[]>([])
+  const [classId, setClassId] = useState('')
+  const [catalogues, setCatalogues] = useState<Catalogue[]>([])
+  const [catalogueId, setCatalogueId] = useState('')
+  const [practicals, setPracticals] = useState<Practical[]>([])
+  const [title, setTitle] = useState('')
+  const [summary, setSummary] = useState('')
+  const [subjectName, setSubjectName] = useState('')
+  const [subjectCode, setSubjectCode] = useState('')
+  const [gradeOrProgramme, setGradeOrProgramme] = useState('')
+  const [topic, setTopic] = useState('')
+  const [laboratoryDefinitionId, setLaboratoryDefinitionId] = useState('')
+  const [definitions, setDefinitions] = useState<Array<{ id: string; title: string }>>([])
+  const [objectives, setObjectives] = useState('')
+  const [procedure, setProcedure] = useState('')
+  const [safetyPrecautions, setSafetyPrecautions] = useState('')
+  const [ppe, setPpe] = useState('')
+  const [sourceKind, setSourceKind] = useState('academic_reference')
+  const [sourceTitle, setSourceTitle] = useState('')
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const splitLines = (value: string) => value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+
+  useEffect(() => {
+    API<{ classes: InstitutionClass[] }>('/teacher/classes')
+      .then(({ classes: result }) => { setClasses(result); setClassId(result[0]?.id || '') })
+      .catch((reason) => setError(reason instanceof Error ? reason.message : 'Could not load assigned classes.'))
+      .finally(() => setLoading(false))
+  }, [])
+
+  useEffect(() => {
+    const selectedClass = classes.find((item) => item.id === classId)
+    if (!selectedClass?.institution_id) {
+      setCatalogues([])
+      setPracticals([])
+      return
+    }
+    let active = true
+    Promise.all([
+      API<{ catalogues: Catalogue[] }>(`/practicals/catalogues?institutionId=${encodeURIComponent(selectedClass.institution_id)}`),
+      API<{ practicals: Practical[] }>(`/teacher/practicals?classId=${encodeURIComponent(classId)}`),
+      API<{ definitions: Array<{ id: string; title: string }> }>(`/teacher/lab-catalog?institutionId=${encodeURIComponent(selectedClass.institution_id)}`),
+    ]).then(([catalogueResult, practicalResult, labResult]) => {
+      if (!active) return
+      setCatalogues(catalogueResult.catalogues)
+      setCatalogueId((current) => catalogueResult.catalogues.some((item) => item.id === current)
+        ? current : catalogueResult.catalogues[0]?.id || '')
+      setPracticals(practicalResult.practicals)
+      setDefinitions(labResult.definitions)
+      setLaboratoryDefinitionId((current) => labResult.definitions.some((item) => item.id === current)
+        ? current : labResult.definitions[0]?.id || '')
+      setError('')
+    }).catch((reason) => {
+      if (active) setError(reason instanceof Error ? reason.message : 'Could not load the practical catalogue.')
+    })
+    return () => { active = false }
+  }, [classes, classId])
+
+  const loadPracticals = async () => {
+    if (!classId) return
+    const result = await API<{ practicals: Practical[] }>(`/teacher/practicals?classId=${encodeURIComponent(classId)}`)
+    setPracticals(result.practicals)
+  }
+  const createDraft = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!classId || !catalogueId || !title.trim() || !procedure.trim() || saving) return
+    setSaving(true)
+    setError('')
+    try {
+      const { practical } = await API<{ practical: { id: string } }>('/teacher/practicals', request('POST', {
+        classId, catalogueId, title, summary, subjectName, subjectCode, gradeOrProgramme, topic,
+        laboratoryDefinitionId: laboratoryDefinitionId || undefined,
+        objectives: splitLines(objectives),
+        procedure: splitLines(procedure),
+        safetyPrecautions: splitLines(safetyPrecautions),
+        ppe: splitLines(ppe),
+      }))
+      await loadPracticals()
+      if (sourceTitle.trim() && sourceUrl.trim()) {
+        await API(`/teacher/practicals/${practical.id}/sources`, request('POST', {
+          sourceKind, documentTitle: sourceTitle, sourceUrl,
+        }))
+      }
+      await loadPracticals()
+      setTitle('')
+      setSummary('')
+      setTopic('')
+      setObjectives('')
+      setProcedure('')
+      setSafetyPrecautions('')
+      setPpe('')
+      setSourceTitle('')
+      setSourceUrl('')
+      onNotify(sourceTitle.trim() && sourceUrl.trim()
+        ? 'Practical draft and source saved. Submit it for institutional review when ready.'
+        : 'Practical draft saved. Add a verifiable source before submitting it for review.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save this practical draft.') }
+    finally { setSaving(false) }
+  }
+  const addSource = async (practicalId: string) => {
+    if (!sourceTitle.trim() || !sourceUrl.trim()) {
+      setError('Enter a source title and URL before adding provenance.')
+      return
+    }
+    setSaving(true)
+    try {
+      await API(`/teacher/practicals/${practicalId}/sources`, request('POST', {
+        sourceKind, documentTitle: sourceTitle, sourceUrl,
+      }))
+      await loadPracticals()
+      setSourceTitle('')
+      setSourceUrl('')
+      setError('')
+      onNotify('Source added. Its reuse status remains unverified until reviewed.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not add this source.') }
+    finally { setSaving(false) }
+  }
+  const submitForReview = async (practicalId: string) => {
+    setSaving(true)
+    try {
+      await API(`/teacher/practicals/${practicalId}/submit`, request('POST', {}))
+      await loadPracticals()
+      onNotify('Practical submitted for institutional review.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit this practical.') }
+    finally { setSaving(false) }
+  }
+
+  return <>
+    <PageHeading eyebrow="PRACTICAL SYLLABUS CATALOGUE" title="Create a practical" description="Draft institution-scoped activities, cite their sources and submit them for review. Unverified content is never presented as official." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {loading ? <section className="panel teacher-command-state" role="status">Loading your assigned classes…</section> : <>
+      {!classes.length ? <EmptyState icon={<FlaskConical size={20} />} title="No assigned class" text="An institution administrator must assign a class before you can author practicals." />
+        : <section className="panel workflow-panel">
+          <div className="panel-heading"><div><span className="eyebrow">AUTHORING</span><h2>New practical draft</h2></div><FlaskConical size={18} /></div>
+          <form className="teacher-studio-form workflow-form" onSubmit={(event) => void createDraft(event)}>
+            <label>Class<select value={classId} onChange={(event) => setClassId(event.target.value)}>{classes.map((item) => <option key={item.id} value={item.id}>{item.name} · {item.institution_name}</option>)}</select></label>
+            <label>Institution catalogue<select required value={catalogueId} onChange={(event) => setCatalogueId(event.target.value)} disabled={!catalogues.length}>{catalogues.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+            {!catalogues.length && <p className="connection-hint teacher-studio-wide">An institutional editor must create and publish a catalogue before teachers can add drafts.</p>}
+            <label className="teacher-studio-wide">Practical title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+            <label>Subject<input maxLength={120} value={subjectName} onChange={(event) => setSubjectName(event.target.value)} /></label>
+            <label>Subject code<input maxLength={80} value={subjectCode} onChange={(event) => setSubjectCode(event.target.value)} /></label>
+            <label>Grade or programme<input maxLength={120} value={gradeOrProgramme} onChange={(event) => setGradeOrProgramme(event.target.value)} /></label>
+            <label>Topic<input maxLength={180} value={topic} onChange={(event) => setTopic(event.target.value)} /></label>
+            <label className="teacher-studio-wide">Summary<textarea rows={2} maxLength={3000} value={summary} onChange={(event) => setSummary(event.target.value)} /></label>
+            <label>Linked simulator<select value={laboratoryDefinitionId} onChange={(event) => setLaboratoryDefinitionId(event.target.value)}><option value="">No simulator link</option>{definitions.map((item) => <option key={item.id} value={item.id}>{item.title}</option>)}</select></label>
+            <label>Objectives (one per line)<textarea rows={3} value={objectives} onChange={(event) => setObjectives(event.target.value)} /></label>
+            <label className="teacher-studio-wide">Procedure (one step per line)<textarea required rows={5} value={procedure} onChange={(event) => setProcedure(event.target.value)} /></label>
+            <label>Safety precautions (one per line)<textarea required rows={3} value={safetyPrecautions} onChange={(event) => setSafetyPrecautions(event.target.value)} /></label>
+            <label>Personal protective equipment (one per line)<textarea required rows={3} value={ppe} onChange={(event) => setPpe(event.target.value)} /></label>
+            <label>Source type<select value={sourceKind} onChange={(event) => setSourceKind(event.target.value)}><option value="academic_reference">Academic reference</option><option value="official_curriculum">Official curriculum</option><option value="teacher_upload">Teacher upload</option></select></label>
+            <label>Source title<input maxLength={240} value={sourceTitle} onChange={(event) => setSourceTitle(event.target.value)} /></label>
+            <label className="teacher-studio-wide">Source URL<input type="url" maxLength={1000} value={sourceUrl} onChange={(event) => setSourceUrl(event.target.value)} /></label>
+            <p className="connection-hint teacher-studio-wide">Source permissions and official status remain unverified until an authorized reviewer confirms them.</p>
+            <div className="workflow-form-action"><Button type="submit" disabled={saving || !catalogueId || !title.trim() || !procedure.trim()}>{saving ? 'Saving…' : 'Save draft'} <Check size={14} /></Button></div>
+          </form>
+        </section>}
+      {practicals.length ? <section className="workflow-list">{practicals.map((practical) => <article className="panel workflow-card" key={practical.revision_id}>
+        <div className="workflow-card-heading"><div><span className="eyebrow">{practical.subject_name || 'Practical'}{practical.grade_or_programme ? ` · ${practical.grade_or_programme}` : ''}</span><h2>{practical.title}</h2></div><span className="invitation-status">{practical.status.replaceAll('_', ' ')}</span></div>
+        {practical.topic && <p className="workflow-resource-description">{practical.topic}</p>}
+        <small>{practical.source_count} cited {practical.source_count === 1 ? 'source' : 'sources'} · Teacher-created content</small>
+        {practical.status === 'draft' || practical.status === 'under_revision' ? <div className="workflow-review-controls">
+          {practical.source_count === 0 && <Button variant="secondary" disabled={saving} onClick={() => void addSource(practical.revision_id)}>Add current source details</Button>}
+          <Button disabled={saving || practical.source_count === 0} onClick={() => void submitForReview(practical.revision_id)}>Submit for review <ArrowRight size={14} /></Button>
+        </div> : null}
+      </article>)}</section> : <section className="panel connection-hint">No practical drafts or published activities are available for this class.</section>}
+    </>}
+  </>
+}
+
+function PracticalCatalogueManagementPage({ role, memberships, onNotify }: {
+  role: Role
+  memberships: InstitutionMembership[]
+  onNotify: (message: string, kind?: ToastKind) => void
+}) {
+  type Catalogue = { id: string; institution_id: string | null; country_code: string; education_pathway: string; catalogue_code: string; title: string; status: string }
+  type Revision = { revision_id: string; status: string; title: string; subject_name: string; grade_or_programme: string; classification: string; source_count: number; review_count: number }
+  type PracticalDetail = {
+    id: string; status: string; title: string; summary: string; topic: string; procedure: string[];
+    safetyPrecautions: string[]; sources: Array<{ id?: string; source_kind: string; document_title: string; source_url?: string; permission_status: string; verification_status: string; page_reference: string; section_reference: string }>
+  }
+  const editorMemberships = memberships.filter((item) => ['administrator', 'registrar', 'content_manager', 'super_admin'].includes(item.role))
+  const [scope, setScope] = useState(role === 'super_admin' ? 'global' : editorMemberships[0]?.institution_id || '')
+  const [catalogues, setCatalogues] = useState<Catalogue[]>([])
+  const [catalogueId, setCatalogueId] = useState('')
+  const [revisions, setRevisions] = useState<Revision[]>([])
+  const [selectedPractical, setSelectedPractical] = useState<PracticalDetail | null>(null)
+  const [title, setTitle] = useState('')
+  const [catalogueCode, setCatalogueCode] = useState('')
+  const [countryCode, setCountryCode] = useState('KE')
+  const [educationPathway, setEducationPathway] = useState('cbe')
+  const [permissionChoices, setPermissionChoices] = useState<Record<string, string>>({})
+  const [feedback, setFeedback] = useState('')
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState('')
+  const isGlobalScope = scope === 'global'
+
+  const loadCatalogues = async () => {
+    const path = isGlobalScope ? '/practicals/catalogues' : `/practicals/catalogues?institutionId=${encodeURIComponent(scope)}`
+    const result = await API<{ catalogues: Catalogue[] }>(path)
+    setCatalogues(result.catalogues)
+    setCatalogueId((current) => result.catalogues.some((item) => item.id === current)
+      ? current : result.catalogues[0]?.id || '')
+  }
+  useEffect(() => {
+    if (!scope) { setLoading(false); return }
+    let active = true
+    const path = scope === 'global' ? '/practicals/catalogues' : `/practicals/catalogues?institutionId=${encodeURIComponent(scope)}`
+    setLoading(true)
+    API<{ catalogues: Catalogue[] }>(path).then(({ catalogues: result }) => {
+      if (!active) return
+      setCatalogues(result)
+      setCatalogueId((current) => result.some((item) => item.id === current) ? current : result[0]?.id || '')
+      setError('')
+    }).catch((reason) => {
+      if (active) setError(reason instanceof Error ? reason.message : 'Could not load practical catalogues.')
+    }).finally(() => { if (active) setLoading(false) })
+    return () => { active = false }
+  }, [scope])
+  useEffect(() => {
+    if (!catalogueId) { setRevisions([]); setSelectedPractical(null); return }
+    let active = true
+    API<{ revisions: Revision[] }>(`/practical-catalogues/${catalogueId}/revisions`)
+      .then(({ revisions: result }) => { if (active) setRevisions(result) })
+      .catch((reason) => { if (active) setError(reason instanceof Error ? reason.message : 'Could not load practical revisions.') })
+    return () => { active = false }
+  }, [catalogueId])
+
+  const createCatalogue = async (event: FormEvent) => {
+    event.preventDefault()
+    if (!title.trim() || !catalogueCode.trim() || saving) return
+    setSaving(true)
+    try {
+      const { catalogue } = await API<{ catalogue: Catalogue }>('/practical-catalogues', request('POST', {
+        institutionId: isGlobalScope ? undefined : scope,
+        countryCode: isGlobalScope ? countryCode : undefined,
+        educationPathway, catalogueCode, title,
+      }))
+      setTitle('')
+      setCatalogueCode('')
+      await loadCatalogues()
+      setCatalogueId(catalogue.id)
+      onNotify('Practical catalogue created as a draft.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not create this catalogue.') }
+    finally { setSaving(false) }
+  }
+  const updateCatalogueStatus = async (catalogue: Catalogue, status: 'published' | 'archived') => {
+    setSaving(true)
+    try {
+      await API(`/practical-catalogues/${catalogue.id}`, request('PATCH', { status }))
+      await loadCatalogues()
+      onNotify(status === 'published' ? 'Catalogue published.' : 'Catalogue archived.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not update this catalogue.') }
+    finally { setSaving(false) }
+  }
+  const openPractical = async (revisionId: string) => {
+    setSaving(true)
+    try {
+      const { practical } = await API<{ practical: PracticalDetail }>(`/practicals/${revisionId}`)
+      setSelectedPractical(practical)
+      setFeedback('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not open this practical for review.') }
+    finally { setSaving(false) }
+  }
+  const verifySource = async (source: PracticalDetail['sources'][number]) => {
+    if (!source.id) return
+    const permissionStatus = permissionChoices[source.id] || 'unknown'
+    if (permissionStatus === 'unknown') {
+      setError('Confirm the source reuse status before verification.')
+      return
+    }
+    setSaving(true)
+    try {
+      await API(`/practical-sources/${source.id}/verification`, request('POST', {
+        verificationStatus: 'verified', permissionStatus,
+      }))
+      await openPractical(selectedPractical!.id)
+      setError('')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not verify this source.') }
+    finally { setSaving(false) }
+  }
+  const reviewPractical = async (revisionId: string, decision: 'approve' | 'request_changes' | 'publish') => {
+    setSaving(true)
+    try {
+      await API(`/practicals/revisions/${revisionId}/review`, request('POST', { decision, feedback }))
+      const result = await API<{ revisions: Revision[] }>(`/practical-catalogues/${catalogueId}/revisions`)
+      setRevisions(result.revisions)
+      const { practical } = await API<{ practical: PracticalDetail }>(`/practicals/${revisionId}`)
+      setSelectedPractical(practical)
+      setFeedback('')
+      onNotify(decision === 'publish' ? 'Practical published.' : decision === 'approve' ? 'Practical approved for publication.' : 'Practical returned with feedback.', 'success')
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save the practical review.') }
+    finally { setSaving(false) }
+  }
+
+  return <>
+    <PageHeading eyebrow="CATALOGUE GOVERNANCE" title="Practical syllabus catalogue" description="Manage institution-scoped catalogues, verify provenance and review versioned practicals before publication." />
+    {error && <section className="panel form-alert" role="alert">{error}</section>}
+    {role !== 'super_admin' && !editorMemberships.length ? <EmptyState icon={<ShieldAlert size={20} />} title="No catalogue permissions" text="An institution administrator or registrar role is required to manage practical catalogues." /> : <>
+      <section className="panel workflow-panel">
+        <div className="panel-heading"><div><span className="eyebrow">SCOPE</span><h2>Catalogue management</h2></div><FlaskConical size={18} /></div>
+        <label>{role === 'super_admin' ? 'Catalogue scope' : 'Institution'}
+          <select value={scope} onChange={(event) => setScope(event.target.value)}>
+            {role === 'super_admin' && <option value="global">Global catalogue</option>}
+            {editorMemberships.filter((membership) => membership.role !== 'super_admin').map((membership) => <option key={membership.institution_id} value={membership.institution_id}>{membership.institution_name}</option>)}
+          </select>
+        </label>
+        <form className="teacher-studio-form workflow-form" onSubmit={(event) => void createCatalogue(event)}>
+          {isGlobalScope && <label>Country code<input required maxLength={2} value={countryCode} onChange={(event) => setCountryCode(event.target.value.toUpperCase())} /></label>}
+          <label>Education pathway<select value={educationPathway} onChange={(event) => setEducationPathway(event.target.value)}><option value="cbe">Kenya CBE</option><option value="legacy_8_4_4">Kenya 8-4-4</option><option value="tvet">TVET</option><option value="university">University</option><option value="other">Other</option></select></label>
+          <label>Catalogue code<input required maxLength={100} value={catalogueCode} onChange={(event) => setCatalogueCode(event.target.value)} /></label>
+          <label>Catalogue title<input required maxLength={180} value={title} onChange={(event) => setTitle(event.target.value)} /></label>
+          <div className="workflow-form-action"><Button type="submit" disabled={saving || !scope || !title.trim() || !catalogueCode.trim()}>{saving ? 'Saving…' : 'Create draft catalogue'} <Check size={14} /></Button></div>
+        </form>
+      </section>
+      {loading ? <section className="panel teacher-command-state" role="status">Loading catalogues…</section> : catalogues.length ? <>
+        <section className="panel workflow-panel">
+          <label>Catalogue<select value={catalogueId} onChange={(event) => setCatalogueId(event.target.value)}>{catalogues.map((catalogue) => <option key={catalogue.id} value={catalogue.id}>{catalogue.title} · {catalogue.status}</option>)}</select></label>
+          {catalogues.find((item) => item.id === catalogueId)?.status === 'draft' && <Button disabled={saving} onClick={() => {
+            const catalogue = catalogues.find((item) => item.id === catalogueId)
+            if (catalogue) void updateCatalogueStatus(catalogue, 'published')
+          }}>Publish catalogue <ArrowRight size={14} /></Button>}
+          {catalogues.find((item) => item.id === catalogueId)?.status === 'published' && <Button variant="quiet" disabled={saving} onClick={() => {
+            const catalogue = catalogues.find((item) => item.id === catalogueId)
+            if (catalogue) void updateCatalogueStatus(catalogue, 'archived')
+          }}>Archive catalogue</Button>}
+        </section>
+        {revisions.length ? <section className="workflow-list">{revisions.map((revision) => <article className="panel workflow-card" key={revision.revision_id}>
+          <div className="workflow-card-heading"><div><span className="eyebrow">{revision.classification.replaceAll('_', ' ')}{revision.subject_name ? ` · ${revision.subject_name}` : ''}</span><h2>{revision.title}</h2></div><span className="invitation-status">{revision.status.replaceAll('_', ' ')}</span></div>
+          <p className="workflow-resource-description">{revision.grade_or_programme || 'Programme not specified'} · {revision.source_count} cited {revision.source_count === 1 ? 'source' : 'sources'} · {revision.review_count} review events</p>
+          <Button variant="secondary" disabled={saving} onClick={() => void openPractical(revision.revision_id)}>Open for review</Button>
+          {selectedPractical?.id === revision.revision_id && <div className="workflow-review-list">
+            {selectedPractical.summary && <p>{selectedPractical.summary}</p>}
+            {selectedPractical.procedure.length > 0 && <ol className="workflow-procedure">{selectedPractical.procedure.map((step, index) => <li key={`${selectedPractical.id}-${index}`}>{step}</li>)}</ol>}
+            {selectedPractical.safetyPrecautions.length > 0 && <p><strong>Safety:</strong> {selectedPractical.safetyPrecautions.join(' ')}</p>}
+            {selectedPractical.sources.map((source, index) => <div className="workflow-review-item" key={`${source.id || source.document_title}-${index}`}>
+              <strong>{source.document_title}</strong><small>{source.source_kind.replaceAll('_', ' ')} · permission: {source.permission_status} · verification: {source.verification_status}</small>
+              {source.source_url && <a href={source.source_url} target="_blank" rel="noreferrer">Open source</a>}
+              {source.verification_status !== 'verified' && <div className="workflow-review-controls">
+                <label>Reuse status<select value={source.id ? permissionChoices[source.id] || 'unknown' : 'unknown'} onChange={(event) => source.id && setPermissionChoices((current) => ({ ...current, [source.id!]: event.target.value }))}>
+                  <option value="unknown">Not yet confirmed</option><option value="reference_only">Reference only</option><option value="open_license">Open licence</option><option value="permission_granted">Permission granted</option><option value="restricted">Restricted</option>
+                </select></label>
+                <Button variant="secondary" disabled={saving || !source.id} onClick={() => void verifySource(source)}>Verify source</Button>
+              </div>}
+            </div>)}
+            <label>Review feedback<textarea rows={2} maxLength={2000} value={feedback} onChange={(event) => setFeedback(event.target.value)} /></label>
+            <div className="workflow-review-controls">
+              {selectedPractical.status === 'awaiting_review' && <>
+                <Button variant="secondary" disabled={saving || !feedback.trim()} onClick={() => void reviewPractical(selectedPractical.id, 'request_changes')}>Request changes</Button>
+                <Button disabled={saving} onClick={() => void reviewPractical(selectedPractical.id, 'approve')}>Approve for publishing <Check size={14} /></Button>
+              </>}
+              {selectedPractical.status === 'verified' && <Button disabled={saving} onClick={() => void reviewPractical(selectedPractical.id, 'publish')}>Publish practical <ArrowRight size={14} /></Button>}
+            </div>
+          </div>}
+        </article>)}</section> : <section className="panel connection-hint">No practical revisions are in this catalogue yet.</section>}
+      </> : <section className="panel connection-hint">No catalogues in this scope yet. Create a draft above, then publish it so teachers can author institution-scoped practicals.</section>}
+    </>}
+  </>
+}
+
+function StudentLabAssignmentsPage({ onNotify, onNavigate }: { onNotify: (message: string, kind?: ToastKind) => void; onNavigate: (page: string) => void }) {
+  type LabAssignment = { id: string; class_id: string; class_name: string; title: string; instructions: string; due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null; laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[] }
   type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null; evidence?: Array<{ evidence_status: string; latest_review_feedback?: string | null }> }
+  type ReportContent = { aim: string; method: string; observations: string[]; results: string[]; discussion: string; conclusion: string; references: string[]; measurementIds: string[] }
+  const emptyReport = (): ReportContent => ({ aim: '', method: '', observations: [], results: [], discussion: '', conclusion: '', references: [], measurementIds: [] })
   const [assignments, setAssignments] = useState<LabAssignment[]>([])
   const [sessions, setSessions] = useState<StudentSession[]>([])
+  const [reports, setReports] = useState<Record<string, ReportContent>>({})
+  const [reportStatuses, setReportStatuses] = useState<Record<string, string>>({})
   const [reflections, setReflections] = useState<Record<string, string>>({})
   const [evidenceIds, setEvidenceIds] = useState<Record<string, string>>({})
   const [savingId, setSavingId] = useState('')
@@ -2041,6 +2459,14 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       ])
       setAssignments(assignmentResult.assignments)
       setSessions(sessionResult.sessions)
+      const reportResults = await Promise.all(sessionResult.sessions
+        .filter((session) => session.teacher_lab_assignment_id)
+        .map(async (session) => {
+          const result = await API<{ report: { status: string; content: ReportContent } | null }>(`/laboratories/sessions/${session.id}/report`)
+          return [session.id, result.report] as const
+        }))
+      setReports(Object.fromEntries(reportResults.map(([sessionId, report]) => [sessionId, report?.content || emptyReport()])))
+      setReportStatuses(Object.fromEntries(reportResults.map(([sessionId, report]) => [sessionId, report?.status || 'not started'])))
       setError('')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not load your assigned practicals.') }
     finally { setLoading(false) }
@@ -2056,6 +2482,22 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       onNotify('Practical started. Follow the steps and record your reflection before submitting.', 'success')
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not start this practical.') }
     finally { setSavingId('') }
+  }
+  const openSimulator = (assignment: LabAssignment, session: StudentSession) => {
+    const supportedLabs: LabId[] = ['electronics', 'programming', 'statistics', 'chemistry', 'biology', 'physics', 'mathematics', 'engineering']
+    if (!supportedLabs.includes(assignment.laboratory_code as LabId)) {
+      setError('This practical has no supported in-app simulator yet. You can still record and submit your reflection.')
+      return
+    }
+    try {
+      sessionStorage.setItem('vester:assigned-laboratory-session', JSON.stringify({
+        sessionId: session.id,
+        lab: assignment.laboratory_code,
+      }))
+      onNavigate('laboratories')
+    } catch {
+      setError('Could not open the linked simulator on this device. Your practical and session are still saved.')
+    }
   }
   const saveReflection = async (assignment: LabAssignment, session: StudentSession) => {
     const observation = reflections[assignment.id]?.trim()
@@ -2074,6 +2516,41 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not submit this practical.') }
     finally { setSavingId('') }
   }
+  const updateReport = (sessionId: string, field: keyof ReportContent, value: string) => {
+    setReports((current) => {
+      const report = current[sessionId] || emptyReport()
+      return {
+        ...current,
+        [sessionId]: {
+          ...report,
+          [field]: ['observations', 'results', 'references'].includes(field)
+            ? value.split(/\r?\n/).map((item) => item.trim()).filter(Boolean)
+            : value,
+        },
+      }
+    })
+  }
+  const saveReport = async (session: StudentSession, submit: boolean) => {
+    const report = reports[session.id] || emptyReport()
+    if (submit && (!report.aim.trim() || !report.conclusion.trim() || !(report.observations.length || report.results.length))) {
+      setError('Add an aim, at least one observation or result, and a conclusion before submitting your report.')
+      return
+    }
+    setSavingId(session.id)
+    try {
+      await API(`/laboratories/sessions/${session.id}/report`, request('PUT', { report }))
+      if (submit) {
+        await API(`/laboratories/sessions/${session.id}/report/submit`, request('POST', {}))
+        await API(`/laboratories/sessions/${session.id}`, request('PATCH', { status: 'submitted' }))
+        await load()
+        onNotify('Structured practical report submitted for teacher review.', 'success')
+      } else {
+        setReportStatuses((current) => ({ ...current, [session.id]: 'draft' }))
+        onNotify('Practical report draft saved.', 'success')
+      }
+    } catch (reason) { setError(reason instanceof Error ? reason.message : 'Could not save your practical report.') }
+    finally { setSavingId('') }
+  }
   return <>
     <PageHeading eyebrow="YOUR CLASSROOM PRACTICALS" title="Assigned practicals" description="Complete the teacher’s procedure, save a reflection to your lab record and submit it for review." />
     {error && <section className="panel form-alert" role="alert">{error}</section>}
@@ -2089,7 +2566,26 @@ function StudentLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
           {assignment.rubric.length > 0 && <div><strong>Review criteria</strong><ul className="workflow-procedure">{assignment.rubric.map((item, index) => <li key={`${assignment.id}-rubric-${index}`}>{item}</li>)}</ul></div>}
           {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
           {!completed && !session && <Button onClick={() => void start(assignment)} disabled={savingId === assignment.id}>{savingId === assignment.id ? 'Starting…' : 'Start practical'} <Play size={14} /></Button>}
-          {!completed && session && <div className="workflow-student-submit"><label>Reflection<textarea value={reflections[assignment.id] || ''} onChange={(event) => setReflections((current) => ({ ...current, [assignment.id]: event.target.value }))} rows={4} maxLength={10000} placeholder="Describe what you observed and what you learned from the procedure." required /></label><Button onClick={() => void saveReflection(assignment, session)} disabled={!reflections[assignment.id]?.trim() || savingId === assignment.id}>{savingId === assignment.id ? 'Submitting…' : 'Save reflection and submit'} <Send size={14} /></Button></div>}
+          {!completed && session && <div className="workflow-student-submit">
+            {assignment.practical_revision_id && <p className="connection-hint">This assignment is linked to the published practical{assignment.practical_title ? ` “${assignment.practical_title}”` : ''}. Simulator readings will be saved to this assignment session.</p>}
+            <Button variant="secondary" onClick={() => openSimulator(assignment, session)}>Open linked simulator <FlaskConical size={14} /></Button>
+            <details className="workflow-report-disclosure">
+              <summary><strong>Structured practical report</strong><span>{reportStatuses[session.id] || 'not started'}</span></summary>
+              <label>Aim<input value={(reports[session.id] || emptyReport()).aim} onChange={(event) => updateReport(session.id, 'aim', event.target.value)} maxLength={2000} /></label>
+              <label>Method<textarea value={(reports[session.id] || emptyReport()).method} onChange={(event) => updateReport(session.id, 'method', event.target.value)} rows={3} maxLength={6000} /></label>
+              <label>Observations (one per line)<textarea value={(reports[session.id] || emptyReport()).observations.join('\n')} onChange={(event) => updateReport(session.id, 'observations', event.target.value)} rows={3} maxLength={6000} /></label>
+              <label>Results (one per line)<textarea value={(reports[session.id] || emptyReport()).results.join('\n')} onChange={(event) => updateReport(session.id, 'results', event.target.value)} rows={3} maxLength={6000} /></label>
+              <label>Discussion<textarea value={(reports[session.id] || emptyReport()).discussion} onChange={(event) => updateReport(session.id, 'discussion', event.target.value)} rows={3} maxLength={6000} /></label>
+              <label>Conclusion<textarea value={(reports[session.id] || emptyReport()).conclusion} onChange={(event) => updateReport(session.id, 'conclusion', event.target.value)} rows={3} maxLength={4000} /></label>
+              <label>References (one per line)<textarea value={(reports[session.id] || emptyReport()).references.join('\n')} onChange={(event) => updateReport(session.id, 'references', event.target.value)} rows={2} maxLength={4000} /></label>
+              <div className="workflow-review-controls">
+                <Button variant="secondary" disabled={savingId === session.id} onClick={() => void saveReport(session, false)}>Save report draft</Button>
+                <Button disabled={savingId === session.id} onClick={() => void saveReport(session, true)}>Submit report <Send size={14} /></Button>
+              </div>
+            </details>
+            <label>Reflection<textarea value={reflections[assignment.id] || ''} onChange={(event) => setReflections((current) => ({ ...current, [assignment.id]: event.target.value }))} rows={4} maxLength={10000} placeholder="Describe what you observed and what you learned from the procedure." required /></label>
+            <Button onClick={() => void saveReflection(assignment, session)} disabled={!reflections[assignment.id]?.trim() || savingId === assignment.id}>{savingId === assignment.id ? 'Submitting…' : 'Save reflection and submit'} <Send size={14} /></Button>
+          </div>}
           {completed && <div className="connection-hint"><p>Your practical and reflection have been submitted.</p>{completedSession?.evidence?.map((evidence, index) => <p key={`${completedSession.id}-${index}`}><strong>Review: {evidence.evidence_status.replaceAll('_', ' ')}</strong>{evidence.latest_review_feedback ? ` · ${evidence.latest_review_feedback}` : ''}</p>)}</div>}
         </article>
       })}</section> : <section className="panel connection-hint">Your teachers have not published a virtual practical for your class yet.</section>}
@@ -6176,10 +6672,27 @@ function useLaboratoryAction(lab: LabId, apply: (parameters: Record<string, stri
   }, [lab])
 }
 
-function LaboratoriesPage({ userId }: { userId: string }) {
+function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: (page: string) => void }) {
+  type CataloguePractical = {
+    revision_id: string; title: string; summary: string; subject_name: string; grade_or_programme: string;
+    topic: string; classification: string
+  }
+  type CataloguePracticalDetail = {
+    id: string; title: string; summary: string; subject_name: string; grade_or_programme: string;
+    topic: string; objectives: string[]; apparatus: string[]; hazards: string[]; safetyPrecautions: string[];
+    ppe: string[]; procedure: string[]; accessibilityNotes: string[];
+    sources: Array<{ document_title: string; source_kind: string; source_url?: string; permission_status: string; page_reference: string; section_reference: string }>
+  }
   const [lab, setLab] = useState<LabId>('electronics')
   const [serverEntries, setServerEntries] = useState<Partial<Record<LabId, LabNotebookEntry[]>>>({})
   const [syncError, setSyncError] = useState('')
+  const [cataloguePracticals, setCataloguePracticals] = useState<CataloguePractical[]>([])
+  const [selectedCataloguePractical, setSelectedCataloguePractical] = useState<CataloguePracticalDetail | null>(null)
+  const [catalogueLoading, setCatalogueLoading] = useState(true)
+  const [catalogueError, setCatalogueError] = useState('')
+  const [assignedSession, setAssignedSession] = useState<LaboratorySession | null>(null)
+  const [assignedLab, setAssignedLab] = useState<LabId | null>(null)
+  const [submittingAssignedSession, setSubmittingAssignedSession] = useState(false)
   const activeSessions = useRef(new Map<LabId, LaboratorySession>())
   const pendingSessions = useRef(new Map<LabId, Promise<LaboratorySession>>())
   const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
@@ -6195,6 +6708,52 @@ function LaboratoriesPage({ userId }: { userId: string }) {
 
   useEffect(() => {
     let active = true
+    API<{ practicals: CataloguePractical[] }>('/practicals')
+      .then(({ practicals }) => { if (active) setCataloguePracticals(practicals) })
+      .catch((reason) => { if (active) setCatalogueError(reason instanceof Error ? reason.message : 'Could not load published practicals.') })
+      .finally(() => { if (active) setCatalogueLoading(false) })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let pending: { sessionId: string; lab: LabId } | null = null
+    try {
+      const saved = sessionStorage.getItem('vester:assigned-laboratory-session')
+      if (saved) {
+        const parsed = JSON.parse(saved) as { sessionId?: unknown; lab?: unknown }
+        if (typeof parsed.sessionId === 'string' && typeof parsed.lab === 'string'
+          && labs.some((item) => item.id === parsed.lab)) {
+          pending = { sessionId: parsed.sessionId, lab: parsed.lab as LabId }
+        }
+      }
+    } catch {
+      setSyncError('Could not read the saved assignment launch details. Open the simulator from your assigned practical again.')
+    }
+    if (!pending) return
+    let active = true
+    API<{ session: LaboratorySession }>(`/laboratories/sessions/${encodeURIComponent(pending.sessionId)}`)
+      .then(({ session }) => {
+        if (!active) return
+        if (!session.teacher_lab_assignment_id || !['in_progress', 'paused'].includes(session.status)) {
+          throw new Error('This assigned lab session is no longer active.')
+        }
+        activeSessions.current.set(pending!.lab, session)
+        setAssignedSession(session)
+        setAssignedLab(pending!.lab)
+        setLab(pending!.lab)
+        sessionStorage.removeItem('vester:assigned-laboratory-session')
+      })
+      .catch((reason) => {
+        if (active) {
+          setSyncError(reason instanceof Error ? reason.message : 'Could not open the assigned practical session.')
+          sessionStorage.removeItem('vester:assigned-laboratory-session')
+        }
+      })
+    return () => { active = false }
+  }, [])
+
+  useEffect(() => {
+    let active = true
     setSyncError('')
     API<{ sessions: Array<LaboratorySession & { notebookEntries?: LabNotebookEntry[] }> }>(`/laboratories/sessions?code=${encodeURIComponent(lab)}`)
       .then(({ sessions }) => {
@@ -6202,7 +6761,11 @@ function LaboratoriesPage({ userId }: { userId: string }) {
         const entries = sessions.flatMap((session) => session.notebookEntries || [])
           .sort((left, right) => Date.parse(right.recordedAt) - Date.parse(left.recordedAt))
         setServerEntries((current) => ({ ...current, [lab]: entries }))
-        const openSession = sessions.find((session) => ['in_progress', 'paused'].includes(session.status))
+        const cachedAssignedSession = activeSessions.current.get(lab)
+        const openSession = cachedAssignedSession?.teacher_lab_assignment_id
+          && ['in_progress', 'paused'].includes(cachedAssignedSession.status)
+          ? cachedAssignedSession
+          : sessions.find((session) => ['in_progress', 'paused'].includes(session.status))
         if (openSession) activeSessions.current.set(lab, openSession)
         else activeSessions.current.delete(lab)
       })
@@ -6251,13 +6814,44 @@ function LaboratoriesPage({ userId }: { userId: string }) {
       observation: entry.observation,
       conclusion: entry.conclusion,
     }))
-    await API(`/laboratories/sessions/${encodeURIComponent(session.id)}`, request('PATCH', { status: 'submitted' }))
-    activeSessions.current.delete(targetLab)
+    if (session.teacher_lab_assignment_id) {
+      setAssignedSession(session)
+      setAssignedLab(targetLab)
+      activeSessions.current.set(targetLab, session)
+    } else {
+      await API(`/laboratories/sessions/${encodeURIComponent(session.id)}`, request('PATCH', { status: 'submitted' }))
+      activeSessions.current.delete(targetLab)
+    }
     setServerEntries((current) => ({
       ...current,
       [targetLab]: [{ ...entry, sessionId: session.id }, ...(current[targetLab] || []).filter((item) => item.id !== entry.id)],
     }))
     setSyncError('')
+  }
+
+  const openCataloguePractical = async (revisionId: string) => {
+    try {
+      const { practical } = await API<{ practical: CataloguePracticalDetail }>(`/practicals/${revisionId}`)
+      setSelectedCataloguePractical(practical)
+      setCatalogueError('')
+    } catch (reason) { setCatalogueError(reason instanceof Error ? reason.message : 'Could not open this practical.') }
+  }
+  const submitAssignedSession = async () => {
+    if (!assignedSession || !assignedLab || submittingAssignedSession) return
+    setSubmittingAssignedSession(true)
+    try {
+      const { session } = await API<{ session: LaboratorySession }>(
+        `/laboratories/sessions/${encodeURIComponent(assignedSession.id)}`,
+        request('PATCH', { status: 'submitted' }),
+      )
+      activeSessions.current.delete(assignedLab)
+      setAssignedSession(null)
+      setAssignedLab(null)
+      setSyncError('')
+      onNavigate('student-lab-assignments')
+      void session
+    } catch (reason) { setSyncError(reason instanceof Error ? reason.message : 'Could not submit the assigned practical session.') }
+    finally { setSubmittingAssignedSession(false) }
   }
 
   const deleteLabEntry = async (targetLab: LabId, entry: LabNotebookEntry) => {
@@ -6271,6 +6865,38 @@ function LaboratoriesPage({ userId }: { userId: string }) {
 
   return <>
     <PageHeading eyebrow="PRACTICAL LEARNING" title="Laboratories" description="Choose a laboratory, adjust its parameters and observe the result." />
+    <section className="panel workflow-panel">
+      <div className="panel-heading"><div><span className="eyebrow">KENYA-FIRST SYLLABUS CATALOGUE</span><h2>Published practicals</h2></div><FlaskConical size={18} /></div>
+      <p className="workflow-resource-description">Browse reviewed practicals by subject and programme. Catalogue entries show their source attribution and are not official unless explicitly verified as such.</p>
+      {catalogueError && <p className="form-alert" role="alert">{catalogueError}</p>}
+      {catalogueLoading ? <p role="status">Loading published practicals…</p>
+        : cataloguePracticals.length ? <div className="workflow-list">{cataloguePracticals.map((practical) => <article className="workflow-review-item" key={practical.revision_id}>
+          <div className="workflow-card-heading"><div><span className="eyebrow">{practical.classification.replaceAll('_', ' ')}{practical.subject_name ? ` · ${practical.subject_name}` : ''}{practical.grade_or_programme ? ` · ${practical.grade_or_programme}` : ''}</span><h3>{practical.title}</h3></div></div>
+          {practical.summary && <p>{practical.summary}</p>}
+          {practical.topic && <small>{practical.topic}</small>}
+          <Button variant="secondary" onClick={() => void openCataloguePractical(practical.revision_id)}>View procedure <ArrowRight size={14} /></Button>
+          {selectedCataloguePractical?.id === practical.revision_id && <div className="workflow-review-list">
+            {selectedCataloguePractical.objectives.length > 0 && <><strong>Objectives</strong><ul className="workflow-procedure">{selectedCataloguePractical.objectives.map((item, index) => <li key={`${practical.revision_id}-objective-${index}`}>{item}</li>)}</ul></>}
+            {selectedCataloguePractical.apparatus.length > 0 && <p><strong>Apparatus:</strong> {selectedCataloguePractical.apparatus.join(', ')}</p>}
+            {selectedCataloguePractical.hazards.length > 0 && <p><strong>Hazards:</strong> {selectedCataloguePractical.hazards.join(' ')}</p>}
+            {selectedCataloguePractical.safetyPrecautions.length > 0 && <p><strong>Safety:</strong> {selectedCataloguePractical.safetyPrecautions.join(' ')}</p>}
+            {selectedCataloguePractical.ppe.length > 0 && <p><strong>Protective equipment:</strong> {selectedCataloguePractical.ppe.join(', ')}</p>}
+            {selectedCataloguePractical.procedure.length > 0 && <ol className="workflow-procedure">{selectedCataloguePractical.procedure.map((step, index) => <li key={`${practical.revision_id}-step-${index}`}>{step}</li>)}</ol>}
+            {selectedCataloguePractical.accessibilityNotes.length > 0 && <p><strong>Accessibility:</strong> {selectedCataloguePractical.accessibilityNotes.join(' ')}</p>}
+            <h4>Sources and attribution</h4>
+            {selectedCataloguePractical.sources.map((source, index) => <p key={`${source.document_title}-${index}`}>
+              <strong>{source.document_title}</strong> · {source.source_kind.replaceAll('_', ' ')} · reuse: {source.permission_status}
+              {source.page_reference && ` · p. ${source.page_reference}`}{source.section_reference && ` · ${source.section_reference}`}
+              {source.source_url && <> · <a href={source.source_url} target="_blank" rel="noreferrer">Open source</a></>}
+            </p>)}
+          </div>}
+        </article>)}</div>
+        : <p className="connection-hint">No published practicals are available yet. Existing laboratory simulations and teacher-assigned practicals remain available below and in Assigned practicals.</p>}
+    </section>
+    {assignedSession && <section className="panel workflow-panel" role="status">
+      <div><span className="eyebrow">ASSIGNED PRACTICAL SESSION</span><h2>Simulator results are linked to your assignment</h2><p>Save your measurements and evidence, then submit the practical when you are ready.</p></div>
+      <Button disabled={submittingAssignedSession} onClick={() => void submitAssignedSession()}>{submittingAssignedSession ? 'Submitting…' : 'Submit practical session'} <Send size={14} /></Button>
+    </section>}
     <nav className="lab-category-grid" aria-label="Laboratory categories">
       {labs.map((item) => <button type="button" key={item.id} className={`lab-category ${lab === item.id ? 'active' : ''}`} onClick={() => setLab(item.id)}><span>{item.icon}</span><div><strong>{item.title}</strong><small>{item.description}</small></div></button>)}
     </nav>

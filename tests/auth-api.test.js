@@ -205,6 +205,11 @@ test('auth routes, video search, and SPA links work without optional providers',
     const evidencePayload = { clientEntryId: labEntryId, title: 'Find an acid concentration', observation: 'Endpoint at 12.5 mL.', conclusion: 'The titrant volume determines the concentration.' }
     const firstEvidence = await apiRequest(`/laboratories/sessions/${labSessionId}/evidence`, sessionCookie, 'POST', evidencePayload)
     assert.equal(firstEvidence.status, 201)
+    const linkedLabEvidenceDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    assert.equal(linkedLabEvidenceDatabase.prepare(`SELECT COUNT(*) AS count
+      FROM laboratory_evidence_measurements WHERE evidence_id = ? AND measurement_id = ?`)
+      .get(labEntryId, labEntryId).count, 1)
+    linkedLabEvidenceDatabase.close()
     const duplicateEvidence = await apiRequest(`/laboratories/sessions/${labSessionId}/evidence`, sessionCookie, 'POST', evidencePayload)
     assert.equal(duplicateEvidence.status, 200)
     const submittedLab = await apiRequest(`/laboratories/sessions/${labSessionId}`, sessionCookie, 'PATCH', { status: 'submitted' })
@@ -659,7 +664,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '060')
+    assert.equal(superAdminOverview.operations.schemaVersion, '061')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -1889,19 +1894,109 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(labCatalog.status, 200)
     const labDefinition = (await labCatalog.json()).definitions[0]
     assert.ok(labDefinition)
+    const practicalCatalogueResponse = await apiRequest('/practical-catalogues', administrator.cookie, 'POST', {
+      institutionId, educationPathway: 'cbe', catalogueCode: 'TEST-CBE-PRACTICALS',
+      title: 'Test CBE practical catalogue',
+    })
+    assert.equal(practicalCatalogueResponse.status, 201)
+    const practicalCatalogueId = (await practicalCatalogueResponse.json()).catalogue.id
+    assert.equal((await apiRequest(`/practical-catalogues/${practicalCatalogueId}`, teacher.cookie, 'PATCH', {
+      status: 'published',
+    })).status, 403)
+    assert.equal((await apiRequest(`/practical-catalogues/${practicalCatalogueId}`, administrator.cookie, 'PATCH', {
+      status: 'published',
+    })).status, 200)
+    assert.equal((await apiRequest('/teacher/practicals', teacher.cookie)).status, 400)
+    const practicalDraftResponse = await apiRequest('/teacher/practicals', teacher.cookie, 'POST', {
+      classId, catalogueId: practicalCatalogueId, title: 'Compare sample behaviour',
+      summary: 'Record a simulated observation and explain the result.',
+      subjectCode: 'SCI', subjectName: 'Science', gradeOrProgramme: 'Class 4',
+      topic: 'Observations', laboratoryDefinitionId: labDefinition.id,
+      objectives: ['Record an observation.'], apparatus: ['Virtual apparatus'],
+      hazards: ['The activity uses a computer simulation.'],
+      safetyPrecautions: ['Do not handle real materials without teacher supervision.'],
+      ppe: ['Follow the teacher laboratory safety instructions.'],
+      procedure: ['Open the virtual laboratory.', 'Record the observed change.'],
+      reportRequirements: ['Include an observation and conclusion.'],
+    })
+    assert.equal(practicalDraftResponse.status, 201, await practicalDraftResponse.clone().text())
+    const practicalDraft = (await practicalDraftResponse.json()).practical
+    assert.equal(practicalDraft.status, 'draft')
+    assert.equal((await apiRequest(`/practicals/${practicalDraft.id}`, sessionCookie)).status, 404)
+    const practicalSourceResponse = await apiRequest(`/teacher/practicals/${practicalDraft.id}/sources`, teacher.cookie, 'POST', {
+      sourceKind: 'academic_reference', documentTitle: 'Teacher-selected background reference',
+      sourceUrl: 'https://example.org/practical-reference', sourceReference: 'Relevant section',
+    })
+    assert.equal(practicalSourceResponse.status, 201)
+    const practicalSourceId = (await practicalSourceResponse.json()).source.id
+    assert.equal((await apiRequest(`/teacher/practicals/${practicalDraft.id}/submit`, teacher.cookie, 'POST', {})).status, 200)
+    assert.equal((await apiRequest(`/practicals/revisions/${practicalDraft.id}/review`, teacher.cookie, 'POST', {
+      decision: 'approve',
+    })).status, 403)
+    const sourcePermissionCheck = await apiRequest(`/practical-sources/${practicalSourceId}/verification`, administrator.cookie, 'POST', {
+      verificationStatus: 'verified', permissionStatus: 'restricted',
+    })
+    assert.equal(sourcePermissionCheck.status, 200)
+    assert.equal((await apiRequest(`/practicals/revisions/${practicalDraft.id}/review`, administrator.cookie, 'POST', {
+      decision: 'approve',
+    })).status, 409)
+    assert.equal((await apiRequest(`/practical-sources/${practicalSourceId}/verification`, administrator.cookie, 'POST', {
+      verificationStatus: 'verified', permissionStatus: 'reference_only',
+    })).status, 200)
+    assert.equal((await apiRequest(`/practicals/revisions/${practicalDraft.id}/review`, administrator.cookie, 'POST', {
+      decision: 'approve',
+    })).status, 200)
+    const publishedPractical = await apiRequest(`/practicals/revisions/${practicalDraft.id}/review`, administrator.cookie, 'POST', {
+      decision: 'publish',
+    })
+    assert.equal(publishedPractical.status, 200)
+    const discoveredPracticals = await apiRequest(`/practicals?institutionId=${institutionId}`, sessionCookie)
+    assert.ok((await discoveredPracticals.json()).practicals.some((item) => item.revision_id === practicalDraft.id))
+    assert.equal((await apiRequest(`/practicals/${practicalDraft.id}`, sessionCookie)).status, 200)
     const labAssignmentResponse = await apiRequest('/teacher/lab-assignments', teacher.cookie, 'POST', {
       classId, laboratoryDefinitionId: labDefinition.id, title: 'Guided practical',
       instructions: 'Record one observation.', procedure: ['Run the virtual experiment.', 'Write down what changed.'],
-      rubric: ['Observation is clear.'],
+      rubric: ['Observation is clear.'], practicalRevisionId: practicalDraft.id,
     })
     assert.equal(labAssignmentResponse.status, 201)
-    const labAssignmentId = (await labAssignmentResponse.json()).assignment.id
+    const labAssignment = (await labAssignmentResponse.json()).assignment
+    const labAssignmentId = labAssignment.id
+    assert.equal(labAssignment.practical_revision_id, practicalDraft.id)
     assert.equal((await apiRequest(`/teacher/lab-assignments/${labAssignmentId}`, teacher.cookie, 'PATCH', { status: 'published' })).status, 200)
     const studentLabAssignments = await apiRequest('/laboratories/assignments', sessionCookie)
     assert.ok((await studentLabAssignments.json()).assignments.some((item) => item.id === labAssignmentId))
+    const practicalVersionDatabase = new DatabaseSync(join(directory, 'data', 'test.sqlite'))
+    practicalVersionDatabase.prepare(`INSERT INTO practical_revisions
+      (id, activity_id, revision, status, title, procedure_json, laboratory_definition_id, author_user_id)
+      VALUES ('practical-revision-next', ?, 2, 'draft', 'Next practical version', '[]', ?, ?)`)
+      .run(practicalDraft.activity_id, labDefinition.id, teacher.user.id)
+    practicalVersionDatabase.prepare("UPDATE practical_revisions SET status = 'archived' WHERE id = ?").run(practicalDraft.id)
+    practicalVersionDatabase.prepare("UPDATE practical_revisions SET status = 'published' WHERE id = 'practical-revision-next'").run()
+    practicalVersionDatabase.close()
     const assignedLabSession = await apiRequest('/laboratories/sessions', sessionCookie, 'POST', { teacherLabAssignmentId: labAssignmentId })
     assert.equal(assignedLabSession.status, 201, await assignedLabSession.clone().text())
-    const assignedSessionId = (await assignedLabSession.json()).session.id
+    const assignedSession = (await assignedLabSession.json()).session
+    const assignedSessionId = assignedSession.id
+    assert.equal(assignedSession.practical_revision_id, practicalDraft.id)
+    const invalidLabReport = await apiRequest(`/laboratories/sessions/${assignedSessionId}/report`, sessionCookie, 'PUT', {
+      report: { aim: 'Test linkage.', measurementIds: [labEntryId] },
+    })
+    assert.equal(invalidLabReport.status, 400)
+    const savedLabReport = await apiRequest(`/laboratories/sessions/${assignedSessionId}/report`, sessionCookie, 'PUT', {
+      report: {
+        aim: 'Observe the change in the virtual practical.',
+        method: 'Follow the published procedure.',
+        observations: ['A visible change followed the adjustment.'],
+        results: ['The change was recorded in the simulator.'],
+        conclusion: 'The result supports the recorded observation.',
+        references: [],
+        measurementIds: [],
+      },
+    })
+    assert.equal(savedLabReport.status, 200)
+    const labReportId = (await savedLabReport.json()).report.id
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}/report`, classmate.cookie)).status, 404)
+    assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}/report/submit`, sessionCookie, 'POST', {})).status, 200)
     const labReflection = await apiRequest(`/laboratories/sessions/${assignedSessionId}/evidence`, sessionCookie, 'POST', {
       clientEntryId: '4a01a26d-7f28-48bd-8709-4051a7ef62b9',
       title: 'Guided practical', observation: 'The result changed after the adjustment.', conclusion: '',
@@ -1909,6 +2004,15 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(labReflection.status, 201)
     assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, sessionCookie, 'PATCH', { status: 'submitted' })).status, 200)
     assert.equal((await apiRequest(`/laboratories/sessions/${assignedSessionId}`, classmate.cookie)).status, 404)
+    const labReportsResponse = await apiRequest(`/teacher/lab-assignments/${labAssignmentId}/reports`, teacher.cookie)
+    assert.equal(labReportsResponse.status, 200)
+    assert.equal((await labReportsResponse.json()).reports.find((item) => item.id === labReportId).student_user_id, account.user.id)
+    assert.equal((await apiRequest(`/teacher/lab-reports/${labReportId}/review`, classmate.cookie, 'POST', {
+      decision: 'verified',
+    })).status, 403)
+    assert.equal((await apiRequest(`/teacher/lab-reports/${labReportId}/review`, teacher.cookie, 'POST', {
+      decision: 'verified', feedback: 'Clear report.',
+    })).status, 200)
     const labSubmissionsResponse = await apiRequest(`/teacher/lab-assignments/${labAssignmentId}/submissions`, teacher.cookie)
     assert.equal(labSubmissionsResponse.status, 200)
     const labSubmission = (await labSubmissionsResponse.json()).submissions[0]

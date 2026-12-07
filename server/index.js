@@ -203,6 +203,71 @@ const cleanOptionalString = (value, max = 5000) => {
   if (typeof value !== 'string') throw fail(400, 'Optional text values must be text.')
   return value.trim() ? cleanString(value, max) : ''
 }
+const normalizePracticalContent = (body) => {
+  const textFields = [
+    ['supportedModes', 8, 60], ['objectives', 12, 400], ['apparatus', 30, 160],
+    ['materials', 30, 160], ['hazards', 20, 400], ['safetyPrecautions', 20, 500],
+    ['ppe', 12, 160], ['procedure', 30, 1000], ['scientificPrinciples', 12, 500],
+    ['expectedObservations', 20, 500], ['analysisQuestions', 20, 600],
+    ['assessmentRubric', 16, 500], ['reportRequirements', 16, 500],
+    ['accessibilityNotes', 12, 500],
+  ]
+  const content = {}
+  for (const [field, maxItems, maxLength] of textFields) {
+    const value = body[field] === undefined ? [] : body[field]
+    if (!Array.isArray(value) || value.length > maxItems) throw fail(400, `${field} must be a list of up to ${maxItems} items.`)
+    content[field] = value.map((item) => {
+      if (typeof item !== 'string' || !item.trim() || item.trim().length > maxLength) {
+        throw fail(400, `${field} items must be text up to ${maxLength} characters.`)
+      }
+      return item.trim()
+    })
+  }
+  if (!content.procedure.length) throw fail(400, 'Add at least one practical procedure step.')
+  return content
+}
+const parsePracticalRevision = (row) => {
+  const fields = {
+    supported_modes_json: 'supportedModes', objectives_json: 'objectives',
+    apparatus_json: 'apparatus', materials_json: 'materials', hazards_json: 'hazards',
+    safety_precautions_json: 'safetyPrecautions', ppe_json: 'ppe', procedure_json: 'procedure',
+    scientific_principles_json: 'scientificPrinciples', expected_observations_json: 'expectedObservations',
+    analysis_questions_json: 'analysisQuestions', assessment_rubric_json: 'assessmentRubric',
+    report_requirements_json: 'reportRequirements', accessibility_notes_json: 'accessibilityNotes',
+  }
+  const revision = { ...row }
+  for (const [field, apiField] of Object.entries(fields)) {
+    revision[apiField] = JSON.parse(revision[field] || '[]')
+    delete revision[field]
+  }
+  return revision
+}
+const normalizeLaboratoryReport = (value) => {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw fail(400, 'A structured practical report is required.')
+  }
+  const report = {}
+  for (const [field, maxLength] of [['aim', 2000], ['method', 6000], ['discussion', 6000], ['conclusion', 4000]]) {
+    report[field] = cleanOptionalString(value[field], maxLength)
+  }
+  for (const [field, maxItems] of [['observations', 30], ['results', 30], ['references', 20]]) {
+    const items = value[field] === undefined ? [] : value[field]
+    if (!Array.isArray(items) || items.length > maxItems) throw fail(400, `${field} must be a list of up to ${maxItems} items.`)
+    report[field] = items.map((item) => {
+      if (typeof item !== 'string' || !item.trim() || item.trim().length > 1000) {
+        throw fail(400, `${field} items must be text up to 1000 characters.`)
+      }
+      return item.trim()
+    })
+  }
+  const measurementIds = value.measurementIds === undefined ? [] : value.measurementIds
+  if (!Array.isArray(measurementIds) || measurementIds.length > 50
+    || measurementIds.some((id) => typeof id !== 'string' || !/^[0-9a-f-]{36}$/i.test(id))) {
+    throw fail(400, 'Choose up to fifty valid laboratory measurements.')
+  }
+  report.measurementIds = [...new Set(measurementIds)]
+  return report
+}
 const isDateOnly = (value) => {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
   const date = new Date(`${value}T00:00:00.000Z`)
@@ -3692,7 +3757,82 @@ const route = async (req, res) => {
     send(res,200,{ request:db.prepare('SELECT * FROM agent_action_requests WHERE id=?').get(requestRow.id) })
     return
   }
+  const laboratoryReportMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)\/report$/)
+  if (laboratoryReportMatch && ['GET', 'PUT'].includes(method)) {
+    requireRole(user.id, ['student'])
+    const sessionId = decodeURIComponent(laboratoryReportMatch[1])
+    const session = db.prepare('SELECT * FROM laboratory_sessions WHERE id = ? AND user_id = ?')
+      .get(sessionId, user.id)
+    if (!session) throw fail(404, 'Laboratory session not found.')
+    if (method === 'GET') {
+      const report = db.prepare(`SELECT * FROM laboratory_reports
+        WHERE session_id = ? ORDER BY version DESC LIMIT 1`).get(session.id)
+      send(res, 200, { report: report ? { ...report, content: JSON.parse(report.report_json) } : null })
+      return
+    }
+    if (session.status === 'archived') throw fail(409, 'Archived practical reports cannot be edited.')
+    const body = await readBody(req)
+    const content = normalizeLaboratoryReport(body.report)
+    if (content.measurementIds.length) {
+      const measurementCount = db.prepare(`SELECT COUNT(*) AS count FROM laboratory_measurements
+        WHERE session_id = ? AND id IN (${content.measurementIds.map(() => '?').join(',')})`)
+        .get(session.id, ...content.measurementIds).count
+      if (measurementCount !== content.measurementIds.length) {
+        throw fail(400, 'Every cited measurement must belong to this laboratory session.')
+      }
+    }
+    const reportJson = JSON.stringify(content)
+    if (reportJson.length > 20000) throw fail(400, 'Practical reports must be under 20,000 characters.')
+    db.exec('BEGIN IMMEDIATE')
+    let reportId
+    try {
+      const draft = db.prepare(`SELECT * FROM laboratory_reports
+        WHERE session_id = ? AND status = 'draft' ORDER BY version DESC LIMIT 1`).get(session.id)
+      if (draft) {
+        reportId = draft.id
+        db.prepare(`UPDATE laboratory_reports SET report_json = ?, updated_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND status = 'draft'`).run(reportJson, draft.id)
+      } else {
+        const version = db.prepare(`SELECT COALESCE(MAX(version), 0) + 1 AS next_version
+          FROM laboratory_reports WHERE session_id = ?`).get(session.id).next_version
+        reportId = randomUUID()
+        db.prepare(`INSERT INTO laboratory_reports
+          (id, session_id, user_id, practical_revision_id, version, report_json)
+          VALUES (?, ?, ?, ?, ?, ?)`)
+          .run(reportId, session.id, user.id, session.practical_revision_id, version, reportJson)
+      }
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'laboratory.report_saved', 'laboratory_report', reportId, { sessionId: session.id })
+    const report = db.prepare('SELECT * FROM laboratory_reports WHERE id = ?').get(reportId)
+    send(res, 200, { report: { ...report, content: JSON.parse(report.report_json) } })
+    return
+  }
+  const laboratoryReportSubmitMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)\/report\/submit$/)
+  if (laboratoryReportSubmitMatch && method === 'POST') {
+    requireRole(user.id, ['student'])
+    const session = db.prepare('SELECT * FROM laboratory_sessions WHERE id = ? AND user_id = ?')
+      .get(decodeURIComponent(laboratoryReportSubmitMatch[1]), user.id)
+    if (!session) throw fail(404, 'Laboratory session not found.')
+    const report = db.prepare(`SELECT * FROM laboratory_reports
+      WHERE session_id = ? AND status = 'draft' ORDER BY version DESC LIMIT 1`).get(session.id)
+    if (!report) throw fail(404, 'Save a draft practical report before submitting it.')
+    const content = JSON.parse(report.report_json || '{}')
+    if (!content.aim || !content.conclusion || !(content.observations?.length || content.results?.length)) {
+      throw fail(400, 'Add an aim, at least one observation or result, and a conclusion before submitting.')
+    }
+    db.prepare(`UPDATE laboratory_reports SET status = 'submitted', submitted_at = CURRENT_TIMESTAMP,
+      updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'`).run(report.id)
+    recordAudit(user.id, 'laboratory.report_submitted', 'laboratory_report', report.id, { sessionId: session.id })
+    const submitted = db.prepare('SELECT * FROM laboratory_reports WHERE id = ?').get(report.id)
+    send(res, 200, { report: { ...submitted, content: JSON.parse(submitted.report_json) } })
+    return
+  }
   if (method === 'GET' && path === '/api/laboratories/sessions') {
+    requireRole(user.id, ['student'])
     const code = new URL(req.url, 'http://localhost').searchParams.get('code')
     if (code && !/^[a-z0-9_-]{1,80}$/i.test(code)) throw fail(400, 'Choose a valid laboratory.')
     const sessions = db.prepare(`
@@ -3743,6 +3883,7 @@ const route = async (req, res) => {
     return
   }
   if (method === 'POST' && path === '/api/laboratories/sessions') {
+    requireRole(user.id, ['student'])
     const body = await readBody(req)
     const experience = resolveLearnerExperience(user)
     let teacherAssignment = null
@@ -3757,25 +3898,64 @@ const route = async (req, res) => {
       definitionId = teacherAssignment.laboratory_definition_id
     }
     if (!definitionId) throw fail(400, 'Choose an active laboratory or published class assignment.')
-    const definition = db.prepare('SELECT * FROM laboratory_definitions WHERE id = ? AND status = ?').get(definitionId, 'active')
-      || db.prepare("SELECT * FROM laboratory_definitions WHERE code = ? AND status = 'active' ORDER BY version DESC LIMIT 1").get(definitionId)
+    const assignmentInstitutionId = teacherAssignment
+      ? db.prepare('SELECT institution_id FROM institution_classes WHERE id = ?').get(teacherAssignment.class_id)?.institution_id || null
+      : experience.institutionId
+    const definition = db.prepare(`SELECT * FROM laboratory_definitions WHERE id = ? AND status = 'active'
+      AND (institution_id IS NULL OR institution_id = ?)`).get(definitionId, assignmentInstitutionId)
+      || db.prepare(`SELECT * FROM laboratory_definitions WHERE code = ? AND status = 'active'
+        AND (institution_id IS NULL OR institution_id = ?) ORDER BY version DESC LIMIT 1`)
+        .get(definitionId, assignmentInstitutionId)
     if (!definition) throw fail(404, 'Laboratory definition not found.')
+    const unitOfferingId = cleanOptionalString(body.unitOfferingId, 180)
+    if (unitOfferingId && !db.prepare(`SELECT enrolment.id FROM student_enrolments enrolment
+      JOIN unit_offerings offering ON offering.id = enrolment.unit_offering_id
+      WHERE enrolment.user_id = ? AND enrolment.unit_offering_id = ?
+        AND enrolment.institution_id = ? AND enrolment.status IN ('registered', 'active')
+        AND offering.status IN ('open', 'active')`)
+      .get(user.id, unitOfferingId, assignmentInstitutionId || '')) {
+      throw fail(403, 'The selected unit offering is not part of your active enrolment.')
+    }
+    const outcomeId = cleanOptionalString(body.outcomeId, 180)
+    if (outcomeId) {
+      const availableOutcome = db.prepare(`SELECT outcome.id FROM curriculum_learning_outcomes outcome
+        JOIN curriculum_sub_strands sub_strand ON sub_strand.id = outcome.sub_strand_id
+        JOIN curriculum_strands strand ON strand.id = sub_strand.strand_id
+        JOIN learning_areas area ON area.id = strand.learning_area_id
+        JOIN curricula curriculum ON curriculum.id = area.curriculum_id AND curriculum.status = 'active'
+        WHERE outcome.id = ? AND (
+          EXISTS (SELECT 1 FROM learner_education_contexts context
+            WHERE context.user_id = ? AND context.curriculum_id = curriculum.id
+              AND (context.institution_id IS NULL OR context.institution_id = ?))
+          OR EXISTS (SELECT 1 FROM teacher_class_curricula assignment
+            JOIN institution_class_students roster ON roster.class_id = assignment.class_id
+            JOIN institution_classes class ON class.id = assignment.class_id
+            WHERE assignment.curriculum_id = curriculum.id AND roster.student_user_id = ?
+              AND class.institution_id = ? AND (? IS NULL OR class.id = ?))
+        )`).get(outcomeId, user.id, assignmentInstitutionId, user.id, assignmentInstitutionId,
+        teacherAssignment?.class_id || null, teacherAssignment?.class_id || null)
+      if (!availableOutcome) throw fail(403, 'The selected learning outcome is not assigned to your academic context.')
+    }
+    const completionMode = body.completionMode === undefined ? 'simulation' : body.completionMode
+    if (!['simulation', 'physical_practical', 'data_investigation', 'guided_demonstration', 'other'].includes(completionMode)) {
+      throw fail(400, 'Choose a supported practical completion mode.')
+    }
     const id = randomUUID()
     db.prepare(`
       INSERT INTO laboratory_sessions
-        (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json,teacher_lab_assignment_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(id, teacherAssignment ? db.prepare('SELECT institution_id FROM institution_classes WHERE id = ?').get(teacherAssignment.class_id).institution_id : experience.institutionId,
-      user.id, definition.id,
-      typeof body.unitOfferingId === 'string' ? cleanOptionalString(body.unitOfferingId,180) || null : null,
-      typeof body.outcomeId === 'string' ? cleanOptionalString(body.outcomeId,180) || null : null,
-      JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}), teacherAssignment?.id || null)
+        (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json,
+         teacher_lab_assignment_id,practical_revision_id,completion_mode)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, assignmentInstitutionId, user.id, definition.id, unitOfferingId || null, outcomeId || null,
+      JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}),
+      teacherAssignment?.id || null, teacherAssignment?.practical_revision_id || null, completionMode)
     recordAudit(user.id,'laboratory.session_started','laboratory_session',id,{ laboratoryDefinitionId:definition.id, teacherLabAssignmentId:teacherAssignment?.id || null })
     send(res,201,{ session:db.prepare('SELECT * FROM laboratory_sessions WHERE id=?').get(id) })
     return
   }
   const laboratorySessionMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)$/)
   if (laboratorySessionMatch && ['GET','PATCH'].includes(method)) {
+    requireRole(user.id, ['student'])
     const session = db.prepare('SELECT * FROM laboratory_sessions WHERE id=? AND user_id=?').get(laboratorySessionMatch[1],user.id)
     if(!session) throw fail(404,'Laboratory session not found.')
     if(method==='GET') {
@@ -3815,6 +3995,7 @@ const route = async (req, res) => {
     return
   }
   if (method === 'POST' && path.match(/^\/api\/laboratories\/sessions\/[^/]+\/measurements$/)) {
+    requireRole(user.id, ['student'])
     const sessionId=path.split('/')[4]
     const session=db.prepare('SELECT * FROM laboratory_sessions WHERE id=? AND user_id=?').get(sessionId,user.id)
     if(!session) throw fail(404,'Laboratory session not found.')
@@ -3831,11 +4012,16 @@ const route = async (req, res) => {
     }
     db.prepare(`INSERT INTO laboratory_measurements (id,session_id,measurement_type,value_json,unit,source) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(id,session.id,measurementType,JSON.stringify(body.value),cleanOptionalString(body.unit,40),body.source&&['instrument','simulation','teacher'].includes(body.source)?body.source:'student')
+    if (db.prepare('SELECT id FROM laboratory_evidence WHERE id = ? AND session_id = ?').get(id, session.id)) {
+      db.prepare(`INSERT OR IGNORE INTO laboratory_evidence_measurements (evidence_id, measurement_id)
+        VALUES (?, ?)`).run(id, id)
+    }
     recordAudit(user.id,'laboratory.measurement_recorded','laboratory_session',session.id,{ measurementId:id,measurementType:body.measurementType })
     send(res,201,{ measurement:db.prepare('SELECT * FROM laboratory_measurements WHERE id=?').get(id) })
     return
   }
   if (method === 'POST' && path.match(/^\/api\/laboratories\/sessions\/[^/]+\/evidence$/)) {
+    requireRole(user.id, ['student'])
     const sessionId=path.split('/')[4]
     const session=db.prepare('SELECT * FROM laboratory_sessions WHERE id=? AND user_id=?').get(sessionId,user.id)
     if(!session) throw fail(404,'Laboratory session not found.')
@@ -3852,12 +4038,17 @@ const route = async (req, res) => {
     }
     db.prepare(`INSERT INTO laboratory_evidence (id,session_id,title,observation,conclusion,recorded_by) VALUES (?, ?, ?, ?, ?, ?)`)
       .run(id,session.id,title,cleanOptionalString(body.observation,10000),cleanOptionalString(body.conclusion,10000),user.id)
+    if (db.prepare('SELECT id FROM laboratory_measurements WHERE id = ? AND session_id = ?').get(id, session.id)) {
+      db.prepare(`INSERT OR IGNORE INTO laboratory_evidence_measurements (evidence_id, measurement_id)
+        VALUES (?, ?)`).run(id, id)
+    }
     recordAudit(user.id,'laboratory.evidence_recorded','laboratory_session',session.id,{ evidenceId:id })
     send(res,201,{ evidence:db.prepare('SELECT * FROM laboratory_evidence WHERE id=?').get(id) })
     return
   }
   const laboratoryEvidenceMatch = path.match(/^\/api\/laboratories\/sessions\/([^/]+)\/evidence\/([^/]+)$/)
   if (laboratoryEvidenceMatch && method === 'DELETE') {
+    requireRole(user.id, ['student'])
     const session = db.prepare('SELECT id FROM laboratory_sessions WHERE id = ? AND user_id = ?').get(laboratoryEvidenceMatch[1], user.id)
     if (!session) throw fail(404, 'Laboratory session not found.')
     const result = db.prepare(`
@@ -5351,6 +5542,586 @@ const route = async (req, res) => {
     send(res, 200, { resource: published })
     return
   }
+  const practicalViewRoles = [
+    'student', 'teacher', 'lecturer', 'tutor', 'content_manager', 'administrator',
+    'registrar', 'admissions_officer', 'safeguarding_officer', 'super_admin',
+  ]
+  const practicalEditorRoles = ['administrator', 'registrar', 'content_manager', 'super_admin']
+  const requirePracticalCatalogueEditor = (catalogue) => {
+    if (catalogue.institution_id) {
+      if (isSuperAdmin(user.id)) return
+      return requireRole(user.id, practicalEditorRoles, catalogue.institution_id)
+    }
+    return requireSuperAdmin(user.id)
+  }
+  if (method === 'GET' && path === '/api/practicals/catalogues') {
+    const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
+    const memberships = membershipsFor(user.id).filter((membership) => practicalViewRoles.includes(membership.role))
+    if (!isSuperAdmin(user.id) && !memberships.length) throw fail(403, 'You do not have permission to browse practical catalogues.')
+    if (institutionId && !isSuperAdmin(user.id)
+      && !memberships.some((membership) => membership.institution_id === institutionId)) {
+      throw fail(403, 'You do not have access to this institution’s practical catalogue.')
+    }
+    const visibleInstitutionIds = institutionId
+      ? [institutionId]
+      : memberships.map((membership) => membership.institution_id)
+    const editableInstitutionIds = memberships
+      .filter((membership) => practicalEditorRoles.includes(membership.role))
+      .map((membership) => membership.institution_id)
+    const institutionFilter = visibleInstitutionIds.length
+      ? `OR institution_id IN (${visibleInstitutionIds.map(() => '?').join(',')})`
+      : ''
+    const editableInstitutionFilter = editableInstitutionIds.length
+      ? `institution_id IN (${editableInstitutionIds.map(() => '?').join(',')})`
+      : '0'
+    const catalogues = db.prepare(`SELECT id, institution_id, country_code, education_pathway,
+        curriculum_id, curriculum_version_id, catalogue_code, title, description, status
+      FROM practical_catalogues
+      WHERE (institution_id IS NULL ${institutionFilter})
+        AND (status = 'published'
+          OR (institution_id IS NOT NULL AND (${editableInstitutionFilter}) AND status = 'draft')
+          OR (institution_id IS NULL AND ? = 1 AND status = 'draft'))
+      ORDER BY country_code, education_pathway, title`)
+      .all(...visibleInstitutionIds, ...editableInstitutionIds, Number(isSuperAdmin(user.id)))
+    send(res, 200, { catalogues })
+    return
+  }
+  if (method === 'GET' && path === '/api/practicals') {
+    const institutionId = cleanOptionalString(url.searchParams.get('institutionId'), 180)
+    const catalogueId = cleanOptionalString(url.searchParams.get('catalogueId'), 180)
+    const memberships = membershipsFor(user.id).filter((membership) => practicalViewRoles.includes(membership.role))
+    if (!isSuperAdmin(user.id) && !memberships.length) throw fail(403, 'You do not have permission to browse practicals.')
+    if (institutionId && !isSuperAdmin(user.id)
+      && !memberships.some((membership) => membership.institution_id === institutionId)) {
+      throw fail(403, 'You do not have access to this institution’s practical catalogue.')
+    }
+    const visibleInstitutionIds = institutionId
+      ? [institutionId]
+      : memberships.map((membership) => membership.institution_id)
+    const institutionFilter = visibleInstitutionIds.length
+      ? `OR catalogue.institution_id IN (${visibleInstitutionIds.map(() => '?').join(',')})`
+      : ''
+    const catalogues = db.prepare(`SELECT revision.id AS revision_id, activity.id AS activity_id,
+        activity.classification, catalogue.id AS catalogue_id, catalogue.title AS catalogue_title,
+        revision.title, revision.summary, revision.subject_code, revision.subject_name,
+        revision.grade_or_programme, revision.topic, revision.strand_or_module,
+        revision.laboratory_definition_id, revision.published_at
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.status = 'published' AND catalogue.status = 'published'
+        AND activity.classification <> 'official_exam'
+        AND NOT EXISTS (SELECT 1 FROM practical_revision_sources link
+          JOIN practical_sources source ON source.id = link.source_id
+          WHERE link.revision_id = revision.id AND source.source_kind = 'official_exam')
+        AND (catalogue.institution_id IS NULL ${institutionFilter})
+        AND (? = '' OR catalogue.id = ?)
+      ORDER BY revision.subject_name, revision.grade_or_programme, revision.title
+      LIMIT 200`)
+      .all(...visibleInstitutionIds, catalogueId, catalogueId)
+    send(res, 200, { practicals: catalogues })
+    return
+  }
+  const practicalRevisionMatch = path.match(/^\/api\/practicals\/([^/]+)$/)
+  if (method === 'GET' && practicalRevisionMatch) {
+    const revisionId = decodeURIComponent(practicalRevisionMatch[1])
+    const revision = db.prepare(`SELECT revision.*, activity.classification, activity.catalogue_id,
+        catalogue.institution_id AS catalogue_institution_id, catalogue.status AS catalogue_status
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.id = ?`).get(revisionId)
+    if (!revision) throw fail(404, 'Practical not found.')
+    const isAuthor = revision.author_user_id === user.id
+    const mayReview = revision.catalogue_institution_id
+      ? (isSuperAdmin(user.id) || membershipsFor(user.id).some((membership) =>
+        membership.institution_id === revision.catalogue_institution_id
+          && practicalEditorRoles.includes(membership.role)))
+      : isSuperAdmin(user.id)
+    const isPublishedForReader = revision.status === 'published'
+      && revision.catalogue_status === 'published'
+      && revision.classification !== 'official_exam'
+      && !db.prepare(`SELECT 1 FROM practical_revision_sources link
+        JOIN practical_sources source ON source.id = link.source_id
+        WHERE link.revision_id = ? AND source.source_kind = 'official_exam' LIMIT 1`).get(revision.id)
+      && (!revision.catalogue_institution_id
+        || membershipsFor(user.id).some((membership) =>
+          membership.institution_id === revision.catalogue_institution_id
+          && practicalViewRoles.includes(membership.role)))
+    if (!isPublishedForReader && !(isAuthor || mayReview)) throw fail(404, 'Practical not found.')
+    const sources = db.prepare(`SELECT source.id, source.source_kind, source.authority_name, source.document_title,
+        source.document_revision, source.publication_date, source.source_url, source.source_reference,
+        source.permission_status, source.verification_status, link.page_reference,
+        link.section_reference, link.attribution_note
+      FROM practical_revision_sources link
+      JOIN practical_sources source ON source.id = link.source_id
+      WHERE link.revision_id = ? ORDER BY source.document_title`).all(revisionId)
+    const curriculumLinks = db.prepare(`SELECT link.mapping_status, link.mapping_note,
+        outcome.id AS outcome_id, outcome.code AS outcome_code, outcome.title AS outcome_title,
+        unit.id AS academic_unit_id, unit.code AS academic_unit_code, unit.name AS academic_unit_name
+      FROM practical_revision_curriculum_links link
+      LEFT JOIN curriculum_learning_outcomes outcome ON outcome.id = link.outcome_id
+      LEFT JOIN academic_units unit ON unit.id = link.academic_unit_id
+      WHERE link.revision_id = ?`).all(revisionId)
+    send(res, 200, {
+      practical: {
+        ...parsePracticalRevision(revision),
+        sources,
+        curriculumLinks,
+      },
+    })
+    return
+  }
+  if (method === 'POST' && path === '/api/practical-catalogues') {
+    const body = await readBody(req)
+    const institutionId = cleanOptionalString(body.institutionId, 180)
+    let institution = null
+    if (institutionId) {
+      institution = db.prepare('SELECT id, country_code FROM institutions WHERE id = ?').get(institutionId)
+      if (!institution) throw fail(404, 'Institution not found.')
+      if (!isSuperAdmin(user.id)) requireRole(user.id, practicalEditorRoles, institutionId)
+    } else {
+      requireSuperAdmin(user.id)
+    }
+    const countryCode = institution ? institution.country_code : cleanString(body.countryCode, 2).toUpperCase()
+    if (!/^[A-Z]{2}$/.test(countryCode)) throw fail(400, 'Enter a valid two-letter country code.')
+    const educationPathway = cleanString(body.educationPathway, 40)
+    if (!['cbe', 'legacy_8_4_4', 'tvet', 'university', 'other'].includes(educationPathway)) {
+      throw fail(400, 'Choose a supported education pathway.')
+    }
+    const catalogueCode = cleanString(body.catalogueCode, 100)
+    const title = cleanString(body.title, 180)
+    const description = cleanOptionalString(body.description, 2000)
+    const curriculumId = cleanOptionalString(body.curriculumId, 180)
+    const curriculumVersionId = cleanOptionalString(body.curriculumVersionId, 180)
+    if (curriculumId) {
+      const curriculum = db.prepare(`SELECT id FROM curricula WHERE id = ? AND status IN ('active', 'draft')
+        AND (institution_id IS NULL OR institution_id = ?)`)
+        .get(curriculumId, institutionId || null)
+      if (!curriculum) throw fail(400, 'Choose a curriculum available to this catalogue.')
+    }
+    if (curriculumVersionId) {
+      const version = db.prepare(`SELECT version.id FROM education_curriculum_versions version
+        JOIN education_frameworks framework ON framework.id = version.framework_id
+        WHERE version.id = ? AND version.status IN ('active', 'draft')
+          AND json_extract(framework.metadata_json, '$.countryCode') IN (?, '')`)
+        .get(curriculumVersionId, countryCode)
+      if (!version) throw fail(400, 'Choose a curriculum version available to this country.')
+    }
+    const id = randomUUID()
+    try {
+      db.prepare(`INSERT INTO practical_catalogues
+        (id, institution_id, country_code, education_pathway, curriculum_id, curriculum_version_id,
+         catalogue_code, title, description, created_by)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(id, institutionId || null, countryCode, educationPathway, curriculumId || null,
+          curriculumVersionId || null, catalogueCode, title, description, user.id)
+    } catch (error) {
+      if (String(error?.message || '').includes('UNIQUE constraint failed')) {
+        throw fail(409, 'A practical catalogue with this code already exists in this scope.')
+      }
+      throw error
+    }
+    recordAudit(user.id, 'practical.catalogue_created', 'practical_catalogue', id, { institutionId: institutionId || null })
+    send(res, 201, { catalogue: db.prepare('SELECT * FROM practical_catalogues WHERE id = ?').get(id) })
+    return
+  }
+  const practicalCatalogueMatch = path.match(/^\/api\/practical-catalogues\/([^/]+)$/)
+  if (method === 'PATCH' && practicalCatalogueMatch) {
+    const catalogue = db.prepare('SELECT * FROM practical_catalogues WHERE id = ?')
+      .get(decodeURIComponent(practicalCatalogueMatch[1]))
+    if (!catalogue) throw fail(404, 'Practical catalogue not found.')
+    requirePracticalCatalogueEditor(catalogue)
+    const body = await readBody(req)
+    const title = body.title === undefined ? catalogue.title : cleanString(body.title, 180)
+    const description = body.description === undefined ? catalogue.description : cleanOptionalString(body.description, 2000)
+    const status = body.status === undefined ? catalogue.status : body.status
+    if (!['draft', 'published', 'archived'].includes(status)) throw fail(400, 'Choose draft, published, or archived status.')
+    db.prepare(`UPDATE practical_catalogues SET title = ?, description = ?, status = ?, updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?`).run(title, description, status, catalogue.id)
+    recordAudit(user.id, `practical.catalogue_${status}`, 'practical_catalogue', catalogue.id)
+    send(res, 200, { catalogue: db.prepare('SELECT * FROM practical_catalogues WHERE id = ?').get(catalogue.id) })
+    return
+  }
+  const practicalCatalogueRevisionsMatch = path.match(/^\/api\/practical-catalogues\/([^/]+)\/revisions$/)
+  if (method === 'GET' && practicalCatalogueRevisionsMatch) {
+    const catalogue = db.prepare('SELECT * FROM practical_catalogues WHERE id = ?')
+      .get(decodeURIComponent(practicalCatalogueRevisionsMatch[1]))
+    if (!catalogue) throw fail(404, 'Practical catalogue not found.')
+    requirePracticalCatalogueEditor(catalogue)
+    const revisions = db.prepare(`SELECT revision.id, revision.activity_id, revision.revision,
+        revision.status, revision.title, revision.subject_code, revision.subject_name,
+        revision.grade_or_programme, revision.topic, revision.published_at,
+        activity.classification, creator.display_name AS author_name,
+        (SELECT COUNT(*) FROM practical_revision_sources link WHERE link.revision_id = revision.id) AS source_count,
+        (SELECT COUNT(*) FROM practical_review_events event WHERE event.revision_id = revision.id) AS review_count
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      LEFT JOIN users creator ON creator.id = revision.author_user_id
+      WHERE activity.catalogue_id = ?
+      ORDER BY revision.updated_at DESC, revision.created_at DESC LIMIT 200`)
+      .all(catalogue.id)
+    send(res, 200, { revisions })
+    return
+  }
+  if (method === 'GET' && path === '/api/teacher/practicals') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const classId = cleanString(url.searchParams.get('classId'), 180)
+    const classRow = assignedTeacherClass(user.id, classId)
+    const practicals = db.prepare(`SELECT revision.id AS revision_id, revision.status,
+        revision.title, revision.subject_code, revision.subject_name, revision.grade_or_programme,
+        revision.topic, revision.laboratory_definition_id, activity.classification,
+        catalogue.title AS catalogue_title, catalogue.catalogue_code,
+        (SELECT COUNT(*) FROM practical_revision_sources link WHERE link.revision_id = revision.id) AS source_count
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE (catalogue.institution_id IS NULL OR catalogue.institution_id = ?)
+        AND catalogue.status = 'published'
+        AND (revision.status = 'published' OR revision.author_user_id = ?)
+        AND activity.classification <> 'official_exam'
+        AND NOT EXISTS (SELECT 1 FROM practical_revision_sources link
+          JOIN practical_sources source ON source.id = link.source_id
+          WHERE link.revision_id = revision.id AND source.source_kind = 'official_exam')
+      ORDER BY revision.subject_name, revision.title LIMIT 200`)
+      .all(classRow.institution_id, user.id)
+    send(res, 200, { practicals })
+    return
+  }
+  if (method === 'POST' && path === '/api/teacher/practicals') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const body = await readBody(req)
+    const classId = cleanString(body.classId, 180)
+    const classRow = assignedTeacherClass(user.id, classId)
+    const catalogueId = cleanString(body.catalogueId, 180)
+    const catalogue = db.prepare(`SELECT * FROM practical_catalogues
+      WHERE id = ? AND institution_id = ? AND status = 'published'`)
+      .get(catalogueId, classRow.institution_id)
+    if (!catalogue) throw fail(404, 'A published practical catalogue for this institution was not found.')
+    const title = cleanString(body.title, 180)
+    const summary = cleanOptionalString(body.summary, 3000)
+    const subjectCode = cleanOptionalString(body.subjectCode, 80)
+    const subjectName = cleanOptionalString(body.subjectName, 120)
+    const gradeOrProgramme = cleanOptionalString(body.gradeOrProgramme, 120)
+    const strandOrModule = cleanOptionalString(body.strandOrModule, 180)
+    const topic = cleanOptionalString(body.topic, 180)
+    const laboratoryDefinitionId = cleanOptionalString(body.laboratoryDefinitionId, 180)
+    if (laboratoryDefinitionId && !db.prepare(`SELECT id FROM laboratory_definitions
+      WHERE id = ? AND status = 'active' AND (institution_id IS NULL OR institution_id = ?)`)
+      .get(laboratoryDefinitionId, classRow.institution_id)) {
+      throw fail(404, 'The selected active laboratory is not available to this class.')
+    }
+    const content = normalizePracticalContent(body)
+    const activityId = randomUUID()
+    const revisionId = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`INSERT INTO practical_activities
+        (id, catalogue_id, activity_code, classification, created_by)
+        VALUES (?, ?, ?, 'teacher_created', ?)`)
+        .run(activityId, catalogue.id, `TEACHER-${activityId}`, user.id)
+      db.prepare(`INSERT INTO practical_revisions
+        (id, activity_id, revision, title, summary, subject_code, subject_name, grade_or_programme,
+         strand_or_module, topic, supported_modes_json, objectives_json, apparatus_json, materials_json,
+         hazards_json, safety_precautions_json, ppe_json, procedure_json, scientific_principles_json,
+         expected_observations_json, analysis_questions_json, assessment_rubric_json,
+         report_requirements_json, accessibility_notes_json, laboratory_definition_id, author_user_id)
+        VALUES (?, ?, 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+        .run(revisionId, activityId, title, summary, subjectCode, subjectName, gradeOrProgramme,
+          strandOrModule, topic, JSON.stringify(content.supportedModes), JSON.stringify(content.objectives),
+          JSON.stringify(content.apparatus), JSON.stringify(content.materials), JSON.stringify(content.hazards),
+          JSON.stringify(content.safetyPrecautions), JSON.stringify(content.ppe), JSON.stringify(content.procedure),
+          JSON.stringify(content.scientificPrinciples), JSON.stringify(content.expectedObservations),
+          JSON.stringify(content.analysisQuestions), JSON.stringify(content.assessmentRubric),
+          JSON.stringify(content.reportRequirements), JSON.stringify(content.accessibilityNotes),
+          laboratoryDefinitionId || null, user.id)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'practical.draft_created', 'practical_revision', revisionId, {
+      catalogueId: catalogue.id, classId: classRow.id,
+    })
+    send(res, 201, { practical: parsePracticalRevision(db.prepare('SELECT * FROM practical_revisions WHERE id = ?').get(revisionId)) })
+    return
+  }
+  const practicalSourceMatch = path.match(/^\/api\/teacher\/practicals\/([^/]+)\/sources$/)
+  if (method === 'POST' && practicalSourceMatch) {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const revision = db.prepare(`SELECT revision.*, activity.catalogue_id, catalogue.institution_id
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.id = ? AND revision.author_user_id = ?`)
+      .get(decodeURIComponent(practicalSourceMatch[1]), user.id)
+    if (!revision) throw fail(404, 'Your practical draft was not found.')
+    if (revision.status !== 'draft' && revision.status !== 'under_revision') throw fail(409, 'Only a draft practical can be edited.')
+    if (revision.institution_id) requireRole(user.id, ['teacher', 'lecturer', 'tutor'], revision.institution_id)
+    const body = await readBody(req)
+    const sourceKind = cleanString(body.sourceKind, 40)
+    if (!['official_curriculum', 'official_exam', 'teacher_upload', 'academic_reference'].includes(sourceKind)) {
+      throw fail(400, 'Choose a supported source type.')
+    }
+    const documentTitle = cleanString(body.documentTitle, 240)
+    const sourceUrl = cleanOptionalString(body.sourceUrl, 1000)
+    if (!sourceUrl) throw fail(400, 'Add a source URL or attach an institution document.')
+    let parsedSourceUrl
+    try { parsedSourceUrl = new URL(sourceUrl) } catch { throw fail(400, 'Enter a valid source URL.') }
+    if (!['https:', 'http:'].includes(parsedSourceUrl.protocol)) throw fail(400, 'Source URLs must use HTTP or HTTPS.')
+    const sourceId = randomUUID()
+    const sourceReference = cleanOptionalString(body.sourceReference, 1000)
+    const pageReference = cleanOptionalString(body.pageReference, 100)
+    const sectionReference = cleanOptionalString(body.sectionReference, 180)
+    const attributionNote = cleanOptionalString(body.attributionNote, 500)
+    db.prepare(`INSERT INTO practical_sources
+      (id, catalogue_id, source_kind, authority_name, document_title, document_revision, publication_date,
+       source_url, source_reference, permission_status, verification_status, created_by)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'unknown', 'unreviewed', ?)`)
+      .run(sourceId, revision.catalogue_id, sourceKind, cleanOptionalString(body.authorityName, 180),
+        documentTitle, cleanOptionalString(body.documentRevision, 100),
+        cleanOptionalString(body.publicationDate, 40) || null, parsedSourceUrl.toString(),
+        sourceReference, user.id)
+    db.prepare(`INSERT INTO practical_revision_sources
+      (id, revision_id, source_id, page_reference, section_reference, attribution_note)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(randomUUID(), revision.id, sourceId, pageReference, sectionReference, attributionNote)
+    recordAudit(user.id, 'practical.source_added', 'practical_revision', revision.id, { sourceKind })
+    send(res, 201, { source: db.prepare('SELECT * FROM practical_sources WHERE id = ?').get(sourceId) })
+    return
+  }
+  const practicalSubmitMatch = path.match(/^\/api\/teacher\/practicals\/([^/]+)\/submit$/)
+  if (method === 'POST' && practicalSubmitMatch) {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const revisionId = decodeURIComponent(practicalSubmitMatch[1])
+    const revision = db.prepare(`SELECT revision.*, activity.catalogue_id, catalogue.institution_id
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.id = ? AND revision.author_user_id = ?`).get(revisionId, user.id)
+    if (!revision) throw fail(404, 'Your practical draft was not found.')
+    if (!['draft', 'under_revision'].includes(revision.status)) throw fail(409, 'This practical is not ready for resubmission.')
+    if (revision.institution_id) requireRole(user.id, ['teacher', 'lecturer', 'tutor'], revision.institution_id)
+    const sourceCount = db.prepare(`SELECT COUNT(*) AS count FROM practical_revision_sources link
+      JOIN practical_sources source ON source.id = link.source_id
+      WHERE link.revision_id = ?`).get(revision.id).count
+    const procedure = JSON.parse(revision.procedure_json || '[]')
+    const safety = JSON.parse(revision.safety_precautions_json || '[]')
+    const ppe = JSON.parse(revision.ppe_json || '[]')
+    if (!sourceCount) throw fail(400, 'Add a verifiable source before submitting this practical for review.')
+    if (!procedure.length || !safety.length || !ppe.length) {
+      throw fail(400, 'Add procedure steps, safety precautions and protective equipment before submitting.')
+    }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`UPDATE practical_revisions SET status = 'awaiting_review', updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status IN ('draft', 'under_revision')`).run(revision.id)
+      db.prepare(`INSERT INTO practical_review_events
+        (id, revision_id, reviewer_user_id, from_status, to_status, decision, feedback)
+        VALUES (?, ?, NULL, ?, 'awaiting_review', 'submitted', '')`)
+        .run(randomUUID(), revision.id, revision.status)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'practical.submitted_for_review', 'practical_revision', revision.id)
+    send(res, 200, { practical: parsePracticalRevision(db.prepare('SELECT * FROM practical_revisions WHERE id = ?').get(revision.id)) })
+    return
+  }
+  const practicalCurriculumLinkMatch = path.match(/^\/api\/teacher\/practicals\/([^/]+)\/curriculum-links$/)
+  if (method === 'POST' && practicalCurriculumLinkMatch) {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const revision = db.prepare(`SELECT revision.*, catalogue.institution_id
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.id = ? AND revision.author_user_id = ?`)
+      .get(decodeURIComponent(practicalCurriculumLinkMatch[1]), user.id)
+    if (!revision) throw fail(404, 'Your practical draft was not found.')
+    if (!['draft', 'under_revision'].includes(revision.status)) throw fail(409, 'Only a draft practical can be mapped.')
+    const body = await readBody(req)
+    const classRow = assignedTeacherClass(user.id, cleanString(body.classId, 180))
+    if (classRow.institution_id !== revision.institution_id) {
+      throw fail(403, 'The practical and assigned class must belong to the same institution.')
+    }
+    const outcomeId = cleanOptionalString(body.outcomeId, 180)
+    const academicUnitId = cleanOptionalString(body.academicUnitId, 180)
+    if (Boolean(outcomeId) === Boolean(academicUnitId)) {
+      throw fail(400, 'Choose exactly one curriculum outcome or academic unit.')
+    }
+    if (outcomeId) {
+      const outcome = db.prepare(`SELECT outcome.id FROM curriculum_learning_outcomes outcome
+        JOIN curriculum_sub_strands sub_strand ON sub_strand.id = outcome.sub_strand_id
+        JOIN curriculum_strands strand ON strand.id = sub_strand.strand_id
+        JOIN learning_areas area ON area.id = strand.learning_area_id
+        JOIN curricula curriculum ON curriculum.id = area.curriculum_id AND curriculum.status = 'active'
+        JOIN teacher_class_curricula assigned ON assigned.curriculum_id = curriculum.id AND assigned.class_id = ?
+        WHERE outcome.id = ? AND (curriculum.institution_id IS NULL OR curriculum.institution_id = ?)`)
+        .get(classRow.id, outcomeId, classRow.institution_id)
+      if (!outcome) throw fail(404, 'The selected outcome is not in an active curriculum assigned to this class.')
+    }
+    if (academicUnitId && !db.prepare(`SELECT unit.id FROM academic_units unit
+      JOIN academic_courses course ON course.id = unit.course_id
+      WHERE unit.id = ? AND course.institution_id = ?`).get(academicUnitId, classRow.institution_id)) {
+      throw fail(404, 'The selected academic unit is not available to this institution.')
+    }
+    const linkId = randomUUID()
+    db.prepare(`INSERT INTO practical_revision_curriculum_links
+      (id, revision_id, outcome_id, academic_unit_id, mapping_note, created_by)
+      VALUES (?, ?, ?, ?, ?, ?)`)
+      .run(linkId, revision.id, outcomeId || null, academicUnitId || null,
+        cleanOptionalString(body.mappingNote, 1000), user.id)
+    recordAudit(user.id, 'practical.curriculum_link_added', 'practical_revision', revision.id, {
+      linkId, outcomeId: outcomeId || null, academicUnitId: academicUnitId || null,
+    })
+    send(res, 201, { link: db.prepare('SELECT * FROM practical_revision_curriculum_links WHERE id = ?').get(linkId) })
+    return
+  }
+  const practicalCurriculumReviewMatch = path.match(/^\/api\/practical-curriculum-links\/([^/]+)$/)
+  if (method === 'PATCH' && practicalCurriculumReviewMatch) {
+    const link = db.prepare(`SELECT link.*, catalogue.institution_id
+      FROM practical_revision_curriculum_links link
+      JOIN practical_revisions revision ON revision.id = link.revision_id
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE link.id = ?`).get(decodeURIComponent(practicalCurriculumReviewMatch[1]))
+    if (!link) throw fail(404, 'Curriculum mapping not found.')
+    requirePracticalCatalogueEditor(link)
+    const body = await readBody(req)
+    if (!['verified', 'rejected'].includes(body.mappingStatus)) {
+      throw fail(400, 'Choose verified or rejected mapping status.')
+    }
+    db.prepare(`UPDATE practical_revision_curriculum_links
+      SET mapping_status = ?, mapping_note = ? WHERE id = ?`)
+      .run(body.mappingStatus, cleanOptionalString(body.mappingNote, 1000), link.id)
+    recordAudit(user.id, `practical.curriculum_link_${body.mappingStatus}`, 'practical_revision', link.revision_id, { linkId: link.id })
+    send(res, 200, { link: db.prepare('SELECT * FROM practical_revision_curriculum_links WHERE id = ?').get(link.id) })
+    return
+  }
+  const practicalSourceVerificationMatch = path.match(/^\/api\/practical-sources\/([^/]+)\/verification$/)
+  if (method === 'POST' && practicalSourceVerificationMatch) {
+    const source = db.prepare(`SELECT source.*, catalogue.institution_id
+      FROM practical_sources source JOIN practical_catalogues catalogue ON catalogue.id = source.catalogue_id
+      WHERE source.id = ?`).get(decodeURIComponent(practicalSourceVerificationMatch[1]))
+    if (!source) throw fail(404, 'Practical source not found.')
+    requirePracticalCatalogueEditor(source)
+    const body = await readBody(req)
+    if (!['verified', 'rejected'].includes(body.verificationStatus)) {
+      throw fail(400, 'Choose verified or rejected source status.')
+    }
+    const permissionStatus = cleanString(body.permissionStatus, 40)
+    if (!['unknown', 'reference_only', 'open_license', 'permission_granted', 'restricted', 'not_applicable'].includes(permissionStatus)) {
+      throw fail(400, 'Choose a supported source permission status.')
+    }
+    if (body.verificationStatus === 'verified' && permissionStatus === 'unknown') {
+      throw fail(400, 'Confirm the source permission status before verification.')
+    }
+    if (db.prepare(`SELECT 1 FROM practical_revision_sources link
+      JOIN practical_revisions revision ON revision.id = link.revision_id
+      WHERE link.source_id = ? AND revision.status IN ('verified', 'published', 'archived') LIMIT 1`)
+      .get(source.id)) {
+      throw fail(409, 'Verified or published provenance cannot be changed. Add a new source record to a draft revision.')
+    }
+    const licenseName = cleanOptionalString(body.licenseName, 180)
+    const reviewNote = cleanOptionalString(body.reviewNote, 1000)
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`UPDATE practical_sources SET verification_status = ?, permission_status = ?,
+        license_name = ?, verified_by = ?, verified_at = CURRENT_TIMESTAMP, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ?`)
+        .run(body.verificationStatus, permissionStatus, licenseName, user.id, source.id)
+      db.prepare(`INSERT INTO practical_source_review_events
+        (id, source_id, reviewer_user_id, verification_status, permission_status, license_name, review_note)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), source.id, user.id, body.verificationStatus, permissionStatus, licenseName, reviewNote)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, `practical.source_${body.verificationStatus}`, 'practical_source', source.id, { permissionStatus })
+    send(res, 200, { source: db.prepare('SELECT * FROM practical_sources WHERE id = ?').get(source.id) })
+    return
+  }
+  const practicalReviewMatch = path.match(/^\/api\/practicals\/revisions\/([^/]+)\/review$/)
+  if (method === 'POST' && practicalReviewMatch) {
+    const revision = db.prepare(`SELECT revision.*, activity.classification, activity.catalogue_id,
+        catalogue.institution_id, catalogue.status AS catalogue_status
+      FROM practical_revisions revision
+      JOIN practical_activities activity ON activity.id = revision.activity_id
+      JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+      WHERE revision.id = ?`).get(decodeURIComponent(practicalReviewMatch[1]))
+    if (!revision) throw fail(404, 'Practical revision not found.')
+    requirePracticalCatalogueEditor(revision)
+    const body = await readBody(req)
+    const decision = cleanString(body.decision, 40)
+    const feedback = cleanOptionalString(body.feedback, 2000)
+    const transitions = {
+      approve: { from: 'awaiting_review', to: 'verified', event: 'approved' },
+      request_changes: { from: 'awaiting_review', to: 'under_revision', event: 'requested_changes' },
+      publish: { from: 'verified', to: 'published', event: 'published' },
+    }
+    const transition = transitions[decision]
+    if (!transition) throw fail(400, 'Choose approve, request_changes, or publish.')
+    if (revision.status !== transition.from) throw fail(409, 'This practical is not in the required review state.')
+    if (decision === 'request_changes' && !feedback) throw fail(400, 'Add feedback explaining the requested changes.')
+    if (decision === 'approve') {
+      const sources = db.prepare(`SELECT source.source_kind, source.permission_status, source.verification_status
+        FROM practical_revision_sources link JOIN practical_sources source ON source.id = link.source_id
+        WHERE link.revision_id = ?`).all(revision.id)
+      if (!sources.length || sources.some((source) => source.verification_status !== 'verified'
+        || ['unknown', 'restricted'].includes(source.permission_status))) {
+        throw fail(409, 'Verify every source and confirm its reuse permission before approving this practical.')
+      }
+      if (revision.classification === 'official_curriculum'
+        && !sources.some((source) => ['open_license', 'permission_granted'].includes(source.permission_status))) {
+        throw fail(409, 'Official curriculum practicals require an open licence or documented permission.')
+      }
+    }
+    if (decision === 'publish') {
+      if (revision.catalogue_status !== 'published') throw fail(409, 'Publish the catalogue before publishing its practicals.')
+      const sources = db.prepare(`SELECT source.source_kind, source.permission_status, source.verification_status
+        FROM practical_revision_sources link JOIN practical_sources source ON source.id = link.source_id
+        WHERE link.revision_id = ?`).all(revision.id)
+      if (!sources.length || sources.some((source) => source.verification_status !== 'verified'
+        || ['unknown', 'restricted'].includes(source.permission_status))) {
+        throw fail(409, 'Verify every source and confirm its reuse permission before publishing.')
+      }
+      if (revision.classification === 'official_curriculum'
+        && !sources.some((source) => ['open_license', 'permission_granted'].includes(source.permission_status))) {
+        throw fail(409, 'Official curriculum practicals require an open licence or documented permission.')
+      }
+      if (revision.classification === 'official_exam' && !isSuperAdmin(user.id)) {
+        throw fail(403, 'Protected examination practicals can only be published by a platform super administrator.')
+      }
+      if (sources.some((source) => source.source_kind === 'official_exam') && !isSuperAdmin(user.id)) {
+        throw fail(403, 'Practicals linked to protected examination sources can only be published by a platform super administrator.')
+      }
+    }
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      if (decision === 'publish') {
+        db.prepare(`UPDATE practical_revisions SET status = 'archived', updated_at = CURRENT_TIMESTAMP
+          WHERE activity_id = ? AND status = 'published'`).run(revision.activity_id)
+      }
+      db.prepare(`UPDATE practical_revisions SET status = ?, reviewer_user_id = ?,
+        published_at = CASE WHEN ? = 'published' THEN CURRENT_TIMESTAMP ELSE published_at END,
+        updated_at = CURRENT_TIMESTAMP WHERE id = ?`)
+        .run(transition.to, user.id, transition.to, revision.id)
+      db.prepare(`INSERT INTO practical_review_events
+        (id, revision_id, reviewer_user_id, from_status, to_status, decision, feedback)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), revision.id, user.id, revision.status, transition.to, transition.event, feedback)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, `practical.${transition.event}`, 'practical_revision', revision.id, { decision })
+    send(res, 200, { practical: parsePracticalRevision(db.prepare('SELECT * FROM practical_revisions WHERE id = ?').get(revision.id)) })
+    return
+  }
   if (method === 'GET' && path === '/api/teacher/lab-catalog') {
     requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
     const institutionId = cleanString(url.searchParams.get('institutionId'), 180)
@@ -5368,8 +6139,11 @@ const route = async (req, res) => {
     if (!classId) throw fail(400, 'Choose one of your assigned classes.')
     const classRow = assignedTeacherClass(user.id, classId)
     const assignments = db.prepare(`SELECT assignment.*, definition.code AS laboratory_code,
-      definition.title AS laboratory_title, definition.discipline FROM teacher_lab_assignments assignment
+      definition.title AS laboratory_title, definition.discipline,
+      practical.title AS practical_title, practical.status AS practical_status
+      FROM teacher_lab_assignments assignment
       JOIN laboratory_definitions definition ON definition.id = assignment.laboratory_definition_id
+      LEFT JOIN practical_revisions practical ON practical.id = assignment.practical_revision_id
       WHERE assignment.class_id = ? ORDER BY assignment.created_at DESC`).all(classRow.id)
       .map(({ procedure_json, rubric_json, ...assignment }) => ({
         ...assignment, procedure: JSON.parse(procedure_json), rubric: JSON.parse(rubric_json),
@@ -5381,6 +6155,7 @@ const route = async (req, res) => {
     requireRole(user.id, ['student'])
     const assignments = db.prepare(`SELECT assignment.id, assignment.class_id, assignment.title,
       assignment.instructions, assignment.procedure_json, assignment.rubric_json, assignment.due_at,
+      assignment.practical_revision_id, practical.title AS practical_title,
       definition.code AS laboratory_code, definition.title AS laboratory_title, definition.discipline,
       class.name AS class_name
       FROM teacher_lab_assignments assignment
@@ -5390,6 +6165,7 @@ const route = async (req, res) => {
         ON membership.institution_id = class.institution_id AND membership.user_id = roster.student_user_id
         AND membership.role = 'student'
       JOIN laboratory_definitions definition ON definition.id = assignment.laboratory_definition_id
+      LEFT JOIN practical_revisions practical ON practical.id = assignment.practical_revision_id
       WHERE assignment.status = 'published'
       ORDER BY CASE WHEN assignment.due_at IS NULL THEN 1 ELSE 0 END, assignment.due_at, assignment.created_at DESC
     `).all(user.id).map(({ procedure_json, rubric_json, ...assignment }) => ({
@@ -5403,29 +6179,55 @@ const route = async (req, res) => {
     const body = await readBody(req)
     const classId = cleanOptionalString(body.classId, 180)
     const definitionId = cleanOptionalString(body.laboratoryDefinitionId, 180)
+    const practicalRevisionId = cleanOptionalString(body.practicalRevisionId, 180)
     const title = cleanString(body.title, 180)
     const instructions = typeof body.instructions === 'string' ? cleanString(body.instructions, 4000) : ''
-    const procedure = Array.isArray(body.procedure)
+    let procedure = Array.isArray(body.procedure)
       ? body.procedure.map((step) => typeof step === 'string' ? cleanString(step, 500) : '').filter(Boolean)
       : []
     const rubric = Array.isArray(body.rubric)
       ? body.rubric.map((criterion) => typeof criterion === 'string' ? cleanString(criterion, 300) : '').filter(Boolean)
       : []
-    if (!classId || !definitionId || !title || !procedure.length || procedure.length > 20 || rubric.length > 12) {
-      throw fail(400, 'Choose a class, active lab, title, and one to twenty procedure steps.')
+    if (!classId || !definitionId || !title || rubric.length > 12) {
+      throw fail(400, 'Choose a class, active lab, and assignment title.')
     }
     const classRow = assignedTeacherClass(user.id, classId)
     const definition = db.prepare(`SELECT id FROM laboratory_definitions WHERE id = ? AND status = 'active'
       AND (institution_id IS NULL OR institution_id = ?)`).get(definitionId, classRow.institution_id)
     if (!definition) throw fail(404, 'The selected active lab is not available to this class.')
+    if (practicalRevisionId) {
+      const practical = db.prepare(`SELECT revision.id, revision.procedure_json,
+          revision.laboratory_definition_id
+        FROM practical_revisions revision
+        JOIN practical_activities activity ON activity.id = revision.activity_id
+        JOIN practical_catalogues catalogue ON catalogue.id = activity.catalogue_id
+        WHERE revision.id = ? AND revision.status = 'published' AND catalogue.status = 'published'
+          AND activity.classification <> 'official_exam'
+          AND NOT EXISTS (SELECT 1 FROM practical_revision_sources link
+            JOIN practical_sources source ON source.id = link.source_id
+            WHERE link.revision_id = revision.id AND source.source_kind = 'official_exam')
+          AND (catalogue.institution_id IS NULL OR catalogue.institution_id = ?)`)
+        .get(practicalRevisionId, classRow.institution_id)
+      if (!practical) throw fail(404, 'The published practical is not available to this class.')
+      if (practical.laboratory_definition_id && practical.laboratory_definition_id !== definition.id) {
+        throw fail(409, 'Choose the laboratory linked to this practical.')
+      }
+      if (!procedure.length) procedure = JSON.parse(practical.procedure_json || '[]')
+    }
+    if (!procedure.length || procedure.length > (practicalRevisionId ? 30 : 20)) {
+      throw fail(400, 'Add a valid procedure with one to twenty steps, or up to thirty for a catalogue practical.')
+    }
     const dueAt = body.dueAt ? cleanOptionalString(body.dueAt, 40) : null
     if (dueAt && !Number.isFinite(Date.parse(dueAt))) throw fail(400, 'Enter a valid practical due date.')
     const id = randomUUID()
     db.prepare(`INSERT INTO teacher_lab_assignments
-      (id, class_id, teacher_user_id, laboratory_definition_id, title, instructions, procedure_json, rubric_json, due_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
-      JSON.stringify(procedure), JSON.stringify(rubric), dueAt)
-    recordAudit(user.id, 'teacher.lab_assignment_drafted', 'teacher_lab_assignment', id, { classId: classRow.id, definitionId })
+      (id, class_id, teacher_user_id, laboratory_definition_id, title, instructions, procedure_json,
+       rubric_json, due_at, practical_revision_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
+      JSON.stringify(procedure), JSON.stringify(rubric), dueAt, practicalRevisionId || null)
+    recordAudit(user.id, 'teacher.lab_assignment_drafted', 'teacher_lab_assignment', id, {
+      classId: classRow.id, definitionId, practicalRevisionId: practicalRevisionId || null,
+    })
     send(res, 201, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(id) })
     return
   }
@@ -5473,6 +6275,76 @@ const route = async (req, res) => {
       ORDER BY session.submitted_at DESC, student.display_name, evidence.created_at
     `).all(assignment.class_id, assignment.id)
     send(res, 200, { submissions })
+    return
+  }
+  const teacherLabReportsMatch = path.match(/^\/api\/teacher\/lab-assignments\/([^/]+)\/reports$/)
+  if (teacherLabReportsMatch && method === 'GET') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const assignment = db.prepare(`SELECT * FROM teacher_lab_assignments
+      WHERE id = ? AND teacher_user_id = ?`).get(teacherLabReportsMatch[1], user.id)
+    if (!assignment) throw fail(404, 'Virtual-lab assignment not found.')
+    assignedTeacherClass(user.id, assignment.class_id)
+    const reports = db.prepare(`SELECT report.*, session.user_id AS student_user_id,
+        student.display_name AS student_name, student.email AS student_email,
+        (SELECT review.decision FROM laboratory_report_reviews review
+          WHERE review.report_id = report.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_decision,
+        (SELECT review.feedback FROM laboratory_report_reviews review
+          WHERE review.report_id = report.id ORDER BY review.created_at DESC, review.rowid DESC LIMIT 1) AS latest_review_feedback
+      FROM laboratory_reports report
+      JOIN laboratory_sessions session ON session.id = report.session_id
+      JOIN institution_class_students roster ON roster.class_id = ? AND roster.student_user_id = session.user_id
+      JOIN users student ON student.id = session.user_id
+      WHERE session.teacher_lab_assignment_id = ?
+      ORDER BY report.submitted_at DESC, student.display_name, report.version DESC`)
+      .all(assignment.class_id, assignment.id)
+      .map((report) => ({ ...report, content: JSON.parse(report.report_json) }))
+    send(res, 200, { reports })
+    return
+  }
+  const teacherLabReportReviewMatch = path.match(/^\/api\/teacher\/lab-reports\/([^/]+)\/review$/)
+  if (teacherLabReportReviewMatch && method === 'POST') {
+    requireRole(user.id, ['teacher', 'lecturer', 'tutor'])
+    const report = db.prepare(`SELECT report.*, session.user_id AS student_user_id,
+        session.status AS session_status, session.teacher_lab_assignment_id,
+        assignment.class_id, assignment.teacher_user_id
+      FROM laboratory_reports report
+      JOIN laboratory_sessions session ON session.id = report.session_id
+      JOIN teacher_lab_assignments assignment ON assignment.id = session.teacher_lab_assignment_id
+      WHERE report.id = ?`).get(decodeURIComponent(teacherLabReportReviewMatch[1]))
+    if (!report || report.teacher_user_id !== user.id) throw fail(404, 'Submitted practical report not found.')
+    assignedTeacherClass(user.id, report.class_id)
+    if (report.status !== 'submitted' || report.session_status !== 'submitted') {
+      throw fail(409, 'Only submitted practical reports can be reviewed.')
+    }
+    const body = await readBody(req)
+    if (!['verified', 'needs_revision'].includes(body.decision)) {
+      throw fail(400, 'Choose verified or needs revision.')
+    }
+    const feedback = cleanOptionalString(body.feedback, 2000)
+    if (body.decision === 'needs_revision' && !feedback) {
+      throw fail(400, 'Add feedback explaining what the learner should revise.')
+    }
+    const reviewId = randomUUID()
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      db.prepare(`INSERT INTO laboratory_report_reviews
+        (id, report_id, reviewer_user_id, decision, feedback) VALUES (?, ?, ?, ?, ?)`)
+        .run(reviewId, report.id, user.id, body.decision, feedback)
+      db.prepare(`UPDATE laboratory_reports SET status = ?, updated_at = CURRENT_TIMESTAMP
+        WHERE id = ? AND status = 'submitted'`)
+        .run(body.decision === 'verified' ? 'assessed' : 'returned', report.id)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    recordAudit(user.id, 'teacher.lab_report_reviewed', 'laboratory_report', report.id, {
+      decision: body.decision, studentUserId: report.student_user_id,
+    })
+    send(res, 200, {
+      report: db.prepare('SELECT * FROM laboratory_reports WHERE id = ?').get(report.id),
+      review: db.prepare('SELECT * FROM laboratory_report_reviews WHERE id = ?').get(reviewId),
+    })
     return
   }
   const teacherLabEvidenceReviewMatch = path.match(/^\/api\/teacher\/lab-evidence\/([^/]+)\/review$/)

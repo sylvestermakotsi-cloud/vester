@@ -5224,6 +5224,14 @@ body {
 .workflow-student-submit label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
 .workflow-student-submit textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); padding: 10px 11px; font: inherit; resize: vertical; }
 .workflow-student-submit textarea:focus { outline: 2px solid var(--purple); outline-offset: 1px; }
+.workflow-report-disclosure { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
+.workflow-report-disclosure summary { display: flex; justify-content: space-between; gap: 10px; min-height: 32px; align-items: center; cursor: pointer; color: var(--text-strong); }
+.workflow-report-disclosure summary span { color: var(--muted); font-size: 11px; text-transform: capitalize; }
+.workflow-report-disclosure label { display: grid; gap: 6px; color: var(--muted); font-size: 12px; font-weight: 700; }
+.workflow-report-disclosure input,
+.workflow-report-disclosure textarea { width: 100%; border: 1px solid var(--line); border-radius: 8px; background: var(--surface); color: var(--text); padding: 10px 11px; font: inherit; resize: vertical; }
+.workflow-report-disclosure input:focus,
+.workflow-report-disclosure textarea:focus { outline: 2px solid var(--purple); outline-offset: 1px; }
 .workflow-review-list { display: grid; gap: 10px; margin-top: 14px; }
 .workflow-review-item { display: grid; gap: 9px; padding: 14px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-soft); }
 .workflow-review-item h4,

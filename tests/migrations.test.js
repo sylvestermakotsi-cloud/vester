@@ -75,7 +75,7 @@ test('applies platform migrations once and preserves relational constraints', as
     await applyMigrations(database, sourceMigrations)
     const versions = database.prepare('SELECT version FROM schema_migrations').all().map(({ version }) => version)
     const tables = database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('institutions', 'academic_courses', 'grading_schemes', 'institution_classes', 'institution_class_students', 'guardian_link_invitations', 'student_guardians', 'institution_online_classes', 'institution_online_class_attendance', 'timed_class_assessments', 'timed_class_attempts', 'chat_rooms', 'chat_room_members', 'chat_messages', 'chat_message_receipts', 'chat_attachments', 'chat_active_calls', 'chat_call_participants', 'chat_call_signals', 'monthly_bills', 'monthly_bill_students', 'class_reward_programs', 'institution_reward_settings', 'reward_periods', 'reward_evidence', 'reward_student_scores', 'class_reward_accounts', 'reward_ledger_entries', 'reward_contributions', 'reward_allocations', 'reward_appeals', 'class_reward_deposits', 'reward_payout_requests', 'reward_payout_allocations', 'tutor_generated_images', 'tutor_message_images', 'learner_activity_events', 'activity_ai_overviews', 'learning_assets', 'assignment_assets', 'portfolio_assets', 'portfolio_collaborators', 'class_cat_assets', 'user_ai_access_grants', 'teacher_lesson_plans', 'assignment_rubrics', 'assignment_ai_mark_drafts', 'teacher_class_curricula', 'assignment_submission_ocr', 'teacher_parent_messages', 'classroom_pulses', 'classroom_pulse_responses', 'teacher_growth_entries', 'teacher_shared_resources', 'teacher_shared_resource_versions', 'teacher_lab_assignments', 'ai_classroom_sessions', 'institution_campuses', 'institution_faculties', 'institution_departments', 'learner_question_attempts', 'learner_mastery_evidence', 'course_offering_staff', 'document_series', 'document_versions', 'institution_class_subject_teachers', 'institution_teacher_subscription_seats') ORDER BY name").all()
-    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060'])
+    assert.deepEqual(versions, ['001', '002', '003', '004', '005', '006', '007', '008', '009', '010', '011', '012', '013', '014', '015', '016', '017', '018', '019', '020', '021', '022', '023', '024', '025', '026', '027', '028', '029', '030', '031', '032', '033', '034', '035', '036', '037', '038', '039', '040', '041', '042', '043', '044', '045', '046', '047', '048', '049', '050', '051', '052', '053', '054', '055', '056', '057', '058', '059', '060', '061'])
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'task_sync_revisions'").get())
     assert.equal(database.prepare('SELECT COALESCE((SELECT revision FROM task_sync_revisions WHERE task_id = ?), 1) AS revision').get('existing-study-task').revision, 1)
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name = 'idx_platform_sync_user_recent'").get().count, 1)
@@ -179,12 +179,131 @@ test('applies platform migrations once and preserves relational constraints', as
     assert.equal(database.prepare("SELECT COUNT(*) AS count FROM sqlite_master WHERE type = 'index' AND name IN ('idx_attempts_expiration', 'idx_assignment_submissions_expiration')").get().count, 2)
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'whiteboard_pages'").get())
     assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'teacher_lab_assignment_id'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'practical_revision_id'))
+    assert.ok(database.prepare('PRAGMA table_info(laboratory_sessions)').all().some(({ name }) => name === 'completion_mode'))
+    assert.ok(database.prepare('PRAGMA table_info(teacher_lab_assignments)').all().some(({ name }) => name === 'practical_revision_id'))
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'institution_collaboration_requests'").get())
     assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'cross_institution_projects'").get())
     assert.ok(database.prepare("SELECT name FROM curricula WHERE code = 'KENYA-CBE'").get())
     assert.ok(database.prepare("SELECT title FROM curriculum_learning_outcomes WHERE code LIKE 'MAT-%' LIMIT 1").get())
     assert.ok(database.prepare("SELECT name FROM curriculum_competencies WHERE code = 'CRITICAL_THINKING'").get())
     assert.deepEqual(database.prepare("SELECT code FROM laboratory_definitions WHERE institution_id IS NULL ORDER BY code").all().map(({ code }) => code), ['biology', 'chemistry', 'electronics', 'engineering', 'mathematics', 'physics', 'programming', 'statistics'])
+    for (const table of [
+      'practical_catalogues', 'practical_sources', 'practical_activities', 'practical_revisions',
+      'practical_source_review_events', 'practical_revision_sources', 'practical_revision_curriculum_links', 'practical_review_events',
+      'laboratory_evidence_measurements', 'laboratory_reports', 'laboratory_report_reviews',
+    ]) {
+      assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?").get(table), `${table} should be created`)
+    }
+
+    database.prepare(`INSERT INTO practical_catalogues
+      (id, country_code, education_pathway, catalogue_code, title, created_by)
+      VALUES ('catalogue-test', 'KE', 'cbe', 'KE-CBE-TEST', 'Kenya CBE test catalogue', 'existing-task-owner')`).run()
+    database.prepare(`INSERT INTO practical_sources
+      (id, catalogue_id, source_kind, authority_name, document_title, source_reference, permission_status)
+      VALUES ('source-test', 'catalogue-test', 'platform_internal', 'Vester', 'Test simulator source',
+        'test fixture', 'not_applicable')`).run()
+    database.prepare(`INSERT INTO practical_source_review_events
+      (id, source_id, verification_status, permission_status, review_note)
+      VALUES ('source-review-test', 'source-test', 'verified', 'not_applicable', 'Internal test fixture')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE practical_source_review_events SET review_note = 'Edited' WHERE id = 'source-review-test'").run(),
+      /append-only/i,
+    )
+    assert.throws(
+      () => database.prepare("DELETE FROM practical_source_review_events WHERE id = 'source-review-test'").run(),
+      /append-only/i,
+    )
+    database.prepare(`INSERT INTO practical_activities
+      (id, catalogue_id, activity_code, classification, created_by)
+      VALUES ('activity-test', 'catalogue-test', 'TEST-001', 'supplementary', 'existing-task-owner')`).run()
+    database.prepare(`INSERT INTO practical_revisions
+      (id, activity_id, revision, title, subject_code, grade_or_programme, procedure_json, laboratory_definition_id, author_user_id)
+      VALUES ('revision-test', 'activity-test', 1, 'Test practical', 'CHEM', 'Grade 10', '[]',
+        'lab-chemistry-v1', 'existing-task-owner')`).run()
+    database.prepare(`INSERT INTO practical_revision_sources
+      (id, revision_id, source_id, page_reference, section_reference)
+      VALUES ('revision-source-test', 'revision-test', 'source-test', '1', 'Test section')`).run()
+    database.prepare("UPDATE practical_revisions SET status = 'published' WHERE id = 'revision-test'").run()
+    assert.throws(
+      () => database.prepare("UPDATE practical_revisions SET title = 'Changed after publication' WHERE id = 'revision-test'").run(),
+      /new draft revision/i,
+    )
+    assert.throws(
+      () => database.prepare("UPDATE practical_sources SET document_title = 'Changed source' WHERE id = 'source-test'").run(),
+      /new source record/i,
+    )
+    assert.throws(
+      () => database.prepare(`INSERT INTO practical_revision_sources
+        (id, revision_id, source_id) VALUES ('late-source-test', 'revision-test', 'source-test')`).run(),
+      /immutable/i,
+    )
+    database.prepare(`INSERT INTO practical_review_events
+      (id, revision_id, to_status, decision) VALUES ('review-event-test', 'revision-test', 'published', 'published')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE practical_review_events SET feedback = 'Edited' WHERE id = 'review-event-test'").run(),
+      /append-only/i,
+    )
+    assert.throws(
+      () => database.prepare("DELETE FROM practical_review_events WHERE id = 'review-event-test'").run(),
+      /append-only/i,
+    )
+
+    database.prepare(`INSERT INTO practical_revisions
+      (id, activity_id, revision, title, author_user_id)
+      VALUES ('revision-test-2', 'activity-test', 2, 'Second draft', 'existing-task-owner')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE practical_revisions SET status = 'published' WHERE id = 'revision-test-2'").run(),
+      /UNIQUE constraint failed/i,
+    )
+    assert.throws(
+      () => database.prepare(`INSERT INTO practical_revision_curriculum_links
+        (id, revision_id) VALUES ('invalid-curriculum-link-test', 'revision-test-2')`).run(),
+      /CHECK constraint failed/i,
+    )
+
+    database.prepare("UPDATE practical_catalogues SET status = 'published' WHERE id = 'catalogue-test'").run()
+    database.prepare(`INSERT INTO laboratory_sessions (id, user_id, laboratory_definition_id)
+      VALUES ('lab-session-test', 'existing-task-owner', 'lab-chemistry-v1')`).run()
+    database.prepare(`INSERT INTO laboratory_sessions (id, user_id, laboratory_definition_id)
+      VALUES ('lab-session-other-test', 'existing-task-owner', 'lab-chemistry-v1')`).run()
+    database.prepare(`INSERT INTO laboratory_measurements
+      (id, session_id, measurement_type, value_json) VALUES
+      ('measurement-test', 'lab-session-test', 'volume', '{"value":12.5}')`).run()
+    database.prepare(`INSERT INTO laboratory_measurements
+      (id, session_id, measurement_type, value_json) VALUES
+      ('measurement-other-test', 'lab-session-other-test', 'volume', '{"value":15}')`).run()
+    database.prepare(`INSERT INTO laboratory_evidence
+      (id, session_id, title) VALUES ('evidence-test', 'lab-session-test', 'Recorded observation')`).run()
+    database.prepare(`INSERT INTO laboratory_evidence_measurements
+      (evidence_id, measurement_id) VALUES ('evidence-test', 'measurement-test')`).run()
+    assert.throws(
+      () => database.prepare(`INSERT INTO laboratory_evidence_measurements
+        (evidence_id, measurement_id) VALUES ('evidence-test', 'measurement-other-test')`).run(),
+      /same laboratory session/i,
+    )
+    assert.throws(
+      () => database.prepare(`UPDATE laboratory_evidence_measurements SET measurement_id = 'measurement-other-test'
+        WHERE evidence_id = 'evidence-test' AND measurement_id = 'measurement-test'`).run(),
+      /same laboratory session/i,
+    )
+
+    database.prepare(`UPDATE laboratory_sessions SET practical_revision_id = 'revision-test' WHERE id = 'lab-session-test'`).run()
+    database.prepare(`INSERT INTO laboratory_reports
+      (id, session_id, user_id, practical_revision_id, version, report_json)
+      VALUES ('report-test', 'lab-session-test', 'existing-task-owner', 'revision-test', 1, '{"conclusion":"Observed"}')`).run()
+    database.prepare(`UPDATE laboratory_reports SET status = 'submitted' WHERE id = 'report-test'`).run()
+    assert.throws(
+      () => database.prepare(`UPDATE laboratory_reports SET report_json = '{"conclusion":"Changed"}' WHERE id = 'report-test'`).run(),
+      /new draft report version/i,
+    )
+    database.prepare(`INSERT INTO laboratory_report_reviews
+      (id, report_id, reviewer_user_id, decision, feedback)
+      VALUES ('report-review-test', 'report-test', 'existing-task-owner', 'needs_revision', 'Add the measurement units.')`).run()
+    assert.throws(
+      () => database.prepare("UPDATE laboratory_report_reviews SET feedback = 'Edited' WHERE id = 'report-review-test'").run(),
+      /append-only/i,
+    )
     assert.equal(database.prepare("SELECT setting_value FROM platform_settings WHERE setting_key = 'ai_access_mode'").get().setting_value, 'testing')
     assert.equal(database.prepare("SELECT email FROM users WHERE id = 'vester-ai'").get().email, 'vester-ai@system.local')
   } finally {

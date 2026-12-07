@@ -239,8 +239,9 @@ test('verified reward deposits, student award requests, and finance-approved pay
       'POST',
       { planId: 'plan-basic', teacherUserIds: [subjectTeacher.id], phoneNumber: '0712345678', idempotencyKey: seatPaymentKey },
     )
-    assert.equal(failedSeatCheckout.status, 201, await failedSeatCheckout.text())
-    const failedSeatPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get((await failedSeatCheckout.json()).payment.id)
+    const failedSeatCheckoutPayload = await failedSeatCheckout.json()
+    assert.equal(failedSeatCheckout.status, 201, JSON.stringify(failedSeatCheckoutPayload))
+    const failedSeatPayment = database.prepare('SELECT * FROM payments WHERE id = ?').get(failedSeatCheckoutPayload.payment.id)
     const failedSeatCallback = {
       Body: { stkCallback: { CheckoutRequestID: failedSeatPayment.provider_reference, ResultCode: 1, ResultDesc: 'Payment cancelled' } },
     }
@@ -258,8 +259,8 @@ test('verified reward deposits, student award requests, and finance-approved pay
       'POST',
       { planId: 'plan-basic', teacherUserIds: [teacher.id, subjectTeacher.id], phoneNumber: '0712345678', idempotencyKey: randomUUID() },
     )
-    assert.equal(paidSeatCheckout.status, 201, await paidSeatCheckout.text())
     const paidSeatCheckoutPayload = await paidSeatCheckout.json()
+    assert.equal(paidSeatCheckout.status, 201, JSON.stringify(paidSeatCheckoutPayload))
     assert.equal(paidSeatCheckoutPayload.seatCount, 2)
     assert.equal(paidSeatCheckoutPayload.totalAmountMinor, 20000)
     assert.equal(stkPayload.Amount, 200)
