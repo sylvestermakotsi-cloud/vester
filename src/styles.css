@@ -1303,17 +1303,12 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-focus-control input { width: 100%; accent-color: var(--purple); }
 .lab-microscope-note { display: flex; align-items: flex-start; gap: 7px; padding: 9px; border-radius: 8px; background: var(--purple-soft); color: var(--muted); font-size: 9px; line-height: 1.5; }
 .lab-microscope-note svg { flex: 0 0 auto; color: var(--purple-deep); }
-.lab-microscope-view { position: relative; display: grid; min-height: 250px; place-items: center; overflow: hidden; border: 1px solid #9dbbb9; border-radius: 12px; background: radial-gradient(ellipse at center, #f9fff9, #dcebe5); }
-.lab-slide-art { width: min(100%, 430px); transition: filter .2s ease; }
-.lab-slide-art svg { display: block; width: 100%; height: auto; }
-.lab-slide-onion rect { fill: #ccebdc; stroke: #529b78; stroke-width: 2; }
-.lab-slide-onion ellipse { fill: #755793; }
-.lab-slide-cheek ellipse { fill: #f2c3cd; stroke: #a95f79; stroke-width: 2; }
-.lab-slide-cheek circle { fill: #784b80; }
-.lab-slide-leaf ellipse { fill: #9fca8a; stroke: #54834d; stroke-width: 2; }
-.lab-slide-leaf circle { fill: #5b7f4e; }
-.lab-slide-pond ellipse, .lab-slide-pond circle { fill: #80cee0; stroke: #34849d; stroke-width: 2; }
-.lab-slide-pond circle:nth-of-type(even) { fill: #ae8bd4; }
+.lab-microscope-view { position: relative; display: grid; min-height: 300px; place-items: stretch; overflow: hidden; border: 1px solid #9dbbb9; border-radius: 12px; background: radial-gradient(ellipse at center, #f9fff9, #dcebe5); }
+.lab-biology-3d { display: grid; width: 100%; min-width: 0; }
+.lab-biology-3d-heading { display: flex; min-height: 34px; align-items: center; justify-content: space-between; gap: 8px; border-bottom: 1px solid #d5e0df; padding: 5px 9px; color: var(--muted); font-size: 9px; }
+.lab-biology-3d-heading label { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.lab-biology-3d-heading select { border: 1px solid var(--line); border-radius: 5px; padding: 3px 5px; background: var(--surface); color: var(--text); font: inherit; }
+.lab-biology-3d canvas { touch-action: none; }
 .lab-microscope-stamp, .lab-microscope-field { position: absolute; padding: 5px 8px; border: 1px solid #d6e5e2; border-radius: 7px; background: #ffffffdc; color: #37504b; font-size: 9px; font-weight: 700; }
 .lab-microscope-stamp { top: 9px; left: 9px; }
 .lab-microscope-field { right: 9px; bottom: 9px; }
@@ -1321,6 +1316,8 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-microscope-readings div { display: grid; gap: 4px; min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface-soft); }
 .lab-microscope-readings span { color: var(--muted); font-size: 9px; }
 .lab-microscope-readings strong { color: var(--text-strong); font-size: 10px; }
+.lab-microscope-selection { grid-column: 1 / -1; margin: 0; border-left: 3px solid var(--purple); padding: 8px 10px; background: var(--purple-soft); color: var(--muted); font-size: 10px; }
+.lab-microscope-selection strong { color: var(--text-strong); }
 .lab-microscope-disclaimer { grid-column: 1 / -1; margin: 0; color: var(--muted); font-size: 9px; line-height: 1.45; }
 .lab-notebook { margin-top: 12px; padding: 18px; border-top: 3px solid #56a589; }
 .lab-notebook-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 13px; }

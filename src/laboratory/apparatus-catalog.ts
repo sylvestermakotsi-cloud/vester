@@ -1,7 +1,7 @@
 export type ApparatusMetadata = {
   id: string
   name: string
-  subject: 'chemistry' | 'physics' | 'electronics'
+  subject: 'chemistry' | 'physics' | 'electronics' | 'biology'
   purpose: string
   principle: string
   operation: string
@@ -235,5 +235,23 @@ export const apparatusCatalog: Record<string, ApparatusMetadata> = {
     safety: 'Keep the base stable and avoid overloading physical stands.',
     calibration: 'Check level, alignment, and the position scale before measurement.',
     practicals: ['Optics bench', 'Motion experiments'],
+  },
+  microscope: {
+    id: 'microscope', name: 'Compound light microscope', subject: 'biology',
+    purpose: 'Magnifies a prepared specimen so its visible structures can be examined.',
+    principle: 'The objective forms a magnified image that the eyepiece enlarges; increasing magnification reduces the field of view.',
+    operation: 'Secure the slide on the stage, begin with a low-power objective, centre the specimen, and use fine focus at higher magnification.',
+    safety: 'Carry physical microscopes by the arm and base, handle slides carefully, and follow specimen hygiene guidance.',
+    calibration: 'Check the illumination, focus, objective markings, and stage scale; field-of-view values are modelled from the eyepiece field number.',
+    practicals: ['Plant and animal cell observation', 'Stomata observation', 'Microscope use'],
+  },
+  'microscope-slide': {
+    id: 'microscope-slide', name: 'Prepared microscope slide', subject: 'biology',
+    purpose: 'Holds a specimen flat and in a defined position for observation.',
+    principle: 'A thin, mounted specimen allows transmitted light to reveal selected structures.',
+    operation: 'Place the slide on the stage, secure it, and centre the area to observe.',
+    safety: 'Handle real glass slides by their edges and follow appropriate specimen hygiene procedures.',
+    calibration: 'Confirm slide orientation and use a stage scale or known reference when estimating dimensions.',
+    practicals: ['Plant and animal cell observation', 'Stomata observation'],
   },
 }

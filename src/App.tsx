@@ -13,7 +13,9 @@ import { readOfflineRecord, writeOfflineRecord } from './offline-store'
 import { VisualResourceBrowser, type VisualResource } from './VisualResourceBrowser'
 import { DailyMotivation } from './DailyMotivation'
 import ExperimentDesigner from './laboratory/ExperimentDesigner'
+import ApparatusInspector from './laboratory/ApparatusInspector'
 import { buildInstructorContext } from './laboratory/instructor-context'
+import { calculateMicroscopeFieldOfView, type MicroscopeMagnification } from './laboratory/biology/biology-model'
 import {
   circuitConnectionStatus,
   createCircuitConnection,
@@ -60,6 +62,7 @@ const AiClassroomPage = lazy(async () => {
 })
 const Chemistry3DLab = lazy(() => import('./laboratory/chemistry/Chemistry3DLab'))
 const SharedApparatus3D = lazy(() => import('./laboratory/SharedApparatus3D'))
+const BiologyMicroscope3D = lazy(() => import('./laboratory/biology/BiologyMicroscope3D'))
 const VirtualWhiteboard = lazy(async () => {
   const module = await import('./VirtualWhiteboard')
   return { default: module.VirtualWhiteboard }
@@ -8270,66 +8273,51 @@ function BiologyLaboratory() {
 }
 
 function MicroscopePractical() {
-  const specimens = [
+  const specimens: Array<{ id: 'onion' | 'cheek' | 'leaf' | 'pond'; name: string; label: string; structures: string; colour: string }> = [
     { id: 'onion', name: 'Onion epidermis', label: 'Plant epidermal cells', structures: 'Cell walls and nuclei', colour: '#b7e5d0' },
     { id: 'cheek', name: 'Cheek cells', label: 'Animal epithelial cells', structures: 'Cell membranes, cytoplasm and nuclei', colour: '#f0b3c2' },
     { id: 'leaf', name: 'Leaf surface', label: 'Stomata and guard cells', structures: 'Guard cells around stomatal pores', colour: '#9bc99d' },
     { id: 'pond', name: 'Pond-water sample', label: 'Illustrative microorganisms', structures: 'Different forms and relative sizes', colour: '#8ec7df' },
   ]
-  const [specimenId, setSpecimenId] = useState('onion')
-  const [magnification, setMagnification] = useState(100)
+  const [specimenId, setSpecimenId] = useState<(typeof specimens)[number]['id']>('onion')
+  const [magnification, setMagnification] = useState<MicroscopeMagnification>(100)
   const [focus, setFocus] = useState(80)
+  const [selectedFeature, setSelectedFeature] = useState('')
   useLaboratorySnapshot('biology', () => ({ specimenId, magnification, focus }), (snapshot) => {
-    if (typeof snapshot.specimenId === 'string') setSpecimenId(snapshot.specimenId)
-    if (typeof snapshot.magnification === 'number') setMagnification(snapshot.magnification)
-    if (typeof snapshot.focus === 'number') setFocus(snapshot.focus)
+    if (snapshot.specimenId === 'onion' || snapshot.specimenId === 'cheek' || snapshot.specimenId === 'leaf' || snapshot.specimenId === 'pond') setSpecimenId(snapshot.specimenId)
+    if (snapshot.magnification === 40 || snapshot.magnification === 100 || snapshot.magnification === 400) setMagnification(snapshot.magnification)
+    if (typeof snapshot.focus === 'number' && Number.isFinite(snapshot.focus)) setFocus(Math.max(0, Math.min(100, snapshot.focus)))
   })
   const specimen = specimens.find((item) => item.id === specimenId) || specimens[0]
   const cellCount = specimenId === 'leaf' ? magnification === 400 ? 3 : 6 : specimenId === 'pond' ? magnification === 400 ? 4 : 9 : magnification === 400 ? 4 : magnification === 100 ? 9 : 16
-  const blur = Math.max(0, (70 - focus) / 18)
+  const fieldOfView = calculateMicroscopeFieldOfView(magnification)
   return <div className="lab-microscope">
     <div className="lab-microscope-controls">
-      <label className="lab-text-field"><span>Prepared slide</span><select value={specimenId} onChange={(event) => setSpecimenId(event.target.value)}>{specimens.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
-      <div className="lab-magnification" aria-label="Objective lens magnification"><span>Objective lens</span>{[40, 100, 400].map((value) => <button key={value} type="button" aria-pressed={magnification === value} onClick={() => setMagnification(value)}>{value}×</button>)}</div>
+      <label className="lab-text-field"><span>Prepared slide</span><select value={specimenId} onChange={(event) => {
+        const next = specimens.find((item) => item.id === event.target.value)
+        if (next) setSpecimenId(next.id)
+      }}>{specimens.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+      <div className="lab-magnification" aria-label="Total microscope magnification"><span>Total magnification</span>{([40, 100, 400] as MicroscopeMagnification[]).map((value) => <button key={value} type="button" aria-pressed={magnification === value} onClick={() => setMagnification(value)}>{value}×</button>)}</div>
       <label className="lab-focus-control"><span>Fine focus <strong>{focus}%</strong></span><input type="range" min="0" max="100" value={focus} onChange={(event) => setFocus(Number(event.target.value))} /></label>
-      <div className="lab-microscope-note"><Microscope size={17} /><span>Use the focus control to sharpen the sample. Higher magnification shows fewer cells in the field of view.</span></div>
+      <div className="lab-microscope-note"><Microscope size={17} /><span>Use the focus control to improve specimen contrast. Higher magnification shows fewer modeled structures in the field of view.</span></div>
     </div>
     <div className="lab-microscope-view">
-      <div className={`lab-slide-art lab-slide-${specimenId}`} style={{ filter: `blur(${blur}px)` }}>
-        <svg viewBox="0 0 360 250" role="img" aria-label={`${specimen.label} microscope illustration at ${magnification} times magnification`}>
-          {specimenId === 'onion' && Array.from({ length: cellCount }, (_, index) => {
-            const columns = magnification === 400 ? 2 : magnification === 100 ? 3 : 4
-            const cellW = 340 / columns
-            const rows = Math.ceil(cellCount / columns)
-            const cellH = 230 / rows
-            const x = 10 + (index % columns) * cellW
-            const y = 10 + Math.floor(index / columns) * cellH
-            return <g key={index}><rect x={x} y={y} width={cellW - 3} height={cellH - 3} rx="8" /><ellipse cx={x + cellW * .63} cy={y + cellH * .53} rx="5" ry="7" /></g>
-          })}
-          {specimenId === 'cheek' && Array.from({ length: cellCount }, (_, index) => {
-            const x = 25 + ((index * 67) % 310)
-            const y = 30 + ((index * 83) % 190)
-            return <g key={index}><ellipse cx={x} cy={y} rx={27 + index % 4 * 3} ry={19 + index % 3 * 3} /><circle cx={x + 4} cy={y - 2} r="5" /></g>
-          })}
-          {specimenId === 'leaf' && Array.from({ length: cellCount }, (_, index) => {
-            const x = 60 + (index % 2) * 145
-            const y = 45 + Math.floor(index / 2) * 90
-            return <g key={index}><ellipse cx={x - 11} cy={y} rx="12" ry="28" transform={`rotate(28 ${x - 11} ${y})`} /><ellipse cx={x + 11} cy={y} rx="12" ry="28" transform={`rotate(-28 ${x + 11} ${y})`} /><circle cx={x} cy={y} r="4" /></g>
-          })}
-          {specimenId === 'pond' && Array.from({ length: cellCount }, (_, index) => {
-            const x = 35 + ((index * 73) % 290)
-            const y = 30 + ((index * 59) % 190)
-            return index % 3 === 0
-              ? <g key={index}><ellipse cx={x} cy={y} rx="22" ry="8" transform={`rotate(${index * 19} ${x} ${y})`} /><circle cx={x - 8} cy={y} r="2" /><circle cx={x + 8} cy={y} r="2" /></g>
-              : <g key={index}><circle cx={x} cy={y} r={8 + index % 4} /><circle cx={x + 2} cy={y - 1} r="2" /></g>
-          })}
-        </svg>
-      </div>
+      <Suspense fallback={<LazyPageFallback label="Loading the 3D microscope…" />}>
+        <BiologyMicroscope3D
+          specimen={specimenId}
+          magnification={magnification}
+          count={cellCount}
+          focus={focus}
+          onFeatureSelect={setSelectedFeature}
+        />
+      </Suspense>
       <span className="lab-microscope-stamp">{magnification}× · {specimen.label}</span>
-      <span className="lab-microscope-field">Estimated field: {magnification === 40 ? '4.5' : magnification === 100 ? '1.8' : '0.45'} mm</span>
+      <span className="lab-microscope-field">Modeled field: {fieldOfView.toFixed(2)} mm</span>
     </div>
-    <div className="lab-microscope-readings"><div><span>Sample</span><strong>{specimen.name}</strong></div><div><span>Structures to identify</span><strong>{specimen.structures}</strong></div><div><span>Illustrated field</span><strong>~{cellCount} visible structures</strong></div></div>
-    <p className="lab-microscope-disclaimer">Illustrative teaching diagrams, not clinical or diagnostic images. Real specimen preparation, staining and microscopy require appropriate supervision and hygiene.</p>
+    <div className="lab-microscope-readings"><div><span>Sample</span><strong>{specimen.name}</strong></div><div><span>Structures to identify</span><strong>{specimen.structures}</strong></div><div><span>Modeled structures</span><strong>~{cellCount} visible objects</strong></div></div>
+    {selectedFeature && <p className="lab-microscope-selection" role="status">Selected 3D feature: <strong>{selectedFeature}</strong></p>}
+    <ApparatusInspector id="microscope" />
+    <p className="lab-microscope-disclaimer">Specimen objects are schematic 3D teaching models, not captured microscopy images or diagnostic data. Field-of-view values use an 18 mm eyepiece field number; visible object counts are illustrative.</p>
   </div>
 }
 
