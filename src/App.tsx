@@ -7128,7 +7128,10 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
           <div className="workflow-card-heading"><div><span className="eyebrow">{practical.classification.replaceAll('_', ' ')}{practical.subject_name ? ` · ${practical.subject_name}` : ''}{practical.grade_or_programme ? ` · ${practical.grade_or_programme}` : ''}</span><h3>{practical.title}</h3></div></div>
           {practical.summary && <p>{practical.summary}</p>}
           {practical.topic && <small>{practical.topic}</small>}
-          <Button variant="secondary" onClick={() => void openCataloguePractical(practical.revision_id)}>View procedure <ArrowRight size={14} /></Button>
+          <div className="lab-catalogue-actions">
+            <Button variant="secondary" onClick={() => void openCataloguePractical(practical.revision_id)}>View procedure <ArrowRight size={14} /></Button>
+            <Button onClick={() => openCatalogueInWorkspace(practical)}>Open in simulator <FlaskConical size={14} /></Button>
+          </div>
           {selectedCataloguePractical?.id === practical.revision_id && <div className="workflow-review-list">
             {selectedCataloguePractical.objectives.length > 0 && <><strong>Objectives</strong><ul className="workflow-procedure">{selectedCataloguePractical.objectives.map((item, index) => <li key={`${practical.revision_id}-objective-${index}`}>{item}</li>)}</ul></>}
             {selectedCataloguePractical.apparatus.length > 0 && <p><strong>Apparatus:</strong> {selectedCataloguePractical.apparatus.join(', ')}</p>}
@@ -8011,6 +8014,9 @@ function PhysicsLaboratory() {
   const [friction, setFriction] = useState(0.2)
   const [focalLength, setFocalLength] = useState(20)
   const [objectDistance, setObjectDistance] = useState(50)
+  useEffect(() => {
+    setObjectDistance((distance) => Math.max(focalLength + 1, distance))
+  }, [focalLength])
   useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running, activity, mass, force, friction, focalLength, objectDistance }), (snapshot) => {
     if (typeof snapshot.speed === 'number') setSpeed(snapshot.speed)
     if (typeof snapshot.angle === 'number') setAngle(snapshot.angle)
