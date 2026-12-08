@@ -28,6 +28,19 @@ export function calculateCircuit(topology: CircuitTopology, voltage: number, res
   return calculateParallelCircuit(voltage, [resistance, secondResistance])
 }
 
+export function measureCircuit(
+  circuit: { equivalentResistance: number; current: number; power: number },
+  switchClosed: boolean,
+  returnLeadDisconnected = false,
+) {
+  const conducting = switchClosed && !returnLeadDisconnected
+  return {
+    equivalentResistance: circuit.equivalentResistance,
+    current: conducting ? circuit.current : 0,
+    power: conducting ? circuit.power : 0,
+  }
+}
+
 export function calculateProjectile(speed: number, angleDegrees: number, gravity = 9.81) {
   finitePositive(speed, 'Speed')
   if (!Number.isFinite(angleDegrees) || angleDegrees <= 0 || angleDegrees >= 90) {

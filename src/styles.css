@@ -982,6 +982,16 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-3d-apparatus-controls button { display: inline-flex; min-height: 27px; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 6px; padding: 4px 7px; background: var(--surface); color: var(--text); font-size: 9px; cursor: pointer; }
 .lab-3d-apparatus-controls button:disabled { cursor: not-allowed; opacity: .5; }
 .lab-3d-apparatus-controls .lab-3d-placement-feedback { margin-left: auto; color: var(--success, #32845e); }
+.lab-3d-apparatus-controls button[aria-pressed="true"] { border-color: var(--purple); background: var(--purple-soft); color: var(--purple); }
+.lab-circuit-builder { border-top: 1px solid var(--line); }
+.lab-circuit-wire-feedback, .lab-circuit-wire-instructions, .lab-circuit-wiring-status { margin: 0; padding: 7px 10px; color: var(--muted); font-size: 10px; line-height: 1.5; }
+.lab-circuit-wire-feedback { color: var(--text-strong); }
+.lab-circuit-connections { display: grid; grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); gap: 5px 12px; margin: 0; padding: 4px 10px 10px; list-style: none; }
+.lab-circuit-connections li { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 9px; }
+.lab-circuit-connections li span { overflow-wrap: anywhere; }
+.lab-circuit-connections button { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 5px; padding: 3px 6px; background: var(--surface); color: var(--text); font-size: 9px; cursor: pointer; }
+.lab-circuit-wiring-status { border-top: 1px solid var(--line); color: var(--muted); }
+.lab-3d-terminal-label { display: inline-block; border: 1px solid #d5a044; border-radius: 5px; padding: 3px 5px; background: #fff8e9; color: #543c15; font: 700 8px/1.2 'Segoe UI', sans-serif; white-space: nowrap; }
 .lab-3d-fallback { display: grid; min-height: 280px; place-items: center; padding: 22px; color: var(--muted); font-size: 12px; text-align: center; }
 .lab-3d-apparatus canvas { touch-action: none; }
 .lab-apparatus-inspector { display: grid; gap: 8px; margin: 0 10px 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--surface); }
@@ -1146,6 +1156,8 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .lab-3d-apparatus-heading { align-items: flex-start; flex-direction: column; }
   .lab-3d-apparatus-heading label { align-self: flex-start; }
   .lab-3d-apparatus-controls .lab-3d-placement-feedback { width: 100%; margin-left: 0; }
+  .lab-troubleshooting-heading { align-items: flex-start; flex-direction: column; }
+  .lab-troubleshooting-heading button { width: 100%; justify-content: center; }
 }
 @media (max-width: 540px) {
   .lab-apparatus-inspector dl { grid-template-columns: minmax(0, 1fr); }
@@ -1153,6 +1165,8 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .lab-experiment-hypothesis, .lab-experiment-controls { grid-column: auto; }
   .lab-experiment-actions { align-items: stretch; flex-direction: column; }
   .lab-experiment-actions > button { justify-content: center; }
+  .lab-troubleshooting-form { align-items: stretch; flex-direction: column; }
+  .lab-troubleshooting-form > button, .lab-troubleshooting-result > button { width: 100%; justify-content: center; }
 }
 @media (max-width: 1180px) {
   .lab-workspace-body { grid-template-columns: 180px minmax(0, 1fr) 240px; }
@@ -1186,8 +1200,20 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-svg-small { fill: var(--muted); font: 700 8px 'DM Sans', sans-serif; }
 .lab-svg-battery { stroke: #b94a59; stroke-linecap: round; stroke-width: 3; }
 .lab-svg-switch-node { fill: #4780cc; stroke: var(--surface); stroke-width: 1.5; }
+.lab-svg-open-terminal { fill: #d65b54; stroke: var(--surface); stroke-width: 1.5; }
 .lab-svg-meter { fill: var(--surface); stroke: #46856d; stroke-width: 2; }
 .lab-svg-meter-text { fill: #34745c; font: 800 12px 'DM Sans', sans-serif; }
+.lab-troubleshooting { display: grid; gap: 12px; margin: 12px 0; padding: 16px; }
+.lab-troubleshooting-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lab-troubleshooting-heading h2 { margin: 4px 0 0; color: var(--text-strong); font-size: 15px; }
+.lab-troubleshooting > p, .lab-troubleshooting-result p { margin: 0; color: var(--muted); font-size: 11px; line-height: 1.55; }
+.lab-troubleshooting-symptom { border-left: 3px solid #d69a42; padding: 8px 10px; background: var(--surface-soft); }
+.lab-troubleshooting-symptom strong { color: var(--text-strong); }
+.lab-troubleshooting-form { display: flex; align-items: flex-end; gap: 10px; }
+.lab-troubleshooting-form .lab-text-field { flex: 1; }
+.lab-troubleshooting-attempts { font-size: 10px !important; }
+.lab-troubleshooting-result { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.lab-troubleshooting-result > p { flex: 1 1 240px; }
 .lab-projectile-scene, .lab-math-plot { margin: 12px 0; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; background: var(--surface-soft); }
 .lab-projectile-scene svg, .lab-math-plot svg { display: block; width: 100%; height: auto; max-height: 250px; }
 .lab-projectile-scene svg line, .lab-math-plot svg line { stroke: var(--line-strong); stroke-width: 1; }

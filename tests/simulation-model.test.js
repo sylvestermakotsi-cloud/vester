@@ -2,6 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
   calculateCircuit,
+  measureCircuit,
   calculateProjectile,
   calculateQuadratic,
   calculateVoltageDivider,
@@ -19,6 +20,17 @@ test('calculates series and parallel circuit readings', () => {
   assert.equal(parallel.equivalentResistance, 3)
   assert.equal(parallel.current, 4)
   assert.equal(parallel.power, 48)
+})
+
+test('open-circuit faults suppress current until the return lead is restored', () => {
+  const circuit = calculateCircuit('single', 12, 4, 6)
+  assert.deepEqual(measureCircuit(circuit, true, true), {
+    equivalentResistance: 4,
+    current: 0,
+    power: 0,
+  })
+  assert.deepEqual(measureCircuit(circuit, true, false), circuit)
+  assert.equal(measureCircuit(circuit, false, false).current, 0)
 })
 
 test('calculates projectile range, height and flight time', () => {

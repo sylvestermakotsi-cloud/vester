@@ -15,12 +15,22 @@ import { DailyMotivation } from './DailyMotivation'
 import ExperimentDesigner from './laboratory/ExperimentDesigner'
 import { buildInstructorContext } from './laboratory/instructor-context'
 import {
+  circuitConnectionStatus,
+  createCircuitConnection,
+  createPresetCircuitConnections,
+  isCircuitConnectionList,
+  labelCircuitTerminal,
+  type CircuitConnection,
+  type CircuitTerminalId,
+} from './laboratory/circuit-connections'
+import {
   calculateCircuit,
   calculateProjectile,
   calculateQuadratic,
   calculateVoltageDivider,
   calculateStatistics,
   calculatePunnett,
+  measureCircuit,
   type CircuitTopology,
 } from './laboratory/simulation-model'
 import type { ApparatusLayout } from './laboratory/SharedApparatus3D'
@@ -7296,7 +7306,18 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
           <div className="lab-workspace-canvas-heading"><div><span className="eyebrow">INTERACTIVE EXPERIMENT CANVAS</span><h2>{activeLab.title} · {lab === 'electronics' ? 'Electricity' : activeLab.description}</h2></div><span className="lab-live-reading">LIVE</span></div>
           {selectedEquipment && <div className="lab-selected-component" role="status"><Check size={13} /> Added to workspace: <strong>{selectedEquipment}</strong><button type="button" onClick={() => setSelectedEquipment('')} aria-label="Clear selected component"><X size={13} /></button></div>}
           <div id="lab-simulator" className="lab-workspace-simulator">
-            {lab === 'electronics' && <ElectronicsLaboratory onSaveReport={(entry) => saveExperimentNotebookReport('electronics', entry)} />}
+            {lab === 'electronics' && <ElectronicsLaboratory
+              onSaveReport={(entry) => saveExperimentNotebookReport('electronics', entry)}
+              assistanceDisabled={Boolean(
+                (assignedLab === 'electronics'
+                  && (assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam'))
+                || (() => {
+                  const session = activeSessions.current.get('electronics')
+                  return session && ['in_progress', 'paused'].includes(session.status)
+                    && (session.exam_restricted || session.assistance_mode === 'controlled_exam')
+                })(),
+              )}
+            />}
             {lab === 'programming' && <ProgrammingLaboratory />}
             {lab === 'statistics' && <StatisticsLaboratory />}
             {lab === 'chemistry' && <>
@@ -7633,18 +7654,27 @@ function LaboratoryNotebook({ lab, userId, serverEntries, syncError, onSyncEntry
   </section>
 }
 
-function CircuitDiagram({ voltage, resistance, secondResistance, topology, switchClosed, current }: {
-  voltage: number; resistance: number; secondResistance: number; topology: 'single' | 'series' | 'parallel'; switchClosed: boolean; current: number
+type CircuitDiagnosticAttempt = { choice: string; correct: boolean }
+const circuitDiagnosisOptions = [
+  { id: 'open-return', label: 'A return connection is open.' },
+  { id: 'switch-open', label: 'The switch is open.' },
+  { id: 'resistance-too-high', label: 'The resistance setting is too high.' },
+]
+
+function CircuitDiagram({ voltage, resistance, secondResistance, topology, switchClosed, current, returnLeadDisconnected = false }: {
+  voltage: number; resistance: number; secondResistance: number; topology: 'single' | 'series' | 'parallel'; switchClosed: boolean; current: number; returnLeadDisconnected?: boolean
 }) {
   const switchWire = switchClosed ? 'M330 60h24' : 'M330 60l21-12'
   return <div className="lab-circuit">
-    <svg viewBox="0 0 430 170" role="img" aria-label={`${topology} circuit, ${voltage} volt source, ammeter reads ${current.toFixed(3)} amperes`}>
+    <svg viewBox="0 0 430 170" role="img" aria-label={`${topology} circuit, ${voltage} volt source, ammeter reads ${current.toFixed(3)} amperes${returnLeadDisconnected ? ', visible gap in the return path' : ''}`}>
       <path className="lab-svg-wire" d={`M55 60H${topology === 'parallel' ? 115 : topology === 'series' ? 105 : 150} ${topology === 'single' ? 'H150' : ''}`} />
       {topology === 'single' && <><rect className="lab-svg-resistor" x="150" y="46" width="64" height="28" rx="4" /><text className="lab-svg-label" x="182" y="64" textAnchor="middle">{resistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M214 60H306" /></>}
       {topology === 'series' && <><rect className="lab-svg-resistor" x="105" y="46" width="62" height="28" rx="4" /><text className="lab-svg-label" x="136" y="64" textAnchor="middle">{resistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M167 60H205" /><rect className="lab-svg-resistor" x="205" y="46" width="62" height="28" rx="4" /><text className="lab-svg-label" x="236" y="64" textAnchor="middle">{secondResistance.toFixed(1)} Ω</text><path className="lab-svg-wire" d="M267 60H306" /></>}
       {topology === 'parallel' && <><path className="lab-svg-wire" d="M115 60H330M115 60V130M115 130H390V60M190 60V78M190 112V130M260 60V78M260 112V130" /><rect className="lab-svg-resistor lab-svg-resistor-vertical" x="172" y="78" width="36" height="34" rx="4" /><text className="lab-svg-label" x="190" y="99" textAnchor="middle">{resistance.toFixed(1)}Ω</text><rect className="lab-svg-resistor lab-svg-resistor-vertical" x="242" y="78" width="36" height="34" rx="4" /><text className="lab-svg-label" x="260" y="99" textAnchor="middle">{secondResistance.toFixed(1)}Ω</text></>}
       <path className="lab-svg-wire" d={`${topology === 'parallel' ? '' : 'M306 60H330'}${switchWire}M354 60H390V130`} />
-      <path className="lab-svg-wire" d="M390 130H55V92M55 60V70" />
+      {returnLeadDisconnected
+        ? <><path className="lab-svg-wire" d="M390 130H235" /><path className="lab-svg-wire" d="M220 130H55V92M55 60V70" /><circle className="lab-svg-open-terminal" cx="235" cy="130" r="3" /><circle className="lab-svg-open-terminal" cx="220" cy="130" r="3" /></>
+        : <path className="lab-svg-wire" d="M390 130H55V92M55 60V70" />}
       <line className="lab-svg-battery" x1="42" y1="72" x2="68" y2="72" /><line className="lab-svg-battery" x1="48" y1="90" x2="62" y2="90" />
       <text className="lab-svg-label" x="20" y="112">{voltage.toFixed(1)} V</text>
       <circle className="lab-svg-switch-node" cx="330" cy="60" r="3" /><circle className="lab-svg-switch-node" cx="354" cy="60" r="3" />
@@ -7655,7 +7685,57 @@ function CircuitDiagram({ voltage, resistance, secondResistance, topology, switc
   </div>
 }
 
-function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNotebookEntry) => Promise<void> }) {
+function CircuitTroubleshootingPanel({ active, diagnosis, onDiagnosisChange, attempts, diagnosed, repaired, current, switchClosed, feedback, error, saving, saved, restricted, onStart, onSubmit, onRepair, onSave }: {
+  active: boolean
+  diagnosis: string
+  onDiagnosisChange: (value: string) => void
+  attempts: CircuitDiagnosticAttempt[]
+  diagnosed: boolean
+  repaired: boolean
+  current: number
+  switchClosed: boolean
+  feedback: string
+  error: string
+  saving: boolean
+  saved: boolean
+  restricted: boolean
+  onStart: () => void
+  onSubmit: (event: FormEvent) => void
+  onRepair: () => void
+  onSave: () => void
+}) {
+  const incorrectCount = attempts.filter((attempt) => !attempt.correct).length
+  return <section className="lab-troubleshooting panel" aria-labelledby="circuit-troubleshooting-title">
+    <div className="lab-troubleshooting-heading">
+      <div><span className="eyebrow">DIAGNOSE · TEST · REPAIR</span><h2 id="circuit-troubleshooting-title">Circuit troubleshooting</h2></div>
+      <Button type="button" variant="secondary" onClick={onStart} disabled={restricted}>{active ? 'Restart challenge' : 'Start fault challenge'} <RotateCcw size={14} /></Button>
+    </div>
+    {restricted
+      ? <p>Fault challenges and guided hints are unavailable during a controlled examination.</p>
+      : !active
+      ? <p>Investigate a controlled circuit fault. Your voltage, resistance and topology settings are preserved, and the completed diagnostic can be saved as simulated notebook evidence.</p>
+      : <>
+          <p className="lab-troubleshooting-symptom">{switchClosed ? 'The switch is closed, but' : 'The switch is open, and'} the ammeter reads <strong>{current.toFixed(3)} A</strong>. Inspect both circuit views, select a diagnosis, then test your repair.</p>
+          <form className="lab-troubleshooting-form" onSubmit={onSubmit}>
+            <label className="lab-text-field"><span>What best explains the evidence?</span><select value={diagnosis} onChange={(event) => onDiagnosisChange(event.target.value)} disabled={diagnosed || repaired}><option value="">Select a diagnosis</option>{circuitDiagnosisOptions.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}</select></label>
+            <Button type="submit" disabled={!diagnosis || diagnosed || repaired}>Check diagnosis <Check size={14} /></Button>
+          </form>
+          {diagnosed && !repaired && <Button type="button" onClick={onRepair}>Reconnect the return lead <Zap size={14} /></Button>}
+          {repaired && <div className="lab-troubleshooting-result">
+            <p>Return path restored. The live ammeter now reads <strong>{current.toFixed(3)} A</strong>{!switchClosed ? ' after closing the switch.' : '.'}</p>
+            <Button type="button" variant="secondary" onClick={onSave} disabled={!switchClosed || current <= 0 || saving || saved}>{saving ? 'Saving evidence…' : saved ? 'Evidence saved' : 'Save diagnostic evidence to notebook'} <Save size={14} /></Button>
+          </div>}
+          {attempts.length > 0 && <p className="lab-troubleshooting-attempts" aria-label="Diagnostic attempt summary">Responses recorded: {attempts.length} · Reconsidered: {incorrectCount}</p>}
+          {feedback && <p className="lab-guide-status" role="status">{feedback}</p>}
+          {error && <p className="lab-inline-error" role="alert">{error}</p>}
+        </>}
+  </section>
+}
+
+function ElectronicsLaboratory({ onSaveReport, assistanceDisabled }: {
+  onSaveReport: (entry: LabNotebookEntry) => Promise<void>
+  assistanceDisabled: boolean
+}) {
   const [voltage, setVoltage] = useState(12)
   const [resistance, setResistance] = useState(4)
   const [secondResistance, setSecondResistance] = useState(6)
@@ -7667,20 +7747,83 @@ function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNote
   const [circuitError, setCircuitError] = useState('')
   const [placedComponents, setPlacedComponents] = useState<string[]>([])
   const [apparatusLayout, setApparatusLayout] = useState<ApparatusLayout>()
+  const [connections, setConnections] = useState<CircuitConnection[]>(() => createPresetCircuitConnections('single'))
+  const [troubleshootingActive, setTroubleshootingActive] = useState(false)
+  const [diagnosis, setDiagnosis] = useState('')
+  const [diagnosticAttempts, setDiagnosticAttempts] = useState<CircuitDiagnosticAttempt[]>([])
+  const [faultDiagnosed, setFaultDiagnosed] = useState(false)
+  const [faultRepaired, setFaultRepaired] = useState(false)
+  const [diagnosticFeedback, setDiagnosticFeedback] = useState('')
+  const [diagnosticError, setDiagnosticError] = useState('')
+  const [diagnosticReportId, setDiagnosticReportId] = useState('')
+  const [diagnosticReportSaved, setDiagnosticReportSaved] = useState(false)
+  const [diagnosticSaving, setDiagnosticSaving] = useState(false)
   useLaboratorySnapshot('electronics', () => ({
-    voltage, resistance, secondResistance, topology, switchClosed, apparatusLayout,
+    voltage, resistance, secondResistance, topology, switchClosed, apparatusLayout, connections,
+    troubleshootingActive, diagnosis, diagnosticAttempts, faultDiagnosed, faultRepaired,
+    diagnosticReportId, diagnosticReportSaved,
   }), (snapshot) => {
     if (typeof snapshot.voltage === 'number') setVoltage(snapshot.voltage)
     if (typeof snapshot.resistance === 'number') setResistance(snapshot.resistance)
     if (typeof snapshot.secondResistance === 'number') setSecondResistance(snapshot.secondResistance)
-    if (snapshot.topology === 'single' || snapshot.topology === 'series' || snapshot.topology === 'parallel') setTopology(snapshot.topology)
+    const restoredTopology = snapshot.topology === 'single' || snapshot.topology === 'series' || snapshot.topology === 'parallel'
+      ? snapshot.topology
+      : 'single'
+    if (snapshot.topology === 'single' || snapshot.topology === 'series' || snapshot.topology === 'parallel') setTopology(restoredTopology)
+    setConnections(isCircuitConnectionList(snapshot.connections)
+      ? snapshot.connections
+      : createPresetCircuitConnections(restoredTopology))
     if (typeof snapshot.switchClosed === 'boolean') setSwitchClosed(snapshot.switchClosed)
     if (isApparatusLayout(snapshot.apparatusLayout)) setApparatusLayout(snapshot.apparatusLayout)
+    if (typeof snapshot.troubleshootingActive === 'boolean') setTroubleshootingActive(snapshot.troubleshootingActive)
+    if (typeof snapshot.diagnosis === 'string' && circuitDiagnosisOptions.some((item) => item.id === snapshot.diagnosis)) setDiagnosis(snapshot.diagnosis)
+    if (Array.isArray(snapshot.diagnosticAttempts) && snapshot.diagnosticAttempts.length <= 30
+      && snapshot.diagnosticAttempts.every((item) => item && typeof item === 'object'
+        && typeof (item as CircuitDiagnosticAttempt).choice === 'string'
+        && circuitDiagnosisOptions.some((choice) => choice.id === (item as CircuitDiagnosticAttempt).choice)
+        && typeof (item as CircuitDiagnosticAttempt).correct === 'boolean')) {
+      setDiagnosticAttempts(snapshot.diagnosticAttempts as CircuitDiagnosticAttempt[])
+    }
+    if (typeof snapshot.faultDiagnosed === 'boolean') setFaultDiagnosed(snapshot.faultDiagnosed)
+    if (typeof snapshot.faultRepaired === 'boolean') setFaultRepaired(snapshot.faultRepaired)
+    if (typeof snapshot.diagnosticReportId === 'string' && snapshot.diagnosticReportId.length <= 100) setDiagnosticReportId(snapshot.diagnosticReportId)
+    if (typeof snapshot.diagnosticReportSaved === 'boolean') setDiagnosticReportSaved(snapshot.diagnosticReportSaved)
   })
   const circuit = calculateCircuit(topology, voltage, resistance, secondResistance)
-  const equivalentResistance = circuit.equivalentResistance
-  const current = switchClosed ? circuit.current : 0
-  const power = switchClosed ? circuit.power : 0
+  const wiringStatus = circuitConnectionStatus(topology, connections)
+  const wiringComplete = wiringStatus.complete
+  const returnLeadDisconnected = troubleshootingActive && !faultRepaired
+  const readings = measureCircuit(circuit, switchClosed && wiringComplete, returnLeadDisconnected)
+  const equivalentResistance = readings.equivalentResistance
+  const current = readings.current
+  const power = readings.power
+  const changeTopology = (nextTopology: CircuitTopology) => {
+    setTopology(nextTopology)
+    setConnections(createPresetCircuitConnections(nextTopology))
+  }
+  const connectTerminals = (from: CircuitTerminalId, to: CircuitTerminalId) => {
+    try {
+      const connection = createCircuitConnection(from, to)
+      if (connections.some((existing) => existing.id === connection.id)) {
+        return 'Those terminals are already connected.'
+      }
+      setConnections((current) => [...current, connection])
+      return `Wire connected: ${labelCircuitTerminal(from)} to ${labelCircuitTerminal(to)}.`
+    } catch (error) {
+      return error instanceof Error ? error.message : 'Could not connect those terminals.'
+    }
+  }
+  useEffect(() => {
+    if (!assistanceDisabled || !troubleshootingActive) return
+    setTroubleshootingActive(false)
+    setDiagnosis('')
+    setDiagnosticAttempts([])
+    setFaultDiagnosed(false)
+    setFaultRepaired(false)
+    setDiagnosticFeedback('')
+    setDiagnosticReportId('')
+    setDiagnosticReportSaved(false)
+  }, [assistanceDisabled, troubleshootingActive])
   useLaboratoryAction('electronics', (parameters) => {
     if (typeof parameters.voltage === 'number' && parameters.voltage >= 1 && parameters.voltage <= 24) setVoltage(parameters.voltage)
     if (typeof parameters.resistance === 'number' && parameters.resistance >= 0.5 && parameters.resistance <= 20) setResistance(parameters.resistance)
@@ -7690,10 +7833,19 @@ function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNote
       setVoltage(12)
       setResistance(4)
       setSecondResistance(6)
-      setTopology('single')
+      changeTopology('single')
       setSwitchClosed(true)
       setPlacedComponents([])
       setApparatusLayout(undefined)
+      setTroubleshootingActive(false)
+      setDiagnosis('')
+      setDiagnosticAttempts([])
+      setFaultDiagnosed(false)
+      setFaultRepaired(false)
+      setDiagnosticFeedback('')
+      setDiagnosticError('')
+      setDiagnosticReportId('')
+      setDiagnosticReportSaved(false)
     } else if (action === 'pause') {
       setSwitchClosed(false)
     } else if (action === 'resume') {
@@ -7712,6 +7864,67 @@ function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNote
     window.addEventListener('laboratory:component-added', handleComponentAdded)
     return () => window.removeEventListener('laboratory:component-added', handleComponentAdded)
   }, [])
+  const startTroubleshooting = () => {
+    if (!wiringComplete) {
+      setDiagnosticFeedback('Complete one of the supported circuit layouts before starting the troubleshooting challenge.')
+      return
+    }
+    setTroubleshootingActive(true)
+    setSwitchClosed(true)
+    setDiagnosis('')
+    setDiagnosticAttempts([])
+    setFaultDiagnosed(false)
+    setFaultRepaired(false)
+    setDiagnosticFeedback('Challenge started. The switch is closed, but the ammeter reports no current. Inspect the circuit and diagnose the fault.')
+    setDiagnosticError('')
+    setDiagnosticReportId(crypto.randomUUID())
+    setDiagnosticReportSaved(false)
+  }
+  const submitDiagnosis = (event: FormEvent) => {
+    event.preventDefault()
+    if (!troubleshootingActive || !diagnosis || faultDiagnosed) return
+    const correct = diagnosis === 'open-return'
+    setDiagnosticAttempts((attempts) => [...attempts, { choice: diagnosis, correct }].slice(-30))
+    if (correct) {
+      setFaultDiagnosed(true)
+      setDiagnosticFeedback('Diagnosis supported by the evidence. Reconnect the open return path, then verify the ammeter reading.')
+      return
+    }
+    const misses = diagnosticAttempts.filter((attempt) => !attempt.correct).length + 1
+    setDiagnosticFeedback(misses < 2
+      ? 'That does not explain the evidence yet. Hint: a closed switch alone does not guarantee a complete circuit.'
+      : 'Try tracing the entire path from the source, through the load, and back to the source.')
+  }
+  const repairReturnLead = () => {
+    if (!faultDiagnosed || faultRepaired) return
+    setFaultRepaired(true)
+    setDiagnosticFeedback('Return path reconnected. Verify that the switch is closed and compare the calculated current with the pre-fault circuit value.')
+    setDiagnosticError('')
+  }
+  const saveDiagnosticEvidence = async () => {
+    if (!faultRepaired || !switchClosed || current <= 0 || !diagnosticReportId || diagnosticReportSaved || diagnosticSaving) return
+    setDiagnosticSaving(true)
+    setDiagnosticError('')
+    const attemptSummary = diagnosticAttempts.map((attempt) => {
+      const option = circuitDiagnosisOptions.find((item) => item.id === attempt.choice)
+      return `${option?.label || 'Unknown response'} (${attempt.correct ? 'supported' : 'not supported'})`
+    }).join('; ')
+    try {
+      await onSaveReport({
+        id: diagnosticReportId,
+        recordedAt: new Date().toISOString(),
+        measurement: `Virtual calculated current after repair: ${current.toFixed(3)} A; diagnostic attempts: ${diagnosticAttempts.length}.`,
+        observation: `Controlled troubleshooting challenge: an open return lead caused a zero-current reading. Diagnosis history: ${attemptSummary || 'correct on first response'}.`,
+        conclusion: `Reconnect the return path to restore a complete circuit. With the switch closed, Ohm's law predicts ${circuit.current.toFixed(3)} A for the configured ${voltage.toFixed(1)} V supply and ${equivalentResistance.toFixed(2)} Ω equivalent resistance. This is simulated evidence, not a physical measurement.`,
+      })
+      setDiagnosticReportSaved(true)
+      setDiagnosticFeedback('Troubleshooting evidence saved to your laboratory notebook.')
+    } catch (reason) {
+      setDiagnosticError(reason instanceof Error ? reason.message : 'Could not save troubleshooting evidence.')
+    } finally {
+      setDiagnosticSaving(false)
+    }
+  }
   const connectCircuit = (event: FormEvent) => {
     event.preventDefault()
     try {
@@ -7727,15 +7940,36 @@ function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNote
     }
   }
   return <>
-    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} /><Suspense fallback={<LazyPageFallback label="Loading 3D circuit apparatus…" />}><SharedApparatus3D subject="electronics" practical={topology} measurements={{ current, voltage, resistance, secondResistance }} layout={apparatusLayout} onLayoutChange={setApparatusLayout} switchClosed={switchClosed} onSwitchChange={() => setSwitchClosed((closed) => !closed)} topology={topology} /></Suspense>{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
-    <ExperimentDesigner lab="electronics" practicalTitle={`${topology} circuit investigation`} measurements={[
-      { key: 'source-voltage', label: 'Supply voltage', value: voltage, unit: 'V' },
-      { key: 'resistance-1', label: 'Resistance R1', value: resistance, unit: 'Ω' },
-      ...(topology === 'single' ? [] : [{ key: 'resistance-2', label: 'Resistance R2', value: secondResistance, unit: 'Ω' }]),
-      { key: 'equivalent-resistance', label: 'Equivalent resistance', value: equivalentResistance, unit: 'Ω' },
-      { key: 'current', label: 'Circuit current', value: current, unit: 'A' },
-      { key: 'power', label: 'Circuit power', value: power, unit: 'W' },
-    ]} onSaveReport={onSaveReport} />
+    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Connect component terminals in the 3D bench, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} returnLeadDisconnected={returnLeadDisconnected} /><Suspense fallback={<LazyPageFallback label="Loading 3D circuit apparatus…" />}><SharedApparatus3D subject="electronics" practical={topology} measurements={{ current, voltage, resistance, secondResistance }} layout={apparatusLayout} onLayoutChange={setApparatusLayout} switchClosed={switchClosed} onSwitchChange={() => setSwitchClosed((closed) => !closed)} topology={topology} returnLeadDisconnected={returnLeadDisconnected} connections={connections} onConnectTerminals={connectTerminals} onRemoveConnection={(id) => setConnections((current) => current.filter((connection) => connection.id !== id))} onClearConnections={() => setConnections([])} /></Suspense>{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{wiringComplete ? `${equivalentResistance.toFixed(2)} Ω` : 'Unavailable'}</strong></div><div><span>Ammeter reading</span><strong>{wiringComplete ? `${current.toFixed(3)} A` : 'Unavailable'}</strong></div><div><span>Total power</span><strong>{wiringComplete ? `${power.toFixed(2)} W` : 'Unavailable'}</strong></div></div><p className="lab-circuit-wiring-status" role="status">{wiringComplete ? 'Wiring matches the selected supported circuit; readings are available.' : `Wiring incomplete or unsupported (${wiringStatus.connectedCount}/${wiringStatus.requiredCount} required connections; ${wiringStatus.extraCount} unsupported). Measurements are unavailable until corrected.`}</p></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => changeTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? returnLeadDisconnected ? 'Switch closed · return path interrupted' : 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{!wiringComplete ? 'Incomplete wiring: readings unavailable' : !switchClosed ? 'Open circuit: I = 0 A' : returnLeadDisconnected ? 'Interrupted return: I = 0 A' : 'I = V / Rₑq'}</strong><p>{!wiringComplete ? 'Match the wire connections to the selected single, series, or parallel preset.' : returnLeadDisconnected ? 'The switch is closed, but an open return connection interrupts current flow.' : !switchClosed ? 'Close the switch to complete the circuit and take a reading.' : `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A`}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { changeTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { changeTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
+    <CircuitTroubleshootingPanel
+      active={troubleshootingActive}
+      diagnosis={diagnosis}
+      onDiagnosisChange={setDiagnosis}
+      attempts={diagnosticAttempts}
+      diagnosed={faultDiagnosed}
+      repaired={faultRepaired}
+      current={current}
+      switchClosed={switchClosed}
+      feedback={diagnosticFeedback}
+      error={diagnosticError}
+      saving={diagnosticSaving}
+      saved={diagnosticReportSaved}
+      restricted={assistanceDisabled}
+      onStart={startTroubleshooting}
+      onSubmit={submitDiagnosis}
+      onRepair={repairReturnLead}
+      onSave={() => void saveDiagnosticEvidence()}
+    />
+    {wiringComplete
+      ? <ExperimentDesigner lab="electronics" practicalTitle={`${topology} circuit investigation`} measurements={[
+          { key: 'source-voltage', label: 'Supply voltage', value: voltage, unit: 'V' },
+          { key: 'resistance-1', label: 'Resistance R1', value: resistance, unit: 'Ω' },
+          ...(topology === 'single' ? [] : [{ key: 'resistance-2', label: 'Resistance R2', value: secondResistance, unit: 'Ω' }]),
+          { key: 'equivalent-resistance', label: 'Equivalent resistance', value: equivalentResistance, unit: 'Ω' },
+          { key: 'current', label: 'Circuit current', value: current, unit: 'A' },
+          { key: 'power', label: 'Circuit power', value: power, unit: 'W' },
+        ]} onSaveReport={onSaveReport} />
+      : <p className="lab-circuit-wiring-status" role="status">Complete a supported circuit connection set before recording measurements or saving experiment evidence.</p>}
     <section className="lab-tinkercad panel"><div className="lab-tinkercad-heading"><div><span className="eyebrow">CIRCUIT BUILDER</span><h2>Connect a Tinkercad circuit</h2><p>Open Tinkercad to create or sign in, then paste the circuit’s shareable embed link here. Private editor pages require your Tinkercad account.</p></div><a className="button-secondary" href="https://www.tinkercad.com/circuits" target="_blank" rel="noreferrer">Launch Tinkercad <ArrowRight size={14} /></a></div><form className="lab-tinkercad-connect" onSubmit={connectCircuit}><label className="lab-text-field"><span>Circuit embed link</span><input type="url" value={circuitInput} onChange={(event) => setCircuitInput(event.target.value)} placeholder="https://www.tinkercad.com/embed/..." required /></label><Button type="submit">Connect circuit <ArrowRight size={14} /></Button></form>{circuitError && <p className="lab-inline-error" role="alert">{circuitError}</p>}{workspace && circuitEmbedUrl && <div className="lab-tinkercad-frame-wrap"><iframe className="lab-tinkercad-frame" src={circuitEmbedUrl} title="Shared Tinkercad circuit" referrerPolicy="no-referrer-when-downgrade" allow="fullscreen" /><a className="button-secondary" href={circuitEmbedUrl} target="_blank" rel="noreferrer">Open circuit separately <ArrowRight size={14} /></a></div>}</section>
   </>
 }
