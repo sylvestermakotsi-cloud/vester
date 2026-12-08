@@ -116,6 +116,8 @@
 .chemistry-equipment-toolbar strong { flex-basis: 100%; color: #657280; font-size: 9px; }
 .chemistry-equipment-toolbar button, .chemistry-position-controls > button, .chemistry-position-controls > div button { display: inline-flex; min-height: 32px; align-items: center; justify-content: center; gap: 4px; padding: 5px 8px; border: 1px solid #dbe3e7; border-radius: 7px; background: #fff; color: #536271; font-size: 9px; cursor: pointer; }
 .chemistry-equipment-toolbar button.selected { border-color: #9e95ee; background: #f0efff; color: #5248a4; font-weight: 750; }
+.chemistry-quality-control { display: inline-flex; min-height: 32px; align-items: center; gap: 5px; padding: 4px 7px; border: 1px solid #dbe3e7; border-radius: 7px; color: #536271; font-size: 9px; }
+.chemistry-quality-control select { min-height: 24px; border: 0; background: transparent; color: inherit; font: inherit; }
 .chemistry-position-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px; padding: 0 10px 10px; }
 .chemistry-position-controls > span:first-child { margin-right: 5px; color: #667586; font-size: 9px; }
 .chemistry-position-controls > div { display: flex; gap: 4px; }
@@ -230,6 +232,8 @@
 [data-theme='dark'] .chemistry-lab-safety { border-color: #5c4c32; background: #342d22; color: #ead08e; }
 [data-theme='dark'] .chemistry-equipment-toolbar { border-color: #3a3d4d; }
 [data-theme='dark'] .chemistry-equipment-toolbar button, [data-theme='dark'] .chemistry-position-controls > button, [data-theme='dark'] .chemistry-position-controls > div button, [data-theme='dark'] .chemistry-sample-card select, [data-theme='dark'] .chemistry-indicator-row button, [data-theme='dark'] .chemistry-dose-row > button, [data-theme='dark'] .chemistry-run-controls button, [data-theme='dark'] .chemistry-calculation-actions button { border-color: #454858; background: #2b2d39; color: #d5d8e2; }
+[data-theme='dark'] .chemistry-quality-control { border-color: #454858; color: #d5d8e2; }
+[data-theme='dark'] .chemistry-quality-control select { color: #d5d8e2; }
 [data-theme='dark'] .chemistry-equipment-toolbar button.selected, [data-theme='dark'] .chemistry-calculation-actions button:nth-child(2) { border-color: #6d64aa; background: #34314b; color: #d2ccff; }
 [data-theme='dark'] .chemistry-sample-card select, [data-theme='dark'] .chemistry-known-reagent, [data-theme='dark'] .chemistry-volume-readings div, [data-theme='dark'] .chemistry-action-buttons button { background: #20212b; }
 [data-theme='dark'] .chemistry-known-reagent strong, [data-theme='dark'] .chemistry-volume-readings strong, [data-theme='dark'] .chemistry-ph-heading > span, [data-theme='dark'] .chemistry-indicator-row strong, [data-theme='dark'] .chemistry-notebook-records article strong { color: #dce0e9; }

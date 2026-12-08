@@ -1,4 +1,4 @@
-import { Canvas, useFrame } from '@react-three/fiber'
+import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import {
   ContactShadows,
   Html,
@@ -6,8 +6,8 @@ import {
 } from '@react-three/drei'
 import { Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import type { FormEvent } from 'react'
-import { DoubleSide, type Mesh } from 'three'
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Beaker, Check, ChevronDown, Gauge, Lightbulb, Pause, Play, RotateCcw, Save, ShieldAlert, TestTube2, Waves } from 'lucide-react'
+import { DoubleSide, Plane, Vector3, type Mesh } from 'three'
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Beaker, Check, ChevronDown, Gauge, Lightbulb, Pause, Play, RotateCcw, Save, Settings2, ShieldAlert, TestTube2, Waves } from 'lucide-react'
 import { calculateStrongAcidBasePH, calculateStrongMonoproticAcidConcentration } from './chemistry-model.js'
 import './chemistry-lab.css'
 
@@ -35,6 +35,44 @@ const calculatePH = (acidMolarity: number, baseVolumeMl: number) =>
 function LaboratoryBench() {
   return (
     <group>
+      <mesh position={[0, 0.05, -2.25]} receiveShadow>
+        <boxGeometry args={[7.7, 3.2, 0.12]} />
+        <meshStandardMaterial color="#dce5e8" roughness={0.88} />
+      </mesh>
+      <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -1.62, 0]} receiveShadow>
+        <planeGeometry args={[8, 6]} />
+        <meshStandardMaterial color="#b9c9cf" roughness={0.82} />
+      </mesh>
+      {[0.25, 1.05].map((height) => (
+        <group key={height} position={[0, height, -1.9]}>
+          <mesh position={[0, 0, 0]} castShadow receiveShadow>
+            <boxGeometry args={[5.7, 0.1, 0.58]} />
+            <meshStandardMaterial color="#8799a0" roughness={0.62} />
+          </mesh>
+          {[-2.65, 2.65].map((x) => (
+            <mesh key={x} position={[x, -0.22, 0]} castShadow>
+              <boxGeometry args={[0.08, 0.38, 0.08]} />
+              <meshStandardMaterial color="#667a83" metalness={0.35} roughness={0.5} />
+            </mesh>
+          ))}
+          {[-2.15, -1.35, 1.25, 2.05].map((x, index) => (
+            <group key={x} position={[x, 0.06, 0]}>
+              <mesh castShadow>
+                <cylinderGeometry args={[0.13, 0.16, 0.34 + (index % 2) * 0.09, 20]} />
+                <meshPhysicalMaterial color={index % 2 ? '#7cb5a5' : '#9ebac6'} transparent opacity={0.72} roughness={0.22} />
+              </mesh>
+              <mesh position={[0, 0.2 + (index % 2) * 0.045, 0]}>
+                <cylinderGeometry args={[0.07, 0.08, 0.08, 16]} />
+                <meshStandardMaterial color="#d8b57c" roughness={0.48} />
+              </mesh>
+            </group>
+          ))}
+        </group>
+      ))}
+      <mesh position={[0, 1.73, -2.12]}>
+        <boxGeometry args={[7.5, 0.025, 0.025]} />
+        <meshStandardMaterial color="#f4f7f8" emissive="#d7efff" emissiveIntensity={0.55} />
+      </mesh>
       <mesh position={[0, -0.84, 0]} receiveShadow>
         <boxGeometry args={[6.8, 0.2, 3.2]} />
         <meshStandardMaterial color="#6b5544" roughness={0.38} />
@@ -65,8 +103,166 @@ function LaboratoryBench() {
   )
 }
 
-function Flask({ position, liquidColour, liquidHeight, swirling, onSelect }: {
+type EquipmentLayout = Record<string, { x: number; z: number; rotation: number }>
+type EquipmentId = 'beaker' | 'test-tube' | 'measuring-cylinder' | 'pipette' | 'reagent-bottle' | 'thermometer' | 'burner' | 'test-tube-rack'
+
+const equipmentNames: Record<EquipmentId, string> = {
+  beaker: 'Glass beaker',
+  'test-tube': 'Test tube',
+  'measuring-cylinder': 'Measuring cylinder',
+  pipette: 'Volumetric pipette',
+  'reagent-bottle': 'Reagent bottle',
+  thermometer: 'Laboratory thermometer',
+  burner: 'Laboratory burner',
+  'test-tube-rack': 'Test tube rack',
+}
+
+function isEquipmentLayout(value: unknown): value is EquipmentLayout {
+  if (!value || typeof value !== 'object') return false
+  return (Object.keys(equipmentNames) as EquipmentId[]).every((id) => {
+    const item = (value as Record<string, unknown>)[id]
+    if (!item || typeof item !== 'object') return false
+    const position = item as Record<string, unknown>
+    return typeof position.x === 'number' && Number.isFinite(position.x) && Math.abs(position.x) <= 3.05 &&
+      typeof position.z === 'number' && Number.isFinite(position.z) && Math.abs(position.z) <= 1.25 &&
+      typeof position.rotation === 'number' && Number.isFinite(position.rotation) && Math.abs(position.rotation) <= 1000
+  })
+}
+
+function EquipmentModel({ type }: { type: EquipmentId }) {
+  const glass = '#8db7c2'
+  const liquid = type === 'reagent-bottle' ? '#d9af66' : '#72cbe1'
+  const glassMaterial = <meshPhysicalMaterial color={glass} transparent opacity={0.34} roughness={0.12} metalness={0.02} transmission={0.25} thickness={0.12} side={DoubleSide} />
+
+  if (type === 'beaker') return (
+    <group>
+      <mesh position={[0, 0.35, 0]} castShadow><cylinderGeometry args={[0.28, 0.24, 0.7, 32, 1, true]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.04, 0]}><cylinderGeometry args={[0.24, 0.24, 0.035, 32]} /><meshStandardMaterial color={liquid} transparent opacity={0.78} /></mesh>
+      <mesh position={[0, 0.06, 0]}><cylinderGeometry args={[0.24, 0.24, 0.012, 32]} /><meshPhysicalMaterial color={liquid} transparent opacity={0.55} /></mesh>
+      <mesh position={[0, 0.72, 0]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[0.27, 0.025, 8, 32]} />{glassMaterial}</mesh>
+      <mesh position={[0.25, 0.57, 0]} rotation={[0, 0, -0.25]}><coneGeometry args={[0.075, 0.18, 16]} /><meshStandardMaterial color="#9abec7" transparent opacity={0.48} /></mesh>
+      {Array.from({ length: 5 }, (_, i) => <mesh key={i} position={[0.19, 0.2 + i * 0.09, 0.13]}><boxGeometry args={[0.075, 0.009, 0.008]} /><meshStandardMaterial color="#f6fbfc" /></mesh>)}
+    </group>
+  )
+
+  if (type === 'test-tube') return (
+    <group>
+      <mesh position={[0, 0.42, 0]} castShadow><cylinderGeometry args={[0.085, 0.085, 0.76, 24, 1, true]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.045, 0]}><sphereGeometry args={[0.084, 20, 12, 0, Math.PI * 2, Math.PI / 2, Math.PI / 2]} /><meshPhysicalMaterial color={glass} transparent opacity={0.36} side={DoubleSide} /></mesh>
+      <mesh position={[0, 0.11, 0]}><cylinderGeometry args={[0.078, 0.078, 0.13, 20]} /><meshStandardMaterial color={liquid} transparent opacity={0.8} /></mesh>
+      <mesh position={[0, 0.81, 0]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[0.085, 0.012, 8, 24]} />{glassMaterial}</mesh>
+    </group>
+  )
+
+  if (type === 'measuring-cylinder') return (
+    <group>
+      <mesh position={[0, 0.58, 0]} castShadow><cylinderGeometry args={[0.105, 0.105, 1.08, 24, 1, true]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.15, 0]}><cylinderGeometry args={[0.1, 0.1, 0.28, 24]} /><meshStandardMaterial color={liquid} transparent opacity={0.68} /></mesh>
+      <mesh position={[0, 0.035, 0]}><cylinderGeometry args={[0.21, 0.21, 0.07, 24]} /><meshStandardMaterial color="#9aaab0" metalness={0.35} roughness={0.34} /></mesh>
+      <mesh position={[0, 1.13, 0]} rotation={[Math.PI / 2, 0, 0]}><torusGeometry args={[0.105, 0.014, 8, 24]} />{glassMaterial}</mesh>
+      {Array.from({ length: 9 }, (_, i) => <mesh key={i} position={[0.07, 0.26 + i * 0.09, 0.055]}><boxGeometry args={[i % 2 ? 0.04 : 0.065, 0.008, 0.006]} /><meshStandardMaterial color="#f8fafc" /></mesh>)}
+    </group>
+  )
+
+  if (type === 'pipette') return (
+    <group rotation={[0, 0, -0.96]} position={[0, 0.53, 0]}>
+      <mesh castShadow><cylinderGeometry args={[0.036, 0.036, 1.05, 16]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.56, 0]}><cylinderGeometry args={[0.036, 0.018, 0.22, 16]} />{glassMaterial}</mesh>
+      <mesh position={[0, -0.57, 0]}><cylinderGeometry args={[0.018, 0.008, 0.2, 12]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0, 0]}><sphereGeometry args={[0.09, 18, 12]} /><meshPhysicalMaterial color="#8db7c2" transparent opacity={0.34} side={DoubleSide} /></mesh>
+      <mesh position={[0, 0.09, 0]}><cylinderGeometry args={[0.027, 0.027, 0.08, 16]} /><meshStandardMaterial color={liquid} transparent opacity={0.8} /></mesh>
+    </group>
+  )
+
+  if (type === 'reagent-bottle') return (
+    <group>
+      <mesh position={[0, 0.25, 0]} castShadow><cylinderGeometry args={[0.2, 0.22, 0.48, 24]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.52, 0]}><cylinderGeometry args={[0.11, 0.2, 0.12, 24]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.64, 0]}><cylinderGeometry args={[0.105, 0.105, 0.16, 20]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.76, 0]} castShadow><cylinderGeometry args={[0.12, 0.12, 0.1, 20]} /><meshStandardMaterial color="#d5b677" roughness={0.5} /></mesh>
+      <mesh position={[0, 0.2, 0]}><cylinderGeometry args={[0.19, 0.2, 0.17, 24]} /><meshStandardMaterial color={liquid} transparent opacity={0.8} /></mesh>
+      <mesh position={[0, 0.33, 0.202]}><boxGeometry args={[0.22, 0.14, 0.012]} /><meshStandardMaterial color="#f8f4e8" /></mesh>
+    </group>
+  )
+
+  if (type === 'thermometer') return (
+    <group rotation={[0, 0, -0.18]}>
+      <mesh position={[0, 0.52, 0]} castShadow><cylinderGeometry args={[0.045, 0.045, 1.05, 16]} />{glassMaterial}</mesh>
+      <mesh position={[0, 0.52, 0.043]}><cylinderGeometry args={[0.012, 0.012, 0.78, 10]} /><meshStandardMaterial color="#d94e54" roughness={0.2} /></mesh>
+      <mesh position={[0, -0.03, 0]}><sphereGeometry args={[0.07, 16, 12]} /><meshStandardMaterial color="#d94e54" roughness={0.22} /></mesh>
+      {Array.from({ length: 7 }, (_, i) => <mesh key={i} position={[0.025, 0.17 + i * 0.1, 0.046]}><boxGeometry args={[0.035, 0.008, 0.006]} /><meshStandardMaterial color="#f8fafc" /></mesh>)}
+    </group>
+  )
+
+  if (type === 'burner') return (
+    <group>
+      <mesh position={[0, 0.07, 0]} castShadow><cylinderGeometry args={[0.2, 0.25, 0.13, 24]} /><meshStandardMaterial color="#667780" metalness={0.7} roughness={0.28} /></mesh>
+      <mesh position={[0, 0.39, 0]}><cylinderGeometry args={[0.075, 0.13, 0.52, 20]} /><meshStandardMaterial color="#91a2a8" metalness={0.72} roughness={0.26} /></mesh>
+      <mesh position={[0.19, 0.1, 0]} rotation={[0, 0, Math.PI / 2]}><cylinderGeometry args={[0.035, 0.035, 0.24, 12]} /><meshStandardMaterial color="#a8b5bb" metalness={0.65} /></mesh>
+      <mesh position={[0, 0.76, 0]}><coneGeometry args={[0.09, 0.28, 18]} /><meshStandardMaterial color="#ff9d42" emissive="#ff6d2d" emissiveIntensity={0.75} transparent opacity={0.7} /></mesh>
+      <mesh position={[0, 0.84, 0]}><coneGeometry args={[0.045, 0.22, 14]} /><meshStandardMaterial color="#d6f5ff" emissive="#78d8ff" emissiveIntensity={1.2} transparent opacity={0.8} /></mesh>
+    </group>
+  )
+
+  return (
+    <group>
+      <mesh position={[0, 0.08, 0]} castShadow><boxGeometry args={[0.95, 0.16, 0.42]} /><meshStandardMaterial color="#9b7955" roughness={0.72} /></mesh>
+      {[-0.3, 0, 0.3].map((x) => <mesh key={x} position={[x, 0.35, 0]}><cylinderGeometry args={[0.055, 0.055, 0.5, 16]} /><meshPhysicalMaterial color="#90bac5" transparent opacity={0.42} side={DoubleSide} /></mesh>)}
+      <mesh position={[0, 0.18, 0]}><boxGeometry args={[0.95, 0.05, 0.42]} /><meshStandardMaterial color="#846545" roughness={0.65} /></mesh>
+    </group>
+  )
+}
+
+function MovableEquipment({ id, layout, selected, floorY, onMove, onSelect, onPlace }: {
+  id: EquipmentId
+  layout: EquipmentLayout
+  selected: boolean
+  floorY: number
+  onMove: (id: EquipmentId, x: number, z: number) => void
+  onSelect: (id: EquipmentId) => void
+  onPlace: (id: EquipmentId) => void
+}) {
+  const dragOffset = useRef(new Vector3())
+  const dragging = useRef(false)
+  const plane = useMemo(() => new Plane(new Vector3(0, 1, 0), -floorY), [floorY])
+  const target = useMemo(() => new Vector3(), [])
+  const { gl } = useThree()
+  const item = layout[id]
+  return (
+    <group
+      position={[item.x, floorY, item.z]}
+      rotation={[0, item.rotation, 0]}
+      onPointerDown={(event) => {
+        event.stopPropagation()
+        onSelect(id)
+        dragging.current = true
+        const point = event.ray.intersectPlane(plane, target)
+        if (point) dragOffset.current.set(item.x - point.x, 0, item.z - point.z)
+        gl.domElement.setPointerCapture(event.pointerId)
+      }}
+      onPointerMove={(event) => {
+        if (!dragging.current) return
+        const point = event.ray.intersectPlane(plane, target)
+        if (!point) return
+        onMove(id, Math.max(-3.05, Math.min(3.05, point.x + dragOffset.current.x)), Math.max(-1.25, Math.min(1.25, point.z + dragOffset.current.z)))
+      }}
+      onPointerUp={(event) => { dragging.current = false; if (gl.domElement.hasPointerCapture(event.pointerId)) gl.domElement.releasePointerCapture(event.pointerId); onPlace(id) }}
+      onPointerOver={(event) => { event.stopPropagation(); document.body.style.cursor = 'grab' }}
+      onPointerOut={() => { document.body.style.cursor = '' }}
+    >
+      {selected && <mesh position={[0, 0.012, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.3, 0.37, 32]} />
+        <meshBasicMaterial color="#48a4db" transparent opacity={0.75} side={DoubleSide} />
+      </mesh>}
+      <EquipmentModel type={id} />
+    </group>
+  )
+}
+
+function Flask({ position, rotation, selected, liquidColour, liquidHeight, swirling, onSelect }: {
   position: [number, number]
+  rotation: number
+  selected: boolean
   liquidColour: string
   liquidHeight: number
   swirling: boolean
@@ -79,7 +275,11 @@ function Flask({ position, liquidColour, liquidHeight, swirling, onSelect }: {
     group.current.rotation.z += (target - group.current.rotation.z) * Math.min(1, delta * 7)
   })
   return (
-    <group position={[position[0], -0.29, position[1]]}>
+    <group position={[position[0], -0.29, position[1]]} rotation={[0, rotation, 0]}>
+      {selected && <mesh position={[0, -0.42, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.42, 0.5, 32]} />
+        <meshBasicMaterial color="#48a4db" transparent opacity={0.75} side={DoubleSide} />
+      </mesh>}
       <mesh ref={group} onClick={(event) => { event.stopPropagation(); onSelect() }} castShadow>
         <cylinderGeometry args={[0.12, 0.48, 0.82, 40]} />
         <meshStandardMaterial color="#5f9dad" transparent opacity={0.42} roughness={0.2} metalness={0.08} side={DoubleSide} />
@@ -88,7 +288,7 @@ function Flask({ position, liquidColour, liquidHeight, swirling, onSelect }: {
         <cylinderGeometry args={[0.105, 0.12, 0.5, 32]} />
         <meshStandardMaterial color="#4d91a3" transparent opacity={0.48} roughness={0.2} metalness={0.06} side={DoubleSide} />
       </mesh>
-      <mesh position={[0, 0.765, 0]}>
+      <mesh position={[0, 0.765, 0]} rotation={[Math.PI / 2, 0, 0]}>
         <torusGeometry args={[0.11, 0.025, 10, 32]} />
         <meshStandardMaterial color="#b7e0eb" roughness={0.18} />
       </mesh>
@@ -143,17 +343,22 @@ function PourStream({ active, aligned, position }: { active: boolean; aligned: b
   )
 }
 
-function Burette({ delivered, tapOpen, pouring, aligned, onToggleTap }: {
+function Burette({ delivered, tapOpen, pouring, aligned, selected, onToggleTap }: {
   delivered: number
   tapOpen: boolean
   pouring: boolean
   aligned: boolean
+  selected: boolean
   onToggleTap: () => void
 }) {
   const liquidHeight = Math.max(0.025, 1.5 * (1 - delivered / maximumBuretteVolume))
   const liquidTop = 1.82 - delivered / maximumBuretteVolume * 1.5
   return (
     <group position={[0.65, 0, 0]}>
+      {selected && <mesh position={[0, -0.67, 0]} rotation={[-Math.PI / 2, 0, 0]}>
+        <ringGeometry args={[0.4, 0.5, 32]} />
+        <meshBasicMaterial color="#48a4db" transparent opacity={0.75} side={DoubleSide} />
+      </mesh>}
       <mesh position={[0, -0.74, 0]} castShadow>
         <boxGeometry args={[1.15, 0.12, 0.55]} />
         <meshStandardMaterial color="#64748b" metalness={0.72} roughness={0.3} />
@@ -237,24 +442,41 @@ function Burette({ delivered, tapOpen, pouring, aligned, onToggleTap }: {
   )
 }
 
-function ApparatusSet({ delivered, tapOpen, pouring, aligned, flaskPosition, flaskLiquidColour, flaskLiquidHeight, swirling, onToggleTap, onSelectFlask, selectedEquipment }: {
+function ApparatusSet({ delivered, tapOpen, pouring, aligned, flaskPosition, flaskRotation, flaskLiquidColour, flaskLiquidHeight, swirling, onToggleTap, onSelectFlask, selectedEquipment, equipmentLayout, onEquipmentMove, onEquipmentSelect, onEquipmentPlace }: {
   delivered: number
   tapOpen: boolean
   pouring: boolean
   aligned: boolean
   flaskPosition: [number, number]
+  flaskRotation: number
   flaskLiquidColour: string
   flaskLiquidHeight: number
   swirling: boolean
   onToggleTap: () => void
   onSelectFlask: () => void
   selectedEquipment: string
+  equipmentLayout: EquipmentLayout
+  onEquipmentMove: (id: EquipmentId, x: number, z: number) => void
+  onEquipmentSelect: (id: EquipmentId) => void
+  onEquipmentPlace: (id: EquipmentId) => void
 }) {
   return (
     <group>
       <LaboratoryBench />
-      <Burette delivered={delivered} tapOpen={tapOpen} pouring={pouring} aligned={aligned} onToggleTap={onToggleTap} />
-      <Flask position={flaskPosition} liquidColour={flaskLiquidColour} liquidHeight={flaskLiquidHeight} swirling={swirling} onSelect={onSelectFlask} />
+      <Burette delivered={delivered} tapOpen={tapOpen} pouring={pouring} aligned={aligned} selected={selectedEquipment === 'burette'} onToggleTap={onToggleTap} />
+      <Flask position={flaskPosition} rotation={flaskRotation} selected={selectedEquipment === 'flask'} liquidColour={flaskLiquidColour} liquidHeight={flaskLiquidHeight} swirling={swirling} onSelect={onSelectFlask} />
+      {(Object.keys(equipmentNames) as EquipmentId[]).map((id) => (
+        <MovableEquipment
+          key={id}
+          id={id}
+          layout={equipmentLayout}
+          selected={selectedEquipment === id}
+          floorY={-0.72}
+          onMove={onEquipmentMove}
+          onSelect={onEquipmentSelect}
+          onPlace={onEquipmentPlace}
+        />
+      ))}
       <group position={[-1.9, 0, 0.25]}>
         <mesh position={[0, -0.43, 0]} castShadow>
           <cylinderGeometry args={[0.18, 0.22, 0.55, 24]} />
@@ -300,23 +522,28 @@ function ApparatusSet({ delivered, tapOpen, pouring, aligned, flaskPosition, fla
   )
 }
 
-function LaboratoryScene(props: React.ComponentProps<typeof ApparatusSet>) {
+function LaboratoryScene({ quality, ...props }: React.ComponentProps<typeof ApparatusSet> & { quality: 'low' | 'medium' | 'high' }) {
+  const settings = {
+    low: { dpr: 1, shadows: false, shadowMapSize: 256, contacts: false },
+    medium: { dpr: 1.15, shadows: true, shadowMapSize: 512, contacts: false },
+    high: { dpr: 1.5, shadows: true, shadowMapSize: 1024, contacts: true },
+  }[quality]
   return (
     <Canvas
-      shadows="basic"
-      dpr={[1, 1.35]}
-      camera={{ position: [3.8, 2.45, 5.7], fov: 46 }}
-      gl={{ antialias: true, powerPreference: 'low-power' }}
+      shadows={settings.shadows ? 'basic' : false}
+      dpr={settings.dpr}
+      camera={{ position: [3.8, 2.45, 6.7], fov: 46 }}
+      gl={{ antialias: quality !== 'low', powerPreference: 'low-power', failIfMajorPerformanceCaveat: false }}
       onCreated={({ gl }) => { gl.setClearColor('#dce8ed') }}
     >
       <color attach="background" args={['#cbd8de']} />
       <ambientLight intensity={0.42} />
       <hemisphereLight args={['#e9f5ff', '#58656c', 0.38]} />
-      <directionalLight position={[4, 7, 5]} intensity={1.05} castShadow shadow-mapSize-width={512} shadow-mapSize-height={512} />
+      <directionalLight position={[4, 7, 5]} intensity={1.05} castShadow={settings.shadows} shadow-mapSize-width={settings.shadowMapSize} shadow-mapSize-height={settings.shadowMapSize} />
       <pointLight position={[-4, 3, 1]} intensity={0.22} color="#b9e8ff" />
       <Suspense fallback={<Html center><span className="chemistry-loading">Preparing laboratory…</span></Html>}>
         <ApparatusSet {...props} />
-        <ContactShadows position={[0, -0.69, 0]} opacity={0.32} scale={8} blur={2.4} far={3.5} resolution={256} />
+        {settings.contacts && <ContactShadows position={[0, -0.69, 0]} opacity={0.32} scale={8} blur={2.4} far={3.5} resolution={256} />}
       </Suspense>
       <OrbitControls target={[0, 0.55, 0]} enablePan enableZoom enableRotate minDistance={4.5} maxDistance={10} maxPolarAngle={Math.PI * 0.49} />
     </Canvas>
@@ -327,14 +554,14 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
   const [render3D, setRender3D] = useState(true)
   useEffect(() => {
     try {
-      const lowWidth = window.matchMedia('(max-width: 760px)').matches
       const canvas = document.createElement('canvas')
       const webglAvailable = Boolean(canvas.getContext('webgl2') || canvas.getContext('webgl'))
-      setRender3D(!lowWidth && webglAvailable)
+      setRender3D(webglAvailable)
     } catch {
       setRender3D(false)
     }
   }, [])
+  const [quality, setQuality] = useState<'low' | 'medium' | 'high'>('medium')
   const [sampleIndex, setSampleIndex] = useState(0)
   const [volumeFromBurette, setVolumeFromBurette] = useState(0)
   const [volumeInFlask, setVolumeInFlask] = useState(0)
@@ -351,6 +578,17 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
   const [calculatedConcentration, setCalculatedConcentration] = useState<number | null>(null)
   const [selectedEquipment, setSelectedEquipment] = useState('flask')
   const [flaskPosition, setFlaskPosition] = useState<[number, number]>([0.65, 0.34])
+  const [flaskRotation, setFlaskRotation] = useState(0)
+  const [equipmentLayout, setEquipmentLayout] = useState<EquipmentLayout>({
+    beaker: { x: 2.45, z: 0.75, rotation: 0 },
+    'test-tube': { x: -2.25, z: 0.82, rotation: 0 },
+    'measuring-cylinder': { x: 2.45, z: -0.5, rotation: 0 },
+    pipette: { x: -0.2, z: -1.05, rotation: 0 },
+    'reagent-bottle': { x: 2.4, z: 0.05, rotation: 0 },
+    thermometer: { x: -2.55, z: -0.05, rotation: 0 },
+    burner: { x: 2.45, z: -1.05, rotation: 0 },
+    'test-tube-rack': { x: -2.35, z: -0.95, rotation: 0 },
+  })
   const [showHint, setShowHint] = useState(false)
   const [feedback, setFeedback] = useState('Read the safety note, add indicator, then dispense titrant while swirling the flask.')
   const [records, setRecords] = useState<ExperimentRecord[]>([])
@@ -374,6 +612,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
       detail.snapshot = {
         ...(detail.snapshot || {}),
         sampleIndex,
+        readings,
         volumeFromBurette,
         volumeInFlask,
         endpoint,
@@ -383,15 +622,21 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
         indicatorAdded,
         dropwise,
         paused,
+        flaskPosition,
+        flaskRotation,
+        equipmentLayout,
+        selectedEquipment,
+        quality,
       }
     }
     const handleRestore = (event: Event) => {
       const detail = (event as CustomEvent<{ lab: string; snapshot?: Record<string, unknown> }>).detail
       if (detail?.lab !== 'chemistry' || !detail.snapshot) return
       const snapshot = detail.snapshot
-      if (typeof snapshot.sampleIndex === 'number') setSampleIndex(snapshot.sampleIndex)
-      if (typeof snapshot.volumeFromBurette === 'number') setVolumeFromBurette(snapshot.volumeFromBurette)
-      if (typeof snapshot.volumeInFlask === 'number') setVolumeInFlask(snapshot.volumeInFlask)
+      if (typeof snapshot.sampleIndex === 'number' && Number.isInteger(snapshot.sampleIndex) && snapshot.sampleIndex >= 0 && snapshot.sampleIndex < samples.length) setSampleIndex(snapshot.sampleIndex)
+      if (typeof snapshot.volumeFromBurette === 'number' && Number.isFinite(snapshot.volumeFromBurette)) setVolumeFromBurette(Math.max(0, Math.min(maximumBuretteVolume, snapshot.volumeFromBurette)))
+      if (typeof snapshot.volumeInFlask === 'number' && Number.isFinite(snapshot.volumeInFlask)) setVolumeInFlask(Math.max(0, Math.min(maximumBuretteVolume + acidVolumeMl, snapshot.volumeInFlask)))
+      if (Array.isArray(snapshot.readings) && snapshot.readings.every((item) => item && typeof item === 'object' && typeof item.volume === 'number' && Number.isFinite(item.volume) && typeof item.ph === 'number' && Number.isFinite(item.ph))) setReadings(snapshot.readings.slice(0, 1000) as Reading[])
       if (typeof snapshot.endpoint === 'number' || snapshot.endpoint === null) setEndpoint(snapshot.endpoint as number | null)
       if (typeof snapshot.calculatedConcentration === 'number' || snapshot.calculatedConcentration === null) setCalculatedConcentration(snapshot.calculatedConcentration as number | null)
       if (snapshot.mode === 'guided' || snapshot.mode === 'free') setMode(snapshot.mode)
@@ -399,6 +644,16 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
       if (typeof snapshot.indicatorAdded === 'boolean') setIndicatorAdded(snapshot.indicatorAdded)
       if (typeof snapshot.dropwise === 'boolean') setDropwise(snapshot.dropwise)
       if (typeof snapshot.paused === 'boolean') setPaused(snapshot.paused)
+      if (Array.isArray(snapshot.flaskPosition) && snapshot.flaskPosition.length === 2) {
+        const [flaskX, flaskZ] = snapshot.flaskPosition
+        if (typeof flaskX === 'number' && Number.isFinite(flaskX) && typeof flaskZ === 'number' && Number.isFinite(flaskZ)) {
+          setFlaskPosition([Math.max(-3.05, Math.min(3.05, flaskX)), Math.max(-1.25, Math.min(1.25, flaskZ))])
+        }
+      }
+      if (typeof snapshot.flaskRotation === 'number' && Number.isFinite(snapshot.flaskRotation)) setFlaskRotation(snapshot.flaskRotation)
+      if (isEquipmentLayout(snapshot.equipmentLayout)) setEquipmentLayout(snapshot.equipmentLayout)
+      if (typeof snapshot.selectedEquipment === 'string' && (snapshot.selectedEquipment in equipmentNames || ['flask', 'burette', 'goggles'].includes(snapshot.selectedEquipment))) setSelectedEquipment(snapshot.selectedEquipment)
+      if (snapshot.quality === 'low' || snapshot.quality === 'medium' || snapshot.quality === 'high') setQuality(snapshot.quality)
     }
     window.addEventListener('laboratory:state-request', handleRequest)
     window.addEventListener('laboratory:state-restore', handleRestore)
@@ -406,7 +661,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
       window.removeEventListener('laboratory:state-request', handleRequest)
       window.removeEventListener('laboratory:state-restore', handleRestore)
     }
-  }, [sampleIndex, volumeFromBurette, volumeInFlask, endpoint, calculatedConcentration, mode, safetyConfirmed, indicatorAdded, dropwise, paused])
+  }, [sampleIndex, readings, volumeFromBurette, volumeInFlask, endpoint, calculatedConcentration, mode, safetyConfirmed, indicatorAdded, dropwise, paused, flaskPosition, flaskRotation, equipmentLayout, selectedEquipment, quality])
   const guidedChecks = [safetyConfirmed, indicatorAdded, volumeFromBurette > 0, endpoint !== null, calculatedConcentration !== null]
   const guidedStep = guidedChecks.findIndex((complete) => !complete)
   const activeGuidedStep = guidedStep === -1 ? guidedChecks.length - 1 : guidedStep
@@ -429,6 +684,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
     setCalculatedConcentration(null)
     setResultSaved(false)
     setFlaskPosition([0.65, 0.34])
+    setFlaskRotation(0)
     setFeedback('Read the safety note, add indicator, then dispense titrant while swirling the flask.')
   }
 
@@ -604,17 +860,23 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
           <div className="chemistry-lab-scene">
             {render3D
               ? <LaboratoryScene
+                  quality={quality}
                   delivered={volumeFromBurette}
                   tapOpen={tapOpen}
                   pouring={pouring}
                   aligned={aligned}
                   flaskPosition={flaskPosition}
+                  flaskRotation={flaskRotation}
                   flaskLiquidColour={liquidColour}
                   flaskLiquidHeight={liquidHeight}
                   swirling={swirling}
                   onToggleTap={toggleTap}
                   onSelectFlask={() => { setSelectedEquipment('flask'); setFeedback('Conical flask selected. Use the position controls to centre it under the burette.') }}
                   selectedEquipment={selectedEquipment}
+                  equipmentLayout={equipmentLayout}
+                  onEquipmentMove={(id, x, z) => setEquipmentLayout((current) => ({ ...current, [id]: { ...current[id], x, z } }))}
+                  onEquipmentSelect={(id) => { setSelectedEquipment(id); setFeedback(`${equipmentNames[id]} selected. Drag it to move, or rotate it with the control below.`) }}
+                  onEquipmentPlace={(id) => setFeedback(`${equipmentNames[id]} placed on the workbench.`)}
                 />
               : <div className="chemistry-low-resource-fallback" role="img" aria-label={`Accessible 2D titration bench. ${volumeInFlask.toFixed(2)} millilitres delivered; pH ${ph.toFixed(2)}.`}>
                   <div className="chemistry-fallback-burette"><span style={{ height: `${Math.max(8, (50 - volumeInFlask) / 50 * 100)}%` }} /><small>Burette {volumeInFlask.toFixed(2)} mL</small></div>
@@ -625,9 +887,15 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
           </div>
           <div className="chemistry-equipment-toolbar">
             <strong>Equipment identification</strong>
-            {[['flask', 'Conical flask'], ['burette', 'Burette & tap'], ['goggles', 'Safety goggles']].map(([id, label]) => <button key={id} type="button" className={selectedEquipment === id ? 'selected' : ''} onClick={() => { setSelectedEquipment(id); setFeedback(`${label} selected. Identify its role before continuing.`) }}>{label}</button>)}
+            {[['flask', 'Conical flask'], ['burette', 'Burette & tap'], ['goggles', 'Safety goggles'], ...(Object.entries(equipmentNames) as [EquipmentId, string][])]
+              .map(([id, label]) => <button key={id} type="button" className={selectedEquipment === id ? 'selected' : ''} onClick={() => { setSelectedEquipment(id); setFeedback(`${label} selected. Drag apparatus to move it, or use the controls to rotate it.`) }}>{label}</button>)}
+            <label className="chemistry-quality-control"><Settings2 size={14} /><span>Graphics</span><select aria-label="3D graphics quality" value={quality} onChange={(event) => setQuality(event.target.value as 'low' | 'medium' | 'high')}><option value="low">Low</option><option value="medium">Medium</option><option value="high">High</option></select></label>
           </div>
-          {selectedEquipment === 'flask' && <div className="chemistry-position-controls"><span>Move selected flask</span><button type="button" aria-label="Move flask forward" onClick={() => setFlaskPosition(([x, z]) => [x, Math.max(-0.55, Number((z - 0.1).toFixed(2)))])}><ArrowUp size={15} /></button><div><button type="button" aria-label="Move flask left" onClick={() => setFlaskPosition(([x, z]) => [Math.max(-0.8, Number((x - 0.1).toFixed(2))), z])}><ArrowLeft size={15} /></button><button type="button" aria-label="Move flask right" onClick={() => setFlaskPosition(([x, z]) => [Math.min(0.8, Number((x + 0.1).toFixed(2))), z])}><ArrowRight size={15} /></button></div><button type="button" aria-label="Move flask back" onClick={() => setFlaskPosition(([x, z]) => [x, Math.min(0.55, Number((z + 0.1).toFixed(2)))])}><ArrowDown size={15} /></button><button type="button" className="chemistry-align-button" onClick={() => setFlaskPosition([0, 0])}>Centre under burette</button><span className={aligned ? 'aligned' : 'misaligned'}>{aligned ? 'Aligned under burette' : 'Misaligned · titrant will miss'}</span></div>}
+          {selectedEquipment === 'flask'
+            ? <div className="chemistry-position-controls"><span>Move selected flask</span><button type="button" aria-label="Move flask forward" onClick={() => setFlaskPosition(([x, z]) => [x, Math.max(-1.25, Number((z - 0.1).toFixed(2)))])}><ArrowUp size={15} /></button><div><button type="button" aria-label="Move flask left" onClick={() => setFlaskPosition(([x, z]) => [Math.max(-3.05, Number((x - 0.1).toFixed(2))), z])}><ArrowLeft size={15} /></button><button type="button" aria-label="Move flask right" onClick={() => setFlaskPosition(([x, z]) => [Math.min(3.05, Number((x + 0.1).toFixed(2))), z])}><ArrowRight size={15} /></button></div><button type="button" aria-label="Move flask back" onClick={() => setFlaskPosition(([x, z]) => [x, Math.min(1.25, Number((z + 0.1).toFixed(2)))])}><ArrowDown size={15} /></button><button type="button" aria-label="Rotate flask" onClick={() => setFlaskRotation((rotation) => rotation + Math.PI / 12)}>Rotate flask</button><button type="button" className="chemistry-align-button" onClick={() => setFlaskPosition([0.65, 0.34])}>Centre under burette</button><span className={aligned ? 'aligned' : 'misaligned'}>{aligned ? 'Aligned under burette' : 'Misaligned · titrant will miss'}</span></div>
+            : equipmentLayout[selectedEquipment as EquipmentId]
+              ? <div className="chemistry-position-controls"><span>Drag {equipmentNames[selectedEquipment as EquipmentId]} in the scene to place it</span><button type="button" onClick={() => setEquipmentLayout((current) => ({ ...current, [selectedEquipment]: { ...current[selectedEquipment as EquipmentId], rotation: current[selectedEquipment as EquipmentId].rotation + Math.PI / 12 } }))}>Rotate selected</button></div>
+              : null}
         </div>
 
         <aside className="chemistry-control-panel">

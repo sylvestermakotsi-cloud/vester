@@ -21,8 +21,22 @@ import {
   calculatePunnett,
   type CircuitTopology,
 } from './laboratory/simulation-model'
+import type { ApparatusLayout } from './laboratory/SharedApparatus3D'
 
 const MIN_PASSWORD_LENGTH = 12
+
+function isApparatusLayout(value: unknown): value is ApparatusLayout {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const allowed = new Set(['battery', 'resistor', 'resistor2', 'switch', 'bulb', 'ammeter', 'voltmeter', 'launcher', 'projectile', 'block', 'weight', 'lens', 'mirror', 'stand'])
+  const entries = Object.entries(value)
+  return entries.length > 0 && entries.every(([id, item]) => {
+    if (!item || typeof item !== 'object') return false
+    const position = item as Record<string, unknown>
+    return allowed.has(id) && typeof position.x === 'number' && Number.isFinite(position.x) && Math.abs(position.x) <= 3.1 &&
+      typeof position.z === 'number' && Number.isFinite(position.z) && Math.abs(position.z) <= 1.25 &&
+      typeof position.rotation === 'number' && Number.isFinite(position.rotation) && Math.abs(position.rotation) <= 1000
+  })
+}
 
 const ChatPage = lazy(async () => {
   const module = await import('./ChatPage')
@@ -33,6 +47,7 @@ const AiClassroomPage = lazy(async () => {
   return { default: module.AiClassroomPage }
 })
 const Chemistry3DLab = lazy(() => import('./laboratory/chemistry/Chemistry3DLab'))
+const SharedApparatus3D = lazy(() => import('./laboratory/SharedApparatus3D'))
 const VirtualWhiteboard = lazy(async () => {
   const module = await import('./VirtualWhiteboard')
   return { default: module.VirtualWhiteboard }
@@ -7581,14 +7596,16 @@ function ElectronicsLaboratory() {
   const [circuitEmbedUrl, setCircuitEmbedUrl] = useState('')
   const [circuitError, setCircuitError] = useState('')
   const [placedComponents, setPlacedComponents] = useState<string[]>([])
+  const [apparatusLayout, setApparatusLayout] = useState<ApparatusLayout>()
   useLaboratorySnapshot('electronics', () => ({
-    voltage, resistance, secondResistance, topology, switchClosed,
+    voltage, resistance, secondResistance, topology, switchClosed, apparatusLayout,
   }), (snapshot) => {
     if (typeof snapshot.voltage === 'number') setVoltage(snapshot.voltage)
     if (typeof snapshot.resistance === 'number') setResistance(snapshot.resistance)
     if (typeof snapshot.secondResistance === 'number') setSecondResistance(snapshot.secondResistance)
     if (snapshot.topology === 'single' || snapshot.topology === 'series' || snapshot.topology === 'parallel') setTopology(snapshot.topology)
     if (typeof snapshot.switchClosed === 'boolean') setSwitchClosed(snapshot.switchClosed)
+    if (isApparatusLayout(snapshot.apparatusLayout)) setApparatusLayout(snapshot.apparatusLayout)
   })
   const circuit = calculateCircuit(topology, voltage, resistance, secondResistance)
   const equivalentResistance = circuit.equivalentResistance
@@ -7606,6 +7623,7 @@ function ElectronicsLaboratory() {
       setTopology('single')
       setSwitchClosed(true)
       setPlacedComponents([])
+      setApparatusLayout(undefined)
     } else if (action === 'pause') {
       setSwitchClosed(false)
     } else if (action === 'resume') {
@@ -7639,7 +7657,7 @@ function ElectronicsLaboratory() {
     }
   }
   return <>
-    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} />{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
+    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} /><Suspense fallback={<LazyPageFallback label="Loading 3D circuit apparatus…" />}><SharedApparatus3D subject="electronics" practical={topology} measurements={{ current, voltage, resistance, secondResistance }} layout={apparatusLayout} onLayoutChange={setApparatusLayout} switchClosed={switchClosed} onSwitchChange={() => setSwitchClosed((closed) => !closed)} topology={topology} /></Suspense>{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
     <section className="lab-tinkercad panel"><div className="lab-tinkercad-heading"><div><span className="eyebrow">CIRCUIT BUILDER</span><h2>Connect a Tinkercad circuit</h2><p>Open Tinkercad to create or sign in, then paste the circuit’s shareable embed link here. Private editor pages require your Tinkercad account.</p></div><a className="button-secondary" href="https://www.tinkercad.com/circuits" target="_blank" rel="noreferrer">Launch Tinkercad <ArrowRight size={14} /></a></div><form className="lab-tinkercad-connect" onSubmit={connectCircuit}><label className="lab-text-field"><span>Circuit embed link</span><input type="url" value={circuitInput} onChange={(event) => setCircuitInput(event.target.value)} placeholder="https://www.tinkercad.com/embed/..." required /></label><Button type="submit">Connect circuit <ArrowRight size={14} /></Button></form>{circuitError && <p className="lab-inline-error" role="alert">{circuitError}</p>}{workspace && circuitEmbedUrl && <div className="lab-tinkercad-frame-wrap"><iframe className="lab-tinkercad-frame" src={circuitEmbedUrl} title="Shared Tinkercad circuit" referrerPolicy="no-referrer-when-downgrade" allow="fullscreen" /><a className="button-secondary" href={circuitEmbedUrl} target="_blank" rel="noreferrer">Open circuit separately <ArrowRight size={14} /></a></div>}</section>
   </>
 }
@@ -8014,10 +8032,11 @@ function PhysicsLaboratory() {
   const [friction, setFriction] = useState(0.2)
   const [focalLength, setFocalLength] = useState(20)
   const [objectDistance, setObjectDistance] = useState(50)
+  const [apparatusLayout, setApparatusLayout] = useState<ApparatusLayout>()
   useEffect(() => {
     setObjectDistance((distance) => Math.max(focalLength + 1, distance))
   }, [focalLength])
-  useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running, activity, mass, force, friction, focalLength, objectDistance }), (snapshot) => {
+  useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running, activity, mass, force, friction, focalLength, objectDistance, apparatusLayout }), (snapshot) => {
     if (typeof snapshot.speed === 'number') setSpeed(snapshot.speed)
     if (typeof snapshot.angle === 'number') setAngle(snapshot.angle)
     if (typeof snapshot.elapsed === 'number') setElapsed(snapshot.elapsed)
@@ -8028,6 +8047,7 @@ function PhysicsLaboratory() {
     if (typeof snapshot.friction === 'number') setFriction(snapshot.friction)
     if (typeof snapshot.focalLength === 'number') setFocalLength(snapshot.focalLength)
     if (typeof snapshot.objectDistance === 'number') setObjectDistance(snapshot.objectDistance)
+    if (isApparatusLayout(snapshot.apparatusLayout)) setApparatusLayout(snapshot.apparatusLayout)
   })
   useLaboratoryAction('physics', (parameters) => {
     if (typeof parameters.speed === 'number' && parameters.speed >= 5 && parameters.speed <= 50) { setSpeed(parameters.speed); setElapsed(0); setRunning(false) }
@@ -8045,6 +8065,7 @@ function PhysicsLaboratory() {
       setFriction(0.2)
       setFocalLength(20)
       setObjectDistance(50)
+      setApparatusLayout(undefined)
     } else if (action === 'pause') {
       setRunning(false)
     } else if (action === 'resume') {
@@ -8080,6 +8101,13 @@ function PhysicsLaboratory() {
   const imageValid = imageDistance > 0
   return <section className="lab-workbench panel">
     <div className="lab-workbench-heading"><div><span className="eyebrow">PHYSICS LABORATORY</span><h2>Motion, force and light investigations</h2></div></div>
+    <Suspense fallback={<LazyPageFallback label="Loading 3D physics apparatus…" />}><SharedApparatus3D
+      subject="physics"
+      practical={activity}
+      measurements={{ speed, angle, elapsed: simulationTime, range, height, projectileX, projectileY, mass, force, friction, frictionForce, acceleration, focalLength, objectDistance, imageDistance }}
+      layout={apparatusLayout}
+      onLayoutChange={setApparatusLayout}
+    /></Suspense>
     <div className="lab-activity-tabs" role="tablist" aria-label="Physics practical">
       <button type="button" role="tab" aria-selected={activity === 'projectile'} className={activity === 'projectile' ? 'active' : ''} onClick={() => setActivity('projectile')}>Projectile motion</button>
       <button type="button" role="tab" aria-selected={activity === 'mechanics'} className={activity === 'mechanics' ? 'active' : ''} onClick={() => setActivity('mechanics')}>Forces & friction</button>
