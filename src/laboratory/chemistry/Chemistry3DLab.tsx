@@ -367,6 +367,46 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
   const liquidColour = !indicatorAdded ? '#80cde7' : ph < 8.2 ? '#f6f7f5' : ph <= 10 ? '#f3a5cc' : '#d94c99'
   const liquidHeight = Math.min(1, 0.38 + volumeInFlask / 180)
   const firstAvailableSample = samples[sampleIndex]
+  useEffect(() => {
+    const handleRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: string; snapshot?: Record<string, unknown> }>).detail
+      if (detail?.lab !== 'chemistry') return
+      detail.snapshot = {
+        ...(detail.snapshot || {}),
+        sampleIndex,
+        volumeFromBurette,
+        volumeInFlask,
+        endpoint,
+        calculatedConcentration,
+        mode,
+        safetyConfirmed,
+        indicatorAdded,
+        dropwise,
+        paused,
+      }
+    }
+    const handleRestore = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: string; snapshot?: Record<string, unknown> }>).detail
+      if (detail?.lab !== 'chemistry' || !detail.snapshot) return
+      const snapshot = detail.snapshot
+      if (typeof snapshot.sampleIndex === 'number') setSampleIndex(snapshot.sampleIndex)
+      if (typeof snapshot.volumeFromBurette === 'number') setVolumeFromBurette(snapshot.volumeFromBurette)
+      if (typeof snapshot.volumeInFlask === 'number') setVolumeInFlask(snapshot.volumeInFlask)
+      if (typeof snapshot.endpoint === 'number' || snapshot.endpoint === null) setEndpoint(snapshot.endpoint as number | null)
+      if (typeof snapshot.calculatedConcentration === 'number' || snapshot.calculatedConcentration === null) setCalculatedConcentration(snapshot.calculatedConcentration as number | null)
+      if (snapshot.mode === 'guided' || snapshot.mode === 'free') setMode(snapshot.mode)
+      if (typeof snapshot.safetyConfirmed === 'boolean') setSafetyConfirmed(snapshot.safetyConfirmed)
+      if (typeof snapshot.indicatorAdded === 'boolean') setIndicatorAdded(snapshot.indicatorAdded)
+      if (typeof snapshot.dropwise === 'boolean') setDropwise(snapshot.dropwise)
+      if (typeof snapshot.paused === 'boolean') setPaused(snapshot.paused)
+    }
+    window.addEventListener('laboratory:state-request', handleRequest)
+    window.addEventListener('laboratory:state-restore', handleRestore)
+    return () => {
+      window.removeEventListener('laboratory:state-request', handleRequest)
+      window.removeEventListener('laboratory:state-restore', handleRestore)
+    }
+  }, [sampleIndex, volumeFromBurette, volumeInFlask, endpoint, calculatedConcentration, mode, safetyConfirmed, indicatorAdded, dropwise, paused])
   const guidedChecks = [safetyConfirmed, indicatorAdded, volumeFromBurette > 0, endpoint !== null, calculatedConcentration !== null]
   const guidedStep = guidedChecks.findIndex((complete) => !complete)
   const activeGuidedStep = guidedStep === -1 ? guidedChecks.length - 1 : guidedStep

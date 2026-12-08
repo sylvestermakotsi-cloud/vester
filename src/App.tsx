@@ -1884,7 +1884,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
     status: 'draft' | 'published' | 'archived'; laboratory_code: string; laboratory_title: string;
     discipline: string; procedure: string[]; rubric: string[];
     assistance_mode: 'guided' | 'free' | 'controlled_exam'; exam_restricted: number;
-    max_attempts?: number | null; allow_reset: number
+    max_attempts?: number | null; allow_reset: number; exam_duration_minutes?: number | null
   }
   type PracticalOption = { revision_id: string; status: string; title: string; laboratory_definition_id?: string | null }
   type LabSubmission = { session_id: string; student_user_id: string; student_name: string; student_email: string; submitted_at: string; evidence_id: string; title: string; observation: string; conclusion: string; evidence_status: string; latest_review_decision?: string | null; latest_review_feedback?: string | null }
@@ -1910,6 +1910,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
   const [dueAt, setDueAt] = useState('')
   const [assistanceMode, setAssistanceMode] = useState<'guided' | 'free' | 'controlled_exam'>('guided')
   const [maxAttempts, setMaxAttempts] = useState('')
+  const [examDurationMinutes, setExamDurationMinutes] = useState('60')
   const [allowReset, setAllowReset] = useState(true)
   const [labCoverage, setLabCoverage] = useState<{
     summary: { published_assignments: number; sessions_started: number; sessions_submitted: number; evidence_verified: number; reports_assessed: number }
@@ -1961,6 +1962,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
         rubric: rubric.split(/\r?\n/).map((item) => item.trim()).filter(Boolean),
         dueAt: dueAt ? new Date(dueAt).toISOString() : null,
         assistanceMode, examRestricted: assistanceMode === 'controlled_exam', maxAttempts: maxAttempts ? Number(maxAttempts) : null,
+        examDurationMinutes: assistanceMode === 'controlled_exam' ? Number(examDurationMinutes) : null,
         allowReset,
       }))
       setTitle('')
@@ -1970,6 +1972,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
       setDueAt('')
       setAssistanceMode('guided')
       setMaxAttempts('')
+      setExamDurationMinutes('60')
       setAllowReset(true)
       await loadClass(classId)
       onNotify('Virtual-lab assignment saved as a draft.', 'success')
@@ -2064,6 +2067,7 @@ function TeacherLabAssignmentsPage({ onNotify }: { onNotify: (message: string, k
             <label>Due date (optional)<input type="datetime-local" value={dueAt} onChange={(event) => setDueAt(event.target.value)} /></label>
             <label>Assistance mode<select value={assistanceMode} onChange={(event) => setAssistanceMode(event.target.value as typeof assistanceMode)}><option value="guided">Guided practice</option><option value="free">Free practice</option><option value="controlled_exam">Controlled examination</option></select></label>
             <label>Maximum attempts<input type="number" min="1" max="20" value={maxAttempts} onChange={(event) => setMaxAttempts(event.target.value)} placeholder="Unlimited" /></label>
+            {assistanceMode === 'controlled_exam' && <label>Exam duration (minutes)<input type="number" min="1" max="720" value={examDurationMinutes} onChange={(event) => setExamDurationMinutes(event.target.value)} /></label>}
             <label className="lab-assignment-reset"><input type="checkbox" checked={allowReset} onChange={(event) => setAllowReset(event.target.checked)} /> Allow learners to reset a practical</label>
             <div className="workflow-form-action"><Button type="submit" disabled={saving || !definitionId}>{saving ? 'Saving…' : 'Save draft'} <Check size={14} /></Button></div>
           </form>}
@@ -2505,9 +2509,9 @@ function StudentLabAssignmentsPage({ onNotify, onNavigate }: { onNotify: (messag
     due_at?: string | null; practical_revision_id?: string | null; practical_title?: string | null;
     laboratory_code: string; laboratory_title: string; discipline: string; procedure: string[]; rubric: string[];
     assistance_mode: 'guided' | 'free' | 'controlled_exam'; exam_restricted: number;
-    max_attempts?: number | null; allow_reset: number
+    max_attempts?: number | null; allow_reset: number; exam_duration_minutes?: number | null
   }
-  type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null; evidence?: Array<{ evidence_status: string; latest_review_feedback?: string | null }> }
+  type StudentSession = { id: string; status: 'in_progress' | 'paused' | 'submitted' | 'archived'; teacher_lab_assignment_id?: string | null; exam_ends_at?: string | null; exam_locked_at?: string | null; evidence?: Array<{ evidence_status: string; latest_review_feedback?: string | null }> }
   type ReportContent = { aim: string; method: string; observations: string[]; results: string[]; discussion: string; conclusion: string; references: string[]; measurementIds: string[] }
   const emptyReport = (): ReportContent => ({ aim: '', method: '', observations: [], results: [], discussion: '', conclusion: '', references: [], measurementIds: [] })
   const [assignments, setAssignments] = useState<LabAssignment[]>([])
@@ -2633,6 +2637,8 @@ function StudentLabAssignmentsPage({ onNotify, onNavigate }: { onNotify: (messag
           <ol className="workflow-procedure">{assignment.procedure.map((step, index) => <li key={`${assignment.id}-${index}`}>{step}</li>)}</ol>
           {assignment.rubric.length > 0 && <div><strong>Review criteria</strong><ul className="workflow-procedure">{assignment.rubric.map((item, index) => <li key={`${assignment.id}-rubric-${index}`}>{item}</li>)}</ul></div>}
           {assignment.due_at && <small>Due {formattedDate(assignment.due_at)}</small>}
+          {assignment.assistance_mode === 'controlled_exam' && <p className="connection-hint">Controlled examination · AI assistance disabled{assignment.exam_duration_minutes ? ` · ${assignment.exam_duration_minutes} minutes from start` : ''}{assignment.max_attempts ? ` · maximum ${assignment.max_attempts} attempt${assignment.max_attempts === 1 ? '' : 's'}` : ''}</p>}
+          {assignment.assistance_mode === 'controlled_exam' && session?.exam_ends_at && <p className="lab-exam-countdown" role="timer">Exam ends {formattedDate(session.exam_ends_at)}{session.exam_locked_at ? ' · locked' : ''}</p>}
           {!completed && !session && <Button onClick={() => void start(assignment)} disabled={savingId === assignment.id}>{savingId === assignment.id ? 'Starting…' : 'Start practical'} <Play size={14} /></Button>}
           {!completed && session && <div className="workflow-student-submit">
             {assignment.practical_revision_id && <p className="connection-hint">This assignment is linked to the published practical{assignment.practical_title ? ` “${assignment.practical_title}”` : ''}. Simulator readings will be saved to this assignment session.</p>}
@@ -6740,6 +6746,36 @@ function useLaboratoryAction(lab: LabId, apply: (parameters: Record<string, stri
   }, [lab])
 }
 
+function useLaboratorySnapshot(
+  lab: LabId,
+  snapshot: () => Record<string, unknown>,
+  restore?: (state: Record<string, unknown>) => void,
+) {
+  const snapshotRef = useRef(snapshot)
+  const restoreRef = useRef(restore)
+  useEffect(() => { snapshotRef.current = snapshot }, [snapshot])
+  useEffect(() => { restoreRef.current = restore }, [restore])
+  useEffect(() => {
+    const handleRequest = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: LabId; snapshot?: Record<string, unknown> }>).detail
+      if (detail?.lab === lab) detail.snapshot = {
+        ...(detail.snapshot || {}),
+        ...snapshotRef.current(),
+      }
+    }
+    window.addEventListener('laboratory:state-request', handleRequest)
+    const handleRestore = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: LabId; snapshot?: Record<string, unknown> }>).detail
+      if (detail?.lab === lab && detail.snapshot && restoreRef.current) restoreRef.current(detail.snapshot)
+    }
+    window.addEventListener('laboratory:state-restore', handleRestore)
+    return () => {
+      window.removeEventListener('laboratory:state-request', handleRequest)
+      window.removeEventListener('laboratory:state-restore', handleRestore)
+    }
+  }, [lab])
+}
+
 function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: (page: string) => void }) {
   type CataloguePractical = {
     revision_id: string; title: string; summary: string; subject_name: string; grade_or_programme: string;
@@ -6769,6 +6805,9 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const [assignedSession, setAssignedSession] = useState<LaboratorySession | null>(null)
   const [assignedLab, setAssignedLab] = useState<LabId | null>(null)
   const [submittingAssignedSession, setSubmittingAssignedSession] = useState(false)
+  const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false)
+  const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false)
+  const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false)
   const activeSessions = useRef(new Map<LabId, LaboratorySession>())
   const pendingSessions = useRef(new Map<LabId, Promise<LaboratorySession>>())
   const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
@@ -6848,12 +6887,30 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
           : sessions.find((session) => ['in_progress', 'paused'].includes(session.status))
         if (openSession) activeSessions.current.set(lab, openSession)
         else activeSessions.current.delete(lab)
+        const openAssignedOrActive = openSession
+        if (openAssignedOrActive) {
+          API<{ state: { state_json?: string; content?: { snapshot?: Record<string, unknown> } } | null }>(
+            `/laboratories/sessions/${encodeURIComponent(openAssignedOrActive.id)}/state`,
+          ).then(({ state }) => {
+            if (!active) return
+            const snapshot = state?.content?.snapshot
+            if (snapshot) window.dispatchEvent(new CustomEvent('laboratory:state-restore', {
+              detail: { lab, snapshot },
+            }))
+          }).catch(() => undefined)
+        }
       })
       .catch((reason) => {
         if (active) setSyncError(reason instanceof Error ? reason.message : 'Could not load server-saved laboratory records.')
       })
     return () => { active = false }
   }, [lab])
+
+  useEffect(() => {
+    const handleFullscreenChange = () => setWorkspaceFullscreen(document.fullscreenElement?.id === 'lab-workspace')
+    document.addEventListener('fullscreenchange', handleFullscreenChange)
+    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange)
+  }, [])
 
   const ensureSession = async (targetLab: LabId) => {
     const cached = activeSessions.current.get(targetLab)
@@ -6952,11 +7009,14 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const saveLaboratoryState = async () => {
     try {
       const session = await ensureSession(lab)
+      const detail: { lab: LabId; snapshot?: Record<string, unknown> } = { lab }
+      window.dispatchEvent(new CustomEvent('laboratory:state-request', { detail }))
       await API(
         `/laboratories/sessions/${encodeURIComponent(session.id)}/state`,
         request('PUT', {
           state: {
             lab,
+            snapshot: detail.snapshot || null,
             parameters: session.parameters_json || '{}',
             savedAt: new Date().toISOString(),
           },
@@ -7003,8 +7063,20 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       && (!subject || practical.subject_name?.toLowerCase().includes(subject))
   })
 
+  const activeLab = labs.find((item) => item.id === lab)!
+  const equipmentLibrary: Record<LabId, string[]> = {
+    electronics: ['Battery / power supply', 'Resistor', 'Variable resistor', 'Switch', 'Ammeter', 'Voltmeter', 'Bulb / LED', 'Connecting wire'],
+    programming: ['Code editor', 'Test input', 'Terminal', 'Compiler', 'Debugger', 'Language runtime'],
+    statistics: ['Dataset', 'Histogram', 'Bar chart', 'Pie chart', 'Scatter plot', 'Regression tool'],
+    chemistry: ['Burette', 'Conical flask', 'Pipette', 'Measuring cylinder', 'Beaker', 'Thermometer', 'Reagent bottle', 'Retort stand'],
+    biology: ['Microscope', 'Prepared slide', 'Cover slip', 'Cells', 'Genetics cross', 'Petri dish', 'Specimen tray'],
+    physics: ['Projectile launcher', 'Track', 'Timer', 'Object / mass', 'Light source', 'Lens', 'Mirror', 'Optical screen'],
+    mathematics: ['Coordinate axes', 'Function graph', 'Slider', 'Geometric shape', 'Vector', 'Equation editor'],
+    engineering: ['DC source', 'Resistors', 'Breadboard', 'Switch', 'Meter', 'Voltage probe'],
+  }
+
   return <>
-    <PageHeading eyebrow="PRACTICAL LEARNING" title="Laboratories" description="Choose a laboratory, adjust its parameters and observe the result." />
+    <PageHeading eyebrow="PRACTICAL LEARNING" title="Digital laboratories" description="Construct experiments, collect evidence and complete syllabus-aligned practical work." />
     <section className="panel workflow-panel">
       <div className="panel-heading"><div><span className="eyebrow">KENYA-FIRST SYLLABUS CATALOGUE</span><h2>Published practicals</h2></div><FlaskConical size={18} /></div>
       <p className="workflow-resource-description">Browse reviewed practicals by subject and programme. Catalogue entries show their source attribution and are not official unless explicitly verified as such.</p>
@@ -7045,40 +7117,82 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       <div><span className="eyebrow">ASSIGNED PRACTICAL SESSION</span><h2>Simulator results are linked to your assignment</h2><p>Save your measurements and evidence, then submit the practical when you are ready.</p></div>
       <Button disabled={submittingAssignedSession} onClick={() => void submitAssignedSession()}>{submittingAssignedSession ? 'Submitting…' : 'Submit practical session'} <Send size={14} /></Button>
     </section>}
-    <section className="panel lab-instructor-panel" aria-labelledby="lab-instructor-title">
-      <div className="panel-heading"><div><span className="eyebrow">AI LABORATORY INSTRUCTOR</span><h2 id="lab-instructor-title">Guidance for this experiment</h2></div><Brain size={18} /></div>
-      <p>{assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam'
-        ? 'AI assistance is disabled for this controlled examination. Follow the practical procedure and submit your own evidence.'
-        : 'Ask for theory explanations, safe procedural hints or help interpreting unexpected observations.'}</p>
-      <form className="lab-instructor-form" onSubmit={(event) => void askLaboratoryInstructor(event)}>
-        <label><span>Question or observation</span><textarea value={instructorQuestion} onChange={(event) => setInstructorQuestion(event.target.value)} maxLength={1200} rows={3} placeholder="What does this observation suggest? What should I check next?" /></label>
-        <Button type="submit" disabled={instructorLoading || !instructorQuestion.trim() || Boolean(assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam')}>{instructorLoading ? 'Preparing guidance…' : 'Ask the instructor'} <Brain size={14} /></Button>
-      </form>
-      <Button type="button" variant="secondary" onClick={() => void saveLaboratoryState()}><Save size={14} /> Save experiment state</Button>
-      {instructorAnswer && <div className="lab-instructor-answer" role="status"><strong>AI-generated guidance</strong><p>{instructorAnswer}</p>{instructorDisclaimer && <small>{instructorDisclaimer}</small>}</div>}
+    <section id="lab-workspace" className={`lab-workspace ${workspaceFullscreen ? 'lab-workspace-fullscreen' : ''}`} aria-label="Vester digital laboratory workspace">
+      <header className="lab-workspace-toolbar">
+        <div className="lab-workspace-title"><span className="lab-workspace-status"><i /> LIVE WORKSPACE</span><strong>{activeLab.title} laboratory</strong><small>{activeLab.description}</small></div>
+        <div className="lab-workspace-actions">
+          <button type="button" className="icon-btn" title={leftPanelCollapsed ? 'Show library panel' : 'Hide library panel'} aria-label={leftPanelCollapsed ? 'Show library panel' : 'Hide library panel'} onClick={() => setLeftPanelCollapsed((collapsed) => !collapsed)}><ChevronLeft size={16} /></button>
+          <Button type="button" variant="secondary" onClick={() => void saveLaboratoryState()}><Save size={14} /> Save</Button>
+          <button type="button" className="lab-workspace-fullscreen-button" onClick={async () => {
+            try {
+              if (document.fullscreenElement) await document.exitFullscreen()
+              else await document.getElementById('lab-workspace')?.requestFullscreen()
+            } catch {
+              setSyncError('Full-screen mode is not available in this browser.')
+            }
+          }}>{workspaceFullscreen ? 'Exit full screen' : 'Full screen'} <ArrowUpRight size={14} /></button>
+          <button type="button" className="icon-btn" title={rightPanelCollapsed ? 'Show instruction panel' : 'Hide instruction panel'} aria-label={rightPanelCollapsed ? 'Show instruction panel' : 'Hide instruction panel'} onClick={() => setRightPanelCollapsed((collapsed) => !collapsed)}><ChevronRight size={16} /></button>
+        </div>
+      </header>
+      <div className={`lab-workspace-body ${leftPanelCollapsed ? 'lab-left-collapsed' : ''} ${rightPanelCollapsed ? 'lab-right-collapsed' : ''}`}>
+        <aside className="lab-workspace-library">
+          <div className="lab-workspace-panel-heading"><div><span className="eyebrow">SUBJECTS</span><h3>Experiment library</h3></div><Search size={15} /></div>
+          <nav className="lab-subject-list" aria-label="Laboratory subjects">
+            {labs.map((item) => <button type="button" key={item.id} className={lab === item.id ? 'active' : ''} onClick={() => setLab(item.id)}><span>{item.icon}</span><span><strong>{item.title}</strong><small>{item.description}</small></span></button>)}
+          </nav>
+          <div className="lab-component-library">
+            <span className="eyebrow">COMPONENTS</span>
+            {equipmentLibrary[lab].map((item) => <button type="button" key={item} onClick={() => window.dispatchEvent(new CustomEvent<LabActionDetail>('laboratory:guided-action', { detail: { lab, parameters: {} } }))}>{item}</button>)}
+          </div>
+        </aside>
+        <main className="lab-workspace-canvas">
+          <div className="lab-workspace-canvas-heading"><div><span className="eyebrow">INTERACTIVE EXPERIMENT CANVAS</span><h2>{activeLab.title} · {lab === 'electronics' ? 'Electricity' : activeLab.description}</h2></div><span className="lab-live-reading">LIVE</span></div>
+          <div id="lab-simulator" className="lab-workspace-simulator">
+            {lab === 'electronics' && <ElectronicsLaboratory />}
+            {lab === 'programming' && <ProgrammingLaboratory />}
+            {lab === 'statistics' && <StatisticsLaboratory />}
+            {lab === 'chemistry' && <>
+              <Suspense fallback={<LazyPageFallback label="Preparing the chemistry laboratory…" />}>
+                <Chemistry3DLab userId={userId} onRecordResult={async (entry) => {
+                  saveLabNotebookEntry(userId, 'chemistry', entry)
+                  await persistLabEntry('chemistry', entry)
+                }} />
+              </Suspense>
+              <ChemistryLaboratory />
+            </>}
+            {lab === 'biology' && <BiologyLaboratory />}
+            {lab === 'physics' && <PhysicsLaboratory />}
+            {lab === 'mathematics' && <MathematicsLaboratory />}
+            {lab === 'engineering' && <EngineeringLaboratory />}
+          </div>
+          <LaboratoryPracticalGuide lab={lab} labTitle={activeLab.title} />
+        </main>
+        <aside className="lab-workspace-instructions">
+          <div className="lab-workspace-panel-heading"><div><span className="eyebrow">WORKBENCH</span><h3>Instructions & instructor</h3></div><Brain size={15} /></div>
+          <section className="lab-theory-card">
+            <span class="eyebrow">OBJECTIVE</span>
+            <h4>{labNotebookPrompts[lab].objective}</h4>
+            <p>{labNotebookPrompts[lab].measurement}</p>
+          </section>
+          <section className="lab-observation-card">
+            <span className="eyebrow">OBSERVATION NOTE</span>
+            <p>Record measurements and explain unexpected results before submitting.</p>
+            <Button type="button" variant="secondary" onClick={() => document.querySelector('.lab-notebook')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>Open notebook <ArrowRight size={14} /></Button>
+          </section>
+          <section className="lab-instructor-panel" aria-labelledby="lab-instructor-title">
+            <div className="lab-instructor-heading"><div><span className="eyebrow">AI LABORATORY INSTRUCTOR</span><h4 id="lab-instructor-title">Contextual guidance</h4></div><Brain size={16} /></div>
+            <p>{assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam'
+              ? 'AI assistance is disabled for this controlled examination.'
+              : 'Ask about apparatus, setup, readings or calculations.'}</p>
+            <form className="lab-instructor-form" onSubmit={(event) => void askLaboratoryInstructor(event)}>
+              <textarea value={instructorQuestion} onChange={(event) => setInstructorQuestion(event.target.value)} maxLength={1200} rows={3} placeholder="What does this observation suggest?" />
+              <Button type="submit" disabled={instructorLoading || !instructorQuestion.trim() || Boolean(assignedSession?.exam_restricted || assignedSession?.assistance_mode === 'controlled_exam')}>{instructorLoading ? 'Preparing…' : 'Ask instructor'} <Brain size={14} /></Button>
+            </form>
+            {instructorAnswer && <div className="lab-instructor-answer" role="status"><strong>Guidance</strong><p>{instructorAnswer}</p>{instructorDisclaimer && <small>{instructorDisclaimer}</small>}</div>}
+          </section>
+        </aside>
+      </div>
     </section>
-    <nav className="lab-category-grid" aria-label="Laboratory categories">
-      {labs.map((item) => <button type="button" key={item.id} className={`lab-category ${lab === item.id ? 'active' : ''}`} onClick={() => setLab(item.id)}><span>{item.icon}</span><div><strong>{item.title}</strong><small>{item.description}</small></div></button>)}
-    </nav>
-    <LaboratoryPracticalGuide lab={lab} labTitle={labs.find((item) => item.id === lab)?.title || 'Laboratory'} />
-    <div id="lab-simulator">
-      {lab === 'electronics' && <ElectronicsLaboratory />}
-      {lab === 'programming' && <ProgrammingLaboratory />}
-      {lab === 'statistics' && <StatisticsLaboratory />}
-      {lab === 'chemistry' && <>
-        <Suspense fallback={<LazyPageFallback label="Preparing the chemistry laboratory…" />}>
-          <Chemistry3DLab userId={userId} onRecordResult={async (entry) => {
-            saveLabNotebookEntry(userId, 'chemistry', entry)
-            await persistLabEntry('chemistry', entry)
-          }} />
-        </Suspense>
-        <ChemistryLaboratory />
-      </>}
-      {lab === 'biology' && <BiologyLaboratory />}
-      {lab === 'physics' && <PhysicsLaboratory />}
-      {lab === 'mathematics' && <MathematicsLaboratory />}
-      {lab === 'engineering' && <EngineeringLaboratory />}
-    </div>
     <LaboratoryNotebook
       lab={lab}
       userId={userId}
@@ -7389,6 +7503,15 @@ function ElectronicsLaboratory() {
   const [circuitInput, setCircuitInput] = useState('')
   const [circuitEmbedUrl, setCircuitEmbedUrl] = useState('')
   const [circuitError, setCircuitError] = useState('')
+  useLaboratorySnapshot('electronics', () => ({
+    voltage, resistance, secondResistance, topology, switchClosed,
+  }), (snapshot) => {
+    if (typeof snapshot.voltage === 'number') setVoltage(snapshot.voltage)
+    if (typeof snapshot.resistance === 'number') setResistance(snapshot.resistance)
+    if (typeof snapshot.secondResistance === 'number') setSecondResistance(snapshot.secondResistance)
+    if (snapshot.topology === 'single' || snapshot.topology === 'series' || snapshot.topology === 'parallel') setTopology(snapshot.topology)
+    if (typeof snapshot.switchClosed === 'boolean') setSwitchClosed(snapshot.switchClosed)
+  })
   const circuit = calculateCircuit(topology, voltage, resistance, secondResistance)
   const equivalentResistance = circuit.equivalentResistance
   const current = switchClosed ? circuit.current : 0
@@ -7435,6 +7558,11 @@ function ProgrammingLaboratory() {
   const [stdin, setStdin] = useState('')
   const [output, setOutput] = useState('')
   const [running, setRunning] = useState(false)
+  useLaboratorySnapshot('programming', () => ({ language, code, stdin }), (snapshot) => {
+    if (typeof snapshot.language === 'string') setLanguage(snapshot.language)
+    if (typeof snapshot.code === 'string') setCode(snapshot.code)
+    if (typeof snapshot.stdin === 'string') setStdin(snapshot.stdin)
+  })
   useLaboratoryAction('programming', (parameters) => {
     if (typeof parameters.language === 'string' && compilers.some((item) => item.language === parameters.language)) setLanguage(parameters.language)
     if (typeof parameters.code === 'string' && parameters.code.length <= 2000) setCode(parameters.code)
@@ -7504,6 +7632,9 @@ function ProgrammingLaboratory() {
 
 function StatisticsLaboratory() {
   const [raw, setRaw] = useState('12, 18, 15, 22, 18, 20, 18')
+  useLaboratorySnapshot('statistics', () => ({ raw }), (snapshot) => {
+    if (typeof snapshot.raw === 'string') setRaw(snapshot.raw)
+  })
   useLaboratoryAction('statistics', (parameters) => {
     if (typeof parameters.data === 'string' && parameters.data.length <= 200) setRaw(parameters.data)
   })
@@ -7536,6 +7667,14 @@ function ChemistryLaboratory() {
   const [concentration, setConcentration] = useState(0.01)
   const [checked, setChecked] = useState(apparatus.map(() => true))
   const [observation, setObservation] = useState<{ reagent: string; concentration: number; ph: number } | null>(null)
+  useLaboratorySnapshot('chemistry', () => ({ reagentIndex, concentration, checked, observation }), (snapshot) => {
+    if (typeof snapshot.reagentIndex === 'number') setReagentIndex(snapshot.reagentIndex)
+    if (typeof snapshot.concentration === 'number') setConcentration(snapshot.concentration)
+    if (Array.isArray(snapshot.checked)) setChecked(snapshot.checked as boolean[])
+    if (snapshot.observation && typeof snapshot.observation === 'object') {
+      setObservation(snapshot.observation as { reagent: string; concentration: number; ph: number })
+    }
+  })
   useLaboratoryAction('chemistry', (parameters) => {
     if (typeof parameters.reagentIndex === 'number' && Number.isInteger(parameters.reagentIndex) && parameters.reagentIndex >= 0 && parameters.reagentIndex < reagents.length) setReagentIndex(parameters.reagentIndex)
     if (typeof parameters.concentration === 'number' && [0.001, 0.01, 0.1].includes(parameters.concentration)) setConcentration(parameters.concentration)
@@ -7577,6 +7716,12 @@ function TitrationPractical() {
   const [delivered, setDelivered] = useState(0)
   const [endpointVolume, setEndpointVolume] = useState<number | null>(null)
   const [calculatedConcentration, setCalculatedConcentration] = useState<number | null>(null)
+  useLaboratorySnapshot('chemistry', () => ({ sampleIndex, delivered, endpointVolume, calculatedConcentration }), (snapshot) => {
+    if (typeof snapshot.sampleIndex === 'number') setSampleIndex(snapshot.sampleIndex)
+    if (typeof snapshot.delivered === 'number') setDelivered(snapshot.delivered)
+    if (typeof snapshot.endpointVolume === 'number' || snapshot.endpointVolume === null) setEndpointVolume(snapshot.endpointVolume as number | null)
+    if (typeof snapshot.calculatedConcentration === 'number' || snapshot.calculatedConcentration === null) setCalculatedConcentration(snapshot.calculatedConcentration as number | null)
+  })
   const sample = samples[sampleIndex]
   const titrationPh = (volume: number) => {
     const acidMoles = sample.concentration * acidVolume / 1000
@@ -7647,6 +7792,11 @@ function BiologyLaboratory() {
   const [activity, setActivity] = useState<'microscope' | 'genetics'>('microscope')
   const [first, setFirst] = useState<'BB' | 'Bb' | 'bb'>('Bb')
   const [second, setSecond] = useState<'BB' | 'Bb' | 'bb'>('Bb')
+  useLaboratorySnapshot('biology', () => ({ activity, first, second }), (snapshot) => {
+    if (snapshot.activity === 'microscope' || snapshot.activity === 'genetics') setActivity(snapshot.activity)
+    if (snapshot.first === 'BB' || snapshot.first === 'Bb' || snapshot.first === 'bb') setFirst(snapshot.first)
+    if (snapshot.second === 'BB' || snapshot.second === 'Bb' || snapshot.second === 'bb') setSecond(snapshot.second)
+  })
   useLaboratoryAction('biology', (parameters) => {
     if (typeof parameters.first === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.first)) setFirst(parameters.first as 'BB' | 'Bb' | 'bb')
     if (typeof parameters.second === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.second)) setSecond(parameters.second as 'BB' | 'Bb' | 'bb')
@@ -7669,6 +7819,11 @@ function MicroscopePractical() {
   const [specimenId, setSpecimenId] = useState('onion')
   const [magnification, setMagnification] = useState(100)
   const [focus, setFocus] = useState(80)
+  useLaboratorySnapshot('biology', () => ({ specimenId, magnification, focus }), (snapshot) => {
+    if (typeof snapshot.specimenId === 'string') setSpecimenId(snapshot.specimenId)
+    if (typeof snapshot.magnification === 'number') setMagnification(snapshot.magnification)
+    if (typeof snapshot.focus === 'number') setFocus(snapshot.focus)
+  })
   const specimen = specimens.find((item) => item.id === specimenId) || specimens[0]
   const cellCount = specimenId === 'leaf' ? magnification === 400 ? 3 : 6 : specimenId === 'pond' ? magnification === 400 ? 4 : 9 : magnification === 400 ? 4 : magnification === 100 ? 9 : 16
   const blur = Math.max(0, (70 - focus) / 18)
@@ -7723,6 +7878,12 @@ function PhysicsLaboratory() {
   const [angle, setAngle] = useState(45)
   const [elapsed, setElapsed] = useState(0)
   const [running, setRunning] = useState(false)
+  useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running }), (snapshot) => {
+    if (typeof snapshot.speed === 'number') setSpeed(snapshot.speed)
+    if (typeof snapshot.angle === 'number') setAngle(snapshot.angle)
+    if (typeof snapshot.elapsed === 'number') setElapsed(snapshot.elapsed)
+    if (typeof snapshot.running === 'boolean') setRunning(snapshot.running)
+  })
   useLaboratoryAction('physics', (parameters) => {
     if (typeof parameters.speed === 'number' && parameters.speed >= 5 && parameters.speed <= 50) { setSpeed(parameters.speed); setElapsed(0); setRunning(false) }
     if (typeof parameters.angle === 'number' && parameters.angle >= 5 && parameters.angle <= 85) { setAngle(parameters.angle); setElapsed(0); setRunning(false) }
@@ -7756,6 +7917,11 @@ function MathematicsLaboratory() {
   const [a, setA] = useState(1)
   const [b, setB] = useState(-5)
   const [c, setC] = useState(6)
+  useLaboratorySnapshot('mathematics', () => ({ a, b, c }), (snapshot) => {
+    if (typeof snapshot.a === 'number') setA(snapshot.a)
+    if (typeof snapshot.b === 'number') setB(snapshot.b)
+    if (typeof snapshot.c === 'number') setC(snapshot.c)
+  })
   useLaboratoryAction('mathematics', (parameters) => {
     if (typeof parameters.a === 'number' && parameters.a >= -10 && parameters.a <= 10 && parameters.a !== 0) setA(parameters.a)
     if (typeof parameters.b === 'number' && parameters.b >= -100 && parameters.b <= 100) setB(parameters.b)
@@ -7784,6 +7950,11 @@ function EngineeringLaboratory() {
   const [source, setSource] = useState(12)
   const [r1, setR1] = useState(100)
   const [r2, setR2] = useState(100)
+  useLaboratorySnapshot('engineering', () => ({ source, r1, r2 }), (snapshot) => {
+    if (typeof snapshot.source === 'number') setSource(snapshot.source)
+    if (typeof snapshot.r1 === 'number') setR1(snapshot.r1)
+    if (typeof snapshot.r2 === 'number') setR2(snapshot.r2)
+  })
   useLaboratoryAction('engineering', (parameters) => {
     if (typeof parameters.source === 'number' && parameters.source >= 0 && parameters.source <= 24) setSource(parameters.source)
     if (typeof parameters.r1 === 'number' && parameters.r1 >= 1 && parameters.r1 <= 10000) setR1(parameters.r1)

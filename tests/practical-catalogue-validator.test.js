@@ -7,7 +7,7 @@ function createDatabase() {
   const database = new DatabaseSync(':memory:')
   database.exec(`
     CREATE TABLE schema_migrations (version TEXT PRIMARY KEY);
-    INSERT INTO schema_migrations VALUES ('063');
+    INSERT INTO schema_migrations VALUES ('064');
     CREATE TABLE practical_catalogues (
       id TEXT PRIMARY KEY, institution_id TEXT, country_code TEXT, education_pathway TEXT,
       curriculum_id TEXT, curriculum_version_id TEXT, status TEXT, catalogue_code TEXT

@@ -664,7 +664,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(superAdminOverviewResponse.status, 200)
     const superAdminOverview = await superAdminOverviewResponse.json()
     assert.ok(superAdminOverview.metrics.users >= 5)
-    assert.equal(superAdminOverview.operations.schemaVersion, '063')
+    assert.equal(superAdminOverview.operations.schemaVersion, '064')
     assert.ok(superAdminOverview.operations.databaseSizeBytes > 0)
     assert.equal(typeof superAdminOverview.operations.databaseWalSizeBytes, 'number')
     assert.ok(Array.isArray(superAdminOverview.activity))
@@ -1972,7 +1972,7 @@ test('auth routes, video search, and SPA links work without optional providers',
       classId, laboratoryDefinitionId: labDefinition.id, title: 'Guided practical',
       instructions: 'Record one observation.', procedure: ['Run the virtual experiment.', 'Write down what changed.'],
       rubric: ['Observation is clear.'], practicalRevisionId: practicalDraft.id,
-      assistanceMode: 'controlled_exam', examRestricted: true, maxAttempts: 1, allowReset: false,
+      assistanceMode: 'controlled_exam', examRestricted: true, maxAttempts: 1, allowReset: false, examDurationMinutes: 45,
     })
     assert.equal(labAssignmentResponse.status, 201)
     const labAssignment = (await labAssignmentResponse.json()).assignment
@@ -1982,6 +1982,7 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(labAssignment.exam_restricted, 1)
     assert.equal(labAssignment.max_attempts, 1)
     assert.equal(labAssignment.allow_reset, 0)
+    assert.equal(labAssignment.exam_duration_minutes, 45)
     assert.equal((await apiRequest(`/teacher/lab-assignments/${labAssignmentId}`, teacher.cookie, 'PATCH', { status: 'published' })).status, 200)
     const labCoverage = await apiRequest(`/teacher/lab-coverage?classId=${classId}`, teacher.cookie)
     assert.equal(labCoverage.status, 200)
@@ -2004,6 +2005,8 @@ test('auth routes, video search, and SPA links work without optional providers',
     assert.equal(assignedSession.assistance_mode, 'controlled_exam')
     assert.equal(assignedSession.exam_restricted, 1)
     assert.equal(assignedSession.attempt_number, 1)
+    assert.ok(assignedSession.exam_started_at)
+    assert.ok(assignedSession.exam_ends_at)
     const savedSimulationState = await apiRequest(`/laboratories/sessions/${assignedSessionId}/state`, sessionCookie, 'PUT', {
       state: { lab: 'chemistry', volumeMl: 12.5, paused: false },
     })

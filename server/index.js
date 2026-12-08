@@ -3963,15 +3963,26 @@ const route = async (req, res) => {
           WHERE user_id = ? AND teacher_lab_assignment_id = ?`)
         .get(user.id, teacherAssignment.id).count + 1
       : 1
+    const examStartedAt = examRestricted ? new Date().toISOString() : null
+    const examDurationMinutes = examRestricted
+      ? teacherAssignment?.exam_duration_minutes
+      : null
+    if (examRestricted && (!Number.isInteger(examDurationMinutes) || examDurationMinutes < 1)) {
+      throw fail(409, 'The controlled examination duration is not configured.')
+    }
+    const examEndsAt = examRestricted
+      ? new Date(Date.now() + examDurationMinutes * 60_000).toISOString()
+      : null
     db.prepare(`
       INSERT INTO laboratory_sessions
         (id,institution_id,user_id,laboratory_definition_id,unit_offering_id,outcome_id,parameters_json,
-         teacher_lab_assignment_id,practical_revision_id,completion_mode,assistance_mode,exam_restricted,attempt_number)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         teacher_lab_assignment_id,practical_revision_id,completion_mode,assistance_mode,exam_restricted,attempt_number,
+         exam_started_at,exam_ends_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, assignmentInstitutionId, user.id, definition.id, unitOfferingId || null, outcomeId || null,
       JSON.stringify(body.parameters && typeof body.parameters === 'object' ? body.parameters : {}),
       teacherAssignment?.id || null, teacherAssignment?.practical_revision_id || null, completionMode,
-      assistanceMode, examRestricted ? 1 : 0, attemptNumber)
+      assistanceMode, examRestricted ? 1 : 0, attemptNumber, examStartedAt, examEndsAt)
     db.prepare(`INSERT INTO laboratory_attempt_events
       (id, session_id, user_id, event_type, attempt_number, event_json)
       VALUES (?, ?, ?, 'started', ?, ?)`)
@@ -3995,6 +4006,14 @@ const route = async (req, res) => {
     }
     const body=await readBody(req)
     const status=['in_progress','paused','submitted','archived'].includes(body.status)?body.status:session.status
+    if (session.exam_restricted === 1 && session.exam_ends_at
+      && Date.now() >= Date.parse(session.exam_ends_at)) {
+      if (!session.exam_locked_at) {
+        db.prepare(`UPDATE laboratory_sessions SET exam_locked_at = CURRENT_TIMESTAMP
+          WHERE id = ? AND exam_locked_at IS NULL`).run(session.id)
+      }
+      throw fail(409, 'The controlled examination time has expired.')
+    }
     db.prepare(`UPDATE laboratory_sessions SET status=?,parameters_json=?,submitted_at=?,paused_at=? WHERE id=?`).run(status,
       JSON.stringify(body.parameters&&typeof body.parameters==='object'?body.parameters:JSON.parse(session.parameters_json||'{}')),
       status==='submitted'?new Date().toISOString():session.submitted_at,
@@ -4047,6 +4066,10 @@ const route = async (req, res) => {
     const session = db.prepare(`SELECT * FROM laboratory_sessions
       WHERE id = ? AND user_id = ?`).get(sessionId, user.id)
     if (!session) throw fail(404, 'Laboratory session not found.')
+    if (session.exam_restricted === 1 && session.exam_ends_at
+      && Date.now() >= Date.parse(session.exam_ends_at)) {
+      throw fail(409, 'The controlled examination time has expired.')
+    }
     if (method === 'GET') {
       const state = db.prepare(`SELECT * FROM laboratory_simulation_states
         WHERE session_id = ?`).get(session.id)
@@ -4061,6 +4084,16 @@ const route = async (req, res) => {
     const body = await readBody(req)
     if (!body.state || typeof body.state !== 'object' || Array.isArray(body.state)) {
       throw fail(400, 'A simulation state object is required.')
+    }
+    if (body.reset === true) {
+      if (!session.teacher_lab_assignment_id) {
+        throw fail(400, 'Resets are only available for teacher-assigned practicals.')
+      }
+      const assignment = db.prepare(`SELECT allow_reset FROM teacher_lab_assignments
+        WHERE id = ?`).get(session.teacher_lab_assignment_id)
+      if (!assignment || assignment.allow_reset !== 1) {
+        throw fail(403, 'Resetting this practical is disabled by the teacher.')
+      }
     }
     const stateJson = JSON.stringify(body.state)
     if (stateJson.length > 20000) throw fail(400, 'Simulation state must be under 20,000 characters.')
@@ -4083,9 +4116,10 @@ const route = async (req, res) => {
         WHERE id = ?`).run(stateJson, session.id)
       db.prepare(`INSERT INTO laboratory_attempt_events
         (id, session_id, user_id, event_type, attempt_number, event_json)
-        VALUES (?, ?, ?, 'state_saved', ?, ?)`)
-        .run(randomUUID(), session.id, user.id, session.attempt_number,
-          JSON.stringify({ revision }))
+        VALUES (?, ?, ?, ?, ?, ?)`)
+        .run(randomUUID(), session.id, user.id,
+          body.reset === true ? 'reset' : 'state_saved', session.attempt_number,
+          JSON.stringify({ revision, reset: body.reset === true }))
       db.exec('COMMIT')
     } catch (error) {
       db.exec('ROLLBACK')
@@ -4108,6 +4142,10 @@ const route = async (req, res) => {
       JOIN laboratory_definitions definition ON definition.id = session.laboratory_definition_id
       WHERE session.id = ? AND session.user_id = ?`).get(sessionId, user.id)
     if (!session) throw fail(404, 'Laboratory session not found.')
+    if (session.exam_restricted === 1 && session.exam_ends_at
+      && Date.now() >= Date.parse(session.exam_ends_at)) {
+      throw fail(409, 'The controlled examination time has expired.')
+    }
     if (session.exam_restricted === 1 || session.assistance_mode === 'controlled_exam') {
       throw fail(403, 'AI laboratory assistance is disabled in controlled examination mode.')
     }
@@ -6420,6 +6458,7 @@ and separate it from verified curriculum content.`
       assignment.instructions, assignment.procedure_json, assignment.rubric_json, assignment.due_at,
       assignment.practical_revision_id, practical.title AS practical_title,
       assignment.assistance_mode, assignment.exam_restricted, assignment.max_attempts, assignment.allow_reset,
+      assignment.exam_duration_minutes,
       definition.code AS laboratory_code, definition.title AS laboratory_title, definition.discipline,
       class.name AS class_name
       FROM teacher_lab_assignments assignment
@@ -6449,6 +6488,12 @@ and separate it from verified curriculum content.`
       throw fail(400, 'Choose guided, free practice or controlled examination mode.')
     }
     const examRestricted = assistanceMode === 'controlled_exam' || body.examRestricted === true
+    const examDurationMinutes = body.examDurationMinutes === undefined
+      ? 60
+      : Number(body.examDurationMinutes)
+    if (examRestricted && (!Number.isInteger(examDurationMinutes) || examDurationMinutes < 1 || examDurationMinutes > 720)) {
+      throw fail(400, 'Controlled examinations require a duration from 1 to 720 minutes.')
+    }
     const maxAttempts = body.maxAttempts === undefined || body.maxAttempts === null
       ? null
       : Number(body.maxAttempts)
@@ -6498,10 +6543,10 @@ and separate it from verified curriculum content.`
     const id = randomUUID()
     db.prepare(`INSERT INTO teacher_lab_assignments
       (id, class_id, teacher_user_id, laboratory_definition_id, title, instructions, procedure_json,
-       rubric_json, due_at, practical_revision_id, assistance_mode, exam_restricted, max_attempts, allow_reset)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
+       rubric_json, due_at, practical_revision_id, assistance_mode, exam_restricted, max_attempts, allow_reset, exam_duration_minutes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(id, classRow.id, user.id, definition.id, title, instructions,
       JSON.stringify(procedure), JSON.stringify(rubric), dueAt, practicalRevisionId || null,
-      assistanceMode, examRestricted ? 1 : 0, maxAttempts, allowReset)
+      assistanceMode, examRestricted ? 1 : 0, maxAttempts, allowReset, examRestricted ? examDurationMinutes : null)
     recordAudit(user.id, 'teacher.lab_assignment_drafted', 'teacher_lab_assignment', id, {
       classId: classRow.id, definitionId, practicalRevisionId: practicalRevisionId || null,
     })
@@ -6531,10 +6576,18 @@ and separate it from verified curriculum content.`
       throw fail(400, 'Maximum attempts must be a whole number from 1 to 20.')
     }
     const allowReset = body.allowReset === undefined ? assignment.allow_reset : body.allowReset ? 1 : 0
+    const examDurationMinutes = body.examDurationMinutes === undefined
+      ? assignment.exam_duration_minutes
+      : body.examDurationMinutes === null ? null : Number(body.examDurationMinutes)
+    if (examRestricted === 1
+      && (!Number.isInteger(examDurationMinutes) || examDurationMinutes < 1 || examDurationMinutes > 720)) {
+      throw fail(400, 'Controlled examinations require a duration from 1 to 720 minutes.')
+    }
     const result = db.prepare(`UPDATE teacher_lab_assignments SET status = ?, assistance_mode = ?,
-      exam_restricted = ?, max_attempts = ?, allow_reset = ?, updated_at = CURRENT_TIMESTAMP
+      exam_restricted = ?, max_attempts = ?, allow_reset = ?, exam_duration_minutes = ?, updated_at = CURRENT_TIMESTAMP
       WHERE id = ? AND teacher_user_id = ?`)
-      .run(status, assistanceMode, examRestricted, maxAttempts, allowReset, assignment.id, user.id)
+      .run(status, assistanceMode, examRestricted, maxAttempts, allowReset,
+        examRestricted ? examDurationMinutes : null, assignment.id, user.id)
     if (!result.changes) throw fail(409, 'Virtual-lab assignment changed while saving.')
     recordAudit(user.id, `teacher.lab_assignment_${status}`, 'teacher_lab_assignment', assignment.id)
     send(res, 200, { assignment: db.prepare('SELECT * FROM teacher_lab_assignments WHERE id = ?').get(assignment.id) })
