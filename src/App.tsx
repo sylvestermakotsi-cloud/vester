@@ -12,6 +12,8 @@ import {
 import { readOfflineRecord, writeOfflineRecord } from './offline-store'
 import { VisualResourceBrowser, type VisualResource } from './VisualResourceBrowser'
 import { DailyMotivation } from './DailyMotivation'
+import ExperimentDesigner from './laboratory/ExperimentDesigner'
+import { buildInstructorContext } from './laboratory/instructor-context'
 import {
   calculateCircuit,
   calculateProjectile,
@@ -6839,10 +6841,13 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false)
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false)
   const [selectedEquipment, setSelectedEquipment] = useState('')
+  const [procedureStep, setProcedureStep] = useState(0)
+  const [workspacePractical, setWorkspacePractical] = useState<{ id: string; lab: LabId } | null>(null)
   const [workspacePaused, setWorkspacePaused] = useState(false)
   const [lowPowerMode, setLowPowerMode] = useState(false)
   const activeSessions = useRef(new Map<LabId, LaboratorySession>())
   const pendingSessions = useRef(new Map<LabId, Promise<LaboratorySession>>())
+  const catalogueRequestVersion = useRef(0)
   const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
     { id: 'electronics', title: 'Electronics', description: 'Circuits and Ohm’s Law', icon: <Zap size={20} /> },
     { id: 'programming', title: 'Programming', description: 'C and other runnable languages', icon: <BookOpen size={20} /> },
@@ -6942,6 +6947,20 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   useEffect(() => {
     setSelectedEquipment('')
     setWorkspacePaused(false)
+    setProcedureStep(0)
+    if (workspacePractical && workspacePractical.lab !== lab) setWorkspacePractical(null)
+  }, [lab])
+
+  useEffect(() => {
+    const handleRestore = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: LabId; snapshot?: Record<string, unknown> }>).detail
+      const step = detail?.snapshot?.procedureStep
+      if (detail?.lab === lab && typeof step === 'number' && Number.isInteger(step) && step >= 0 && step <= 30) {
+        setProcedureStep(step)
+      }
+    }
+    window.addEventListener('laboratory:state-restore', handleRestore)
+    return () => window.removeEventListener('laboratory:state-restore', handleRestore)
   }, [lab])
 
   useEffect(() => {
@@ -7003,13 +7022,25 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
     }))
     setSyncError('')
   }
+  const saveExperimentNotebookReport = async (targetLab: LabId, entry: LabNotebookEntry) => {
+    saveLabNotebookEntry(userId, targetLab, entry)
+    await persistLabEntry(targetLab, entry)
+  }
 
   const openCataloguePractical = async (revisionId: string) => {
+    const requestVersion = ++catalogueRequestVersion.current
     try {
       const { practical } = await API<{ practical: CataloguePracticalDetail }>(`/practicals/${revisionId}`)
-      setSelectedCataloguePractical(practical)
-      setCatalogueError('')
-    } catch (reason) { setCatalogueError(reason instanceof Error ? reason.message : 'Could not open this practical.') }
+      if (requestVersion === catalogueRequestVersion.current) {
+        setSelectedCataloguePractical(practical)
+        setCatalogueError('')
+        if (workspacePractical?.id !== revisionId) setWorkspacePractical(null)
+      }
+    } catch (reason) {
+      if (requestVersion === catalogueRequestVersion.current) {
+        setCatalogueError(reason instanceof Error ? reason.message : 'Could not open this practical.')
+      }
+    }
   }
   const askLaboratoryInstructor = async (event: FormEvent) => {
     event.preventDefault()
@@ -7023,17 +7054,29 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       if (session.exam_restricted || session.assistance_mode === 'controlled_exam') {
         throw new Error('AI laboratory assistance is disabled in controlled examination mode.')
       }
+      const detail: { lab: LabId; snapshot?: Record<string, unknown> } = { lab }
+      window.dispatchEvent(new CustomEvent('laboratory:state-request', { detail }))
+      const selectedPractical = workspacePractical?.lab === lab
+        && selectedCataloguePractical?.id === workspacePractical.id
+        && (!session.practical_revision_id || session.practical_revision_id === workspacePractical.id)
+        ? { ...selectedCataloguePractical, lab }
+        : null
+      const instructorContext = buildInstructorContext({
+        lab,
+        snapshot: { ...(detail.snapshot || {}), procedureStep },
+        assignedPracticalId: session.practical_revision_id || null,
+        parameters: session.parameters_json || '{}',
+        practical: selectedPractical,
+        procedureStep,
+        observations: (serverEntries[lab] || []).slice(0, 10).map((entry) =>
+          `${entry.measurement}: ${entry.observation}${entry.conclusion ? ` Conclusion: ${entry.conclusion}` : ''}`,
+        ),
+      })
       const result = await API<{ guidance: string; disclaimer: string }>(
         `/laboratories/sessions/${encodeURIComponent(session.id)}/instructor`,
         request('POST', {
           question: instructorQuestion,
-          procedureStep: 0,
-          state: {
-            lab,
-            assignedPracticalId: session.practical_revision_id || null,
-            parameters: session.parameters_json || '{}',
-          },
-          observations: [],
+          ...instructorContext,
         }),
       )
       setInstructorAnswer(result.guidance)
@@ -7049,6 +7092,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       const session = await ensureSession(lab)
       const detail: { lab: LabId; snapshot?: Record<string, unknown> } = { lab }
       window.dispatchEvent(new CustomEvent('laboratory:state-request', { detail }))
+      detail.snapshot = { ...(detail.snapshot || {}), procedureStep }
       await API(
         `/laboratories/sessions/${encodeURIComponent(session.id)}/state`,
         request('PUT', {
@@ -7102,7 +7146,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   })
 
   const activeLab = labs.find((item) => item.id === lab)!
-  const openCatalogueInWorkspace = (practical: CataloguePractical) => {
+  const openCatalogueInWorkspace = async (practical: CataloguePractical) => {
     const subject = `${practical.subject_name} ${practical.title} ${practical.topic}`.toLowerCase()
     const targetLab: LabId =
       /chem|acid|base|titration|salt|reaction/.test(subject) ? 'chemistry'
@@ -7112,7 +7156,19 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       : /statistic|probab|data|regression/.test(subject) ? 'statistics'
       : /math|algebra|geometry|function|quadratic/.test(subject) ? 'mathematics'
       : 'electronics'
+    const requestVersion = ++catalogueRequestVersion.current
+    setWorkspacePractical({ id: practical.revision_id, lab: targetLab })
+    setSelectedCataloguePractical(null)
     setLab(targetLab)
+    setCatalogueError('')
+    try {
+      const { practical: detail } = await API<{ practical: CataloguePracticalDetail }>(`/practicals/${practical.revision_id}`)
+      if (requestVersion === catalogueRequestVersion.current) setSelectedCataloguePractical(detail)
+    } catch (reason) {
+      if (requestVersion === catalogueRequestVersion.current) {
+        setCatalogueError(reason instanceof Error ? reason.message : 'Could not load the practical details.')
+      }
+    }
     window.requestAnimationFrame(() => document.getElementById('lab-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
   }
   const equipmentLibrary: Record<LabId, string[]> = {
@@ -7240,7 +7296,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
           <div className="lab-workspace-canvas-heading"><div><span className="eyebrow">INTERACTIVE EXPERIMENT CANVAS</span><h2>{activeLab.title} · {lab === 'electronics' ? 'Electricity' : activeLab.description}</h2></div><span className="lab-live-reading">LIVE</span></div>
           {selectedEquipment && <div className="lab-selected-component" role="status"><Check size={13} /> Added to workspace: <strong>{selectedEquipment}</strong><button type="button" onClick={() => setSelectedEquipment('')} aria-label="Clear selected component"><X size={13} /></button></div>}
           <div id="lab-simulator" className="lab-workspace-simulator">
-            {lab === 'electronics' && <ElectronicsLaboratory />}
+            {lab === 'electronics' && <ElectronicsLaboratory onSaveReport={(entry) => saveExperimentNotebookReport('electronics', entry)} />}
             {lab === 'programming' && <ProgrammingLaboratory />}
             {lab === 'statistics' && <StatisticsLaboratory />}
             {lab === 'chemistry' && <>
@@ -7253,11 +7309,16 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
               <ChemistryLaboratory />
             </>}
             {lab === 'biology' && <BiologyLaboratory />}
-            {lab === 'physics' && <PhysicsLaboratory />}
+            {lab === 'physics' && <PhysicsLaboratory onSaveReport={(entry) => saveExperimentNotebookReport('physics', entry)} />}
             {lab === 'mathematics' && <MathematicsLaboratory />}
             {lab === 'engineering' && <EngineeringLaboratory />}
           </div>
-          <LaboratoryPracticalGuide lab={lab} labTitle={activeLab.title} />
+          <LaboratoryPracticalGuide
+            lab={lab}
+            labTitle={activeLab.title}
+            procedureStep={procedureStep}
+            onProgress={setProcedureStep}
+          />
         </main>
         <aside className="lab-workspace-instructions">
           <div className="lab-workspace-panel-heading"><div><span className="eyebrow">WORKBENCH</span><h3>Instructions & instructor</h3></div><Brain size={15} /></div>
@@ -7296,7 +7357,12 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   </>
 }
 
-function LaboratoryPracticalGuide({ lab, labTitle }: { lab: LabId; labTitle: string }) {
+function LaboratoryPracticalGuide({ lab, labTitle, procedureStep, onProgress }: {
+  lab: LabId
+  labTitle: string
+  procedureStep: number
+  onProgress: (step: number) => void
+}) {
   type Paper = { id: string; title: string; status: 'queued' | 'processing' | 'ready' | 'failed'; processing_error?: string }
   const [file, setFile] = useState<File | null>(null)
   const [paper, setPaper] = useState<Paper | null>(null)
@@ -7313,16 +7379,20 @@ function LaboratoryPracticalGuide({ lab, labTitle }: { lab: LabId; labTitle: str
   useEffect(() => {
     setGuide(null)
     setActiveStep(0)
+    onProgress(0)
     setDraftAnswer('')
     setStepStarted(false)
     if (!paper) { setAnswers({}); return }
     try { setAnswers(JSON.parse(localStorage.getItem(storageKey) || '{}') as Record<number, string>) } catch { setAnswers({}) }
-  }, [lab, paper?.id])
+  }, [lab, paper?.id, onProgress])
+
+  useEffect(() => setActiveStep(procedureStep), [procedureStep])
 
   const runStep = (index: number, plan = guide) => {
     const step = plan?.steps[index]
     if (!step) return
     setActiveStep(index)
+    onProgress(index)
     setDraftAnswer(answers[index] || '')
     setStepStarted(true)
     window.dispatchEvent(new CustomEvent<LabActionDetail>('laboratory:guided-action', { detail: { lab, parameters: step.controls || {} } }))
@@ -7585,7 +7655,7 @@ function CircuitDiagram({ voltage, resistance, secondResistance, topology, switc
   </div>
 }
 
-function ElectronicsLaboratory() {
+function ElectronicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNotebookEntry) => Promise<void> }) {
   const [voltage, setVoltage] = useState(12)
   const [resistance, setResistance] = useState(4)
   const [secondResistance, setSecondResistance] = useState(6)
@@ -7658,6 +7728,14 @@ function ElectronicsLaboratory() {
   }
   return <>
     <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} /><Suspense fallback={<LazyPageFallback label="Loading 3D circuit apparatus…" />}><SharedApparatus3D subject="electronics" practical={topology} measurements={{ current, voltage, resistance, secondResistance }} layout={apparatusLayout} onLayoutChange={setApparatusLayout} switchClosed={switchClosed} onSwitchChange={() => setSwitchClosed((closed) => !closed)} topology={topology} /></Suspense>{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
+    <ExperimentDesigner lab="electronics" practicalTitle={`${topology} circuit investigation`} measurements={[
+      { key: 'source-voltage', label: 'Supply voltage', value: voltage, unit: 'V' },
+      { key: 'resistance-1', label: 'Resistance R1', value: resistance, unit: 'Ω' },
+      ...(topology === 'single' ? [] : [{ key: 'resistance-2', label: 'Resistance R2', value: secondResistance, unit: 'Ω' }]),
+      { key: 'equivalent-resistance', label: 'Equivalent resistance', value: equivalentResistance, unit: 'Ω' },
+      { key: 'current', label: 'Circuit current', value: current, unit: 'A' },
+      { key: 'power', label: 'Circuit power', value: power, unit: 'W' },
+    ]} onSaveReport={onSaveReport} />
     <section className="lab-tinkercad panel"><div className="lab-tinkercad-heading"><div><span className="eyebrow">CIRCUIT BUILDER</span><h2>Connect a Tinkercad circuit</h2><p>Open Tinkercad to create or sign in, then paste the circuit’s shareable embed link here. Private editor pages require your Tinkercad account.</p></div><a className="button-secondary" href="https://www.tinkercad.com/circuits" target="_blank" rel="noreferrer">Launch Tinkercad <ArrowRight size={14} /></a></div><form className="lab-tinkercad-connect" onSubmit={connectCircuit}><label className="lab-text-field"><span>Circuit embed link</span><input type="url" value={circuitInput} onChange={(event) => setCircuitInput(event.target.value)} placeholder="https://www.tinkercad.com/embed/..." required /></label><Button type="submit">Connect circuit <ArrowRight size={14} /></Button></form>{circuitError && <p className="lab-inline-error" role="alert">{circuitError}</p>}{workspace && circuitEmbedUrl && <div className="lab-tinkercad-frame-wrap"><iframe className="lab-tinkercad-frame" src={circuitEmbedUrl} title="Shared Tinkercad circuit" referrerPolicy="no-referrer-when-downgrade" allow="fullscreen" /><a className="button-secondary" href={circuitEmbedUrl} target="_blank" rel="noreferrer">Open circuit separately <ArrowRight size={14} /></a></div>}</section>
   </>
 }
@@ -8021,7 +8099,7 @@ function MicroscopePractical() {
   </div>
 }
 
-function PhysicsLaboratory() {
+function PhysicsLaboratory({ onSaveReport }: { onSaveReport: (entry: LabNotebookEntry) => Promise<void> }) {
   const [speed, setSpeed] = useState(20)
   const [angle, setAngle] = useState(45)
   const [elapsed, setElapsed] = useState(0)
@@ -8099,6 +8177,29 @@ function PhysicsLaboratory() {
   const imageDistance = 1 / (1 / focalLength - 1 / objectDistance)
   const magnification = -imageDistance / objectDistance
   const imageValid = imageDistance > 0
+  const designMeasurements = activity === 'projectile'
+    ? [
+        { key: 'speed', label: 'Launch speed', value: speed, unit: 'm/s' },
+        { key: 'angle', label: 'Launch angle', value: angle, unit: '°' },
+        { key: 'range', label: 'Calculated range', value: range, unit: 'm' },
+        { key: 'maximum-height', label: 'Calculated maximum height', value: height, unit: 'm' },
+        { key: 'flight-time', label: 'Calculated flight time', value: time, unit: 's' },
+        { key: 'elapsed-time', label: 'Elapsed time', value: simulationTime, unit: 's' },
+      ]
+    : activity === 'mechanics'
+      ? [
+          { key: 'mass', label: 'Mass', value: mass, unit: 'kg' },
+          { key: 'force', label: 'Applied force', value: force, unit: 'N' },
+          { key: 'friction', label: 'Coefficient of friction', value: friction, unit: '—' },
+          { key: 'friction-force', label: 'Calculated friction force', value: frictionForce, unit: 'N' },
+          { key: 'acceleration', label: 'Calculated acceleration', value: acceleration, unit: 'm/s²' },
+        ]
+      : [
+          { key: 'focal-length', label: 'Focal length', value: focalLength, unit: 'cm' },
+          { key: 'object-distance', label: 'Object distance', value: objectDistance, unit: 'cm' },
+          { key: 'image-distance', label: 'Calculated image distance', value: imageDistance, unit: 'cm' },
+          { key: 'magnification', label: 'Calculated magnification', value: magnification, unit: '×' },
+        ]
   return <section className="lab-workbench panel">
     <div className="lab-workbench-heading"><div><span className="eyebrow">PHYSICS LABORATORY</span><h2>Motion, force and light investigations</h2></div></div>
     <Suspense fallback={<LazyPageFallback label="Loading 3D physics apparatus…" />}><SharedApparatus3D
@@ -8108,6 +8209,7 @@ function PhysicsLaboratory() {
       layout={apparatusLayout}
       onLayoutChange={setApparatusLayout}
     /></Suspense>
+    <ExperimentDesigner lab="physics" practicalTitle={`${activity} investigation`} measurements={designMeasurements} onSaveReport={onSaveReport} />
     <div className="lab-activity-tabs" role="tablist" aria-label="Physics practical">
       <button type="button" role="tab" aria-selected={activity === 'projectile'} className={activity === 'projectile' ? 'active' : ''} onClick={() => setActivity('projectile')}>Projectile motion</button>
       <button type="button" role="tab" aria-selected={activity === 'mechanics'} className={activity === 'mechanics' ? 'active' : ''} onClick={() => setActivity('mechanics')}>Forces & friction</button>

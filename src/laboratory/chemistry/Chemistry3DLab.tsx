@@ -9,6 +9,8 @@ import type { FormEvent } from 'react'
 import { DoubleSide, Plane, Vector3, type Mesh } from 'three'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Beaker, Check, ChevronDown, Gauge, Lightbulb, Pause, Play, RotateCcw, Save, Settings2, ShieldAlert, TestTube2, Waves } from 'lucide-react'
 import { calculateStrongAcidBasePH, calculateStrongMonoproticAcidConcentration } from './chemistry-model.js'
+import ExperimentDesigner from '../ExperimentDesigner'
+import ApparatusInspector from '../ApparatusInspector'
 import './chemistry-lab.css'
 
 type Sample = { name: string; concentration: number }
@@ -896,6 +898,7 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
             : equipmentLayout[selectedEquipment as EquipmentId]
               ? <div className="chemistry-position-controls"><span>Drag {equipmentNames[selectedEquipment as EquipmentId]} in the scene to place it</span><button type="button" onClick={() => setEquipmentLayout((current) => ({ ...current, [selectedEquipment]: { ...current[selectedEquipment as EquipmentId], rotation: current[selectedEquipment as EquipmentId].rotation + Math.PI / 12 } }))}>Rotate selected</button></div>
               : null}
+          <ApparatusInspector id={selectedEquipment} />
         </div>
 
         <aside className="chemistry-control-panel">
@@ -953,6 +956,20 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
         {calculatedConcentration !== null && <p className="chemistry-result-feedback" role="status">Calculated {calculatedConcentration.toFixed(4)} mol/L · reference value {firstAvailableSample.concentration.toFixed(3)} mol/L. {Math.abs(calculatedConcentration - firstAvailableSample.concentration) / firstAvailableSample.concentration < 0.02 ? 'Excellent precision.' : 'Consider repeating with smaller additions near the endpoint.'}</p>}
         {calculatedConcentration !== null && <button className="chemistry-save-result" type="button" onClick={() => void saveResult()} disabled={resultSaved || savingResult}><Save size={14} /> {savingResult ? 'Saving result…' : resultSaved ? 'Saved to notebook' : 'Record result in laboratory notebook'}</button>}
       </section>
+
+      <ExperimentDesigner
+        lab="chemistry"
+        practicalTitle="Acid–base titration"
+        measurements={[
+          { key: 'sample-concentration', label: 'Acid sample concentration', value: sample.concentration, unit: 'mol/L' },
+          { key: 'naoh-volume', label: 'NaOH delivered', value: volumeFromBurette, unit: 'mL' },
+          { key: 'flask-volume', label: 'Liquid volume in flask', value: volumeInFlask, unit: 'mL' },
+          { key: 'pH', label: 'Calculated pH', value: ph, unit: 'pH' },
+          ...(endpoint === null ? [] : [{ key: 'endpoint', label: 'Recorded endpoint', value: endpoint, unit: 'mL' }]),
+          ...(calculatedConcentration === null ? [] : [{ key: 'acid-concentration', label: 'Calculated acid concentration', value: calculatedConcentration, unit: 'mol/L' }]),
+        ]}
+        onSaveReport={onRecordResult}
+      />
 
       {records.length > 0 && <section className="chemistry-notebook-records"><h3>Saved titration results</h3>{records.map((record) => <article key={record.id}><span>{record.sample} · {new Date(record.recordedAt).toLocaleString()}</span><strong>{record.calculated.toFixed(4)} mol/L</strong><small>Endpoint {record.endpoint.toFixed(2)} mL · reference {record.actual.toFixed(3)} mol/L</small></article>)}</section>}
 

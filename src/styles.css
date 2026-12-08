@@ -984,6 +984,45 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-3d-apparatus-controls .lab-3d-placement-feedback { margin-left: auto; color: var(--success, #32845e); }
 .lab-3d-fallback { display: grid; min-height: 280px; place-items: center; padding: 22px; color: var(--muted); font-size: 12px; text-align: center; }
 .lab-3d-apparatus canvas { touch-action: none; }
+.lab-apparatus-inspector { display: grid; gap: 8px; margin: 0 10px 10px; border: 1px solid var(--line); border-radius: 8px; padding: 10px; background: var(--surface); }
+.lab-apparatus-inspector-heading { display: flex; align-items: center; gap: 6px; color: var(--text-strong); font-size: 10px; }
+.lab-apparatus-inspector-heading svg { color: var(--purple); }
+.lab-apparatus-inspector-heading span { margin-left: auto; color: var(--muted); font-size: 9px; text-transform: capitalize; }
+.lab-apparatus-inspector dl { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin: 0; }
+.lab-apparatus-inspector dl > div { display: grid; gap: 3px; align-content: start; }
+.lab-apparatus-inspector dt { color: var(--muted); font-size: 9px; font-weight: 700; }
+.lab-apparatus-inspector dd { margin: 0; color: var(--text); font-size: 9px; line-height: 1.45; }
+.lab-experiment-designer { display: grid; gap: 12px; margin: 12px 0; border: 1px solid var(--line); padding: 14px; background: var(--surface); }
+.lab-experiment-designer-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }
+.lab-experiment-designer-heading h3 { margin: 4px 0 0; color: var(--text-strong); font-size: 14px; }
+.lab-experiment-designer-heading > span { flex: 0 0 auto; border: 1px solid var(--line); border-radius: 20px; padding: 4px 8px; color: var(--muted); font-size: 9px; }
+.lab-experiment-design-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.lab-experiment-design-fields > label { display: grid; align-content: start; gap: 5px; color: var(--text-strong); font-size: 10px; font-weight: 700; }
+.lab-experiment-design-fields input, .lab-experiment-design-fields select, .lab-experiment-design-fields textarea { width: 100%; min-height: 34px; border: 1px solid var(--line); border-radius: 7px; padding: 7px 8px; background: var(--surface); color: var(--text); font: inherit; font-weight: 400; }
+.lab-experiment-design-fields textarea { resize: vertical; }
+.lab-experiment-hypothesis, .lab-experiment-controls { grid-column: span 2; }
+.lab-experiment-dependent { display: flex; align-content: flex-start; flex-wrap: wrap; gap: 7px 12px; min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 7px; padding: 8px; }
+.lab-experiment-dependent legend { padding: 0 3px; color: var(--text-strong); font-size: 10px; font-weight: 700; }
+.lab-experiment-dependent label { display: inline-flex; align-items: center; gap: 5px; color: var(--muted); font-size: 9px; }
+.lab-experiment-dependent input { width: 14px; min-height: 14px; margin: 0; }
+.lab-experiment-hint { margin: 0; border-left: 3px solid #d5a548; padding: 7px 9px; background: var(--surface-soft); color: var(--muted); font-size: 10px; line-height: 1.45; }
+.lab-experiment-actions { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.lab-experiment-actions > span { max-width: 560px; color: var(--muted); font-size: 9px; line-height: 1.4; }
+.lab-experiment-actions > button { display: inline-flex; min-height: 31px; align-items: center; gap: 5px; border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; background: var(--surface-soft); color: var(--text-strong); font-size: 10px; cursor: pointer; }
+.lab-experiment-actions > button:disabled { cursor: not-allowed; opacity: .5; }
+.lab-experiment-summary { display: grid; gap: 5px; border-radius: 8px; padding: 10px; background: var(--surface-soft); }
+.lab-experiment-summary > strong { color: var(--text-strong); font-size: 10px; }
+.lab-experiment-summary > p { margin: 0; color: var(--muted); font-size: 9px; }
+.lab-experiment-summary > div { display: flex; flex-wrap: wrap; gap: 6px; }
+.lab-experiment-summary > div > span { border: 1px solid var(--line); border-radius: 7px; padding: 5px 7px; color: var(--text); font-size: 9px; }
+.lab-experiment-trials { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.lab-experiment-trials > li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 8px; border: 1px solid var(--line); border-radius: 7px; padding: 8px; }
+.lab-experiment-trials > li > span { display: flex; align-items: center; gap: 8px; }
+.lab-experiment-trials > li strong { color: var(--text-strong); font-size: 10px; }
+.lab-experiment-trials time { color: var(--muted); font-size: 9px; }
+.lab-experiment-trials p { grid-column: 1; margin: 0; color: var(--text); font-size: 9px; line-height: 1.45; }
+.lab-experiment-trials button { grid-column: 2; grid-row: 1 / span 2; align-self: center; border: 0; background: transparent; color: var(--muted); cursor: pointer; }
+.lab-experiment-report-actions { justify-content: flex-end; }
 .lab-placed-components { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; margin: 8px 0 12px; }
 .lab-placed-components > span { flex-basis: 100%; color: var(--muted); font-size: 9px; font-weight: 800; text-transform: uppercase; letter-spacing: .06em; }
 .lab-placed-components button { display: inline-flex; align-items: center; gap: 5px; min-height: 28px; border: 1px solid var(--line); border-radius: 20px; padding: 5px 8px; background: var(--surface-soft); color: var(--text); font-size: 9px; cursor: pointer; }
@@ -1107,6 +1146,13 @@ button:disabled { cursor: not-allowed; opacity: .58; }
   .lab-3d-apparatus-heading { align-items: flex-start; flex-direction: column; }
   .lab-3d-apparatus-heading label { align-self: flex-start; }
   .lab-3d-apparatus-controls .lab-3d-placement-feedback { width: 100%; margin-left: 0; }
+}
+@media (max-width: 540px) {
+  .lab-apparatus-inspector dl { grid-template-columns: minmax(0, 1fr); }
+  .lab-experiment-design-fields { grid-template-columns: minmax(0, 1fr); }
+  .lab-experiment-hypothesis, .lab-experiment-controls { grid-column: auto; }
+  .lab-experiment-actions { align-items: stretch; flex-direction: column; }
+  .lab-experiment-actions > button { justify-content: center; }
 }
 @media (max-width: 1180px) {
   .lab-workspace-body { grid-template-columns: 180px minmax(0, 1fr) 240px; }

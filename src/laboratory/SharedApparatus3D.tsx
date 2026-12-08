@@ -5,6 +5,8 @@ import { CatmullRomCurve3, DoubleSide, Plane, Vector3 } from 'three'
 import type { ThreeEvent } from '@react-three/fiber'
 import type { ReactNode } from 'react'
 import { RotateCcw, Settings2 } from 'lucide-react'
+import ApparatusInspector from './ApparatusInspector'
+import { apparatusCatalog } from './apparatus-catalog.js'
 
 export type ApparatusLayout = Record<string, { x: number; z: number; rotation: number }>
 export type ApparatusSubject = 'physics' | 'electronics'
@@ -394,10 +396,11 @@ export default function SharedApparatus3D(props: Props) {
           </Canvas>
         : <div className="lab-3d-fallback" role="status">3D graphics are unavailable on this device. The practical controls and live scientific calculations remain available below.</div>}
       <div className="lab-3d-apparatus-controls">
-        <span>{selected ? `${selected} selected` : 'Select an apparatus model'}</span>
+        <span>{selected ? `${apparatusCatalog[selected]?.name || selected} selected` : 'Select an apparatus model'}</span>
         <button type="button" disabled={!selected} onClick={rotateSelected}><RotateCcw size={13} /> Rotate selected</button>
-        {selected && <span className="lab-3d-placement-feedback">{selected} placed on the workbench</span>}
+        {selected && <span className="lab-3d-placement-feedback">{apparatusCatalog[selected]?.name || selected} placed on the workbench</span>}
       </div>
+      {selected && <ApparatusInspector id={selected} />}
     </section>
   )
 }
