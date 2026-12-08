@@ -6776,6 +6776,21 @@ function useLaboratorySnapshot(
   }, [lab])
 }
 
+type LabControlDetail = { lab: LabId; action: 'reset' | 'pause' | 'resume' }
+
+function useLaboratoryControl(lab: LabId, apply: (action: LabControlDetail['action']) => void) {
+  const applyRef = useRef(apply)
+  useEffect(() => { applyRef.current = apply }, [apply])
+  useEffect(() => {
+    const handleControl = (event: Event) => {
+      const detail = (event as CustomEvent<LabControlDetail>).detail
+      if (detail?.lab === lab) applyRef.current(detail.action)
+    }
+    window.addEventListener('laboratory:workspace-control', handleControl)
+    return () => window.removeEventListener('laboratory:workspace-control', handleControl)
+  }, [lab])
+}
+
 function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: (page: string) => void }) {
   type CataloguePractical = {
     revision_id: string; title: string; summary: string; subject_name: string; grade_or_programme: string;
@@ -6808,6 +6823,9 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false)
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false)
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false)
+  const [selectedEquipment, setSelectedEquipment] = useState('')
+  const [workspacePaused, setWorkspacePaused] = useState(false)
+  const [lowPowerMode, setLowPowerMode] = useState(false)
   const activeSessions = useRef(new Map<LabId, LaboratorySession>())
   const pendingSessions = useRef(new Map<LabId, Promise<LaboratorySession>>())
   const labs: Array<{ id: LabId; title: string; description: string; icon: ReactNode }> = [
@@ -6904,6 +6922,11 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
         if (active) setSyncError(reason instanceof Error ? reason.message : 'Could not load server-saved laboratory records.')
       })
     return () => { active = false }
+  }, [lab])
+
+  useEffect(() => {
+    setSelectedEquipment('')
+    setWorkspacePaused(false)
   }, [lab])
 
   useEffect(() => {
@@ -7064,6 +7087,19 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   })
 
   const activeLab = labs.find((item) => item.id === lab)!
+  const openCatalogueInWorkspace = (practical: CataloguePractical) => {
+    const subject = `${practical.subject_name} ${practical.title} ${practical.topic}`.toLowerCase()
+    const targetLab: LabId =
+      /chem|acid|base|titration|salt|reaction/.test(subject) ? 'chemistry'
+      : /circuit|electric|electronic|ohm|resistor/.test(subject) ? 'electronics'
+      : /phys|motion|force|optic|lens/.test(subject) ? 'physics'
+      : /biology|microscop|genetic|cell|osmosis|ecosystem/.test(subject) ? 'biology'
+      : /statistic|probab|data|regression/.test(subject) ? 'statistics'
+      : /math|algebra|geometry|function|quadratic/.test(subject) ? 'mathematics'
+      : 'electronics'
+    setLab(targetLab)
+    window.requestAnimationFrame(() => document.getElementById('lab-workspace')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))
+  }
   const equipmentLibrary: Record<LabId, string[]> = {
     electronics: ['Battery / power supply', 'Resistor', 'Variable resistor', 'Switch', 'Ammeter', 'Voltmeter', 'Bulb / LED', 'Connecting wire'],
     programming: ['Code editor', 'Test input', 'Terminal', 'Compiler', 'Debugger', 'Language runtime'],
@@ -7117,11 +7153,26 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       <div><span className="eyebrow">ASSIGNED PRACTICAL SESSION</span><h2>Simulator results are linked to your assignment</h2><p>Save your measurements and evidence, then submit the practical when you are ready.</p></div>
       <Button disabled={submittingAssignedSession} onClick={() => void submitAssignedSession()}>{submittingAssignedSession ? 'Submitting…' : 'Submit practical session'} <Send size={14} /></Button>
     </section>}
-    <section id="lab-workspace" className={`lab-workspace ${workspaceFullscreen ? 'lab-workspace-fullscreen' : ''}`} aria-label="Vester digital laboratory workspace">
+    <section id="lab-workspace" className={`lab-workspace ${workspaceFullscreen ? 'lab-workspace-fullscreen' : ''} ${lowPowerMode ? 'lab-low-power' : ''}`} aria-label="Vester digital laboratory workspace">
       <header className="lab-workspace-toolbar">
         <div className="lab-workspace-title"><span className="lab-workspace-status"><i /> LIVE WORKSPACE</span><strong>{activeLab.title} laboratory</strong><small>{activeLab.description}</small></div>
         <div className="lab-workspace-actions">
           <button type="button" className="icon-btn" title={leftPanelCollapsed ? 'Show library panel' : 'Hide library panel'} aria-label={leftPanelCollapsed ? 'Show library panel' : 'Hide library panel'} onClick={() => setLeftPanelCollapsed((collapsed) => !collapsed)}><ChevronLeft size={16} /></button>
+          <button type="button" className="lab-workspace-control-button" onClick={() => {
+            setWorkspacePaused((paused) => {
+              window.dispatchEvent(new CustomEvent<LabControlDetail>('laboratory:workspace-control', {
+                detail: { lab, action: paused ? 'resume' : 'pause' },
+              }))
+              return !paused
+            })
+          }}>{workspacePaused ? <Play size={14} /> : <Pause size={14} />} {workspacePaused ? 'Resume' : 'Pause'}</button>
+          <button type="button" className="lab-workspace-control-button" onClick={() => {
+            setWorkspacePaused(false)
+            window.dispatchEvent(new CustomEvent<LabControlDetail>('laboratory:workspace-control', {
+              detail: { lab, action: 'reset' },
+            }))
+          }}><RotateCcw size={14} /> Reset</button>
+          <button type="button" className={`lab-workspace-control-button ${lowPowerMode ? 'active' : ''}`} aria-pressed={lowPowerMode} onClick={() => setLowPowerMode((enabled) => !enabled)}><Settings2 size={14} /> {lowPowerMode ? 'Standard graphics' : 'Low-power'}</button>
           <Button type="button" variant="secondary" onClick={() => void saveLaboratoryState()}><Save size={14} /> Save</Button>
           <button type="button" className="lab-workspace-fullscreen-button" onClick={async () => {
             try {
@@ -7142,11 +7193,34 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
           </nav>
           <div className="lab-component-library">
             <span className="eyebrow">COMPONENTS</span>
-            {equipmentLibrary[lab].map((item) => <button type="button" key={item} onClick={() => window.dispatchEvent(new CustomEvent<LabActionDetail>('laboratory:guided-action', { detail: { lab, parameters: {} } }))}>{item}</button>)}
+            {equipmentLibrary[lab].map((item) => <button
+              type="button"
+              draggable
+              key={item}
+              onDragStart={(event) => event.dataTransfer.setData('text/plain', item)}
+              onClick={() => {
+                setSelectedEquipment(item)
+                window.dispatchEvent(new CustomEvent<{ lab: LabId; component: string }>('laboratory:component-added', {
+                  detail: { lab, component: item },
+                }))
+              }}
+            >{item}</button>)}
           </div>
         </aside>
-        <main className="lab-workspace-canvas">
+        <main
+          className="lab-workspace-canvas"
+          onDragOver={(event) => event.preventDefault()}
+          onDrop={(event) => {
+            event.preventDefault()
+            const component = event.dataTransfer.getData('text/plain') || selectedEquipment
+            setSelectedEquipment(component)
+            if (component) window.dispatchEvent(new CustomEvent<{ lab: LabId; component: string }>('laboratory:component-added', {
+              detail: { lab, component },
+            }))
+          }}
+        >
           <div className="lab-workspace-canvas-heading"><div><span className="eyebrow">INTERACTIVE EXPERIMENT CANVAS</span><h2>{activeLab.title} · {lab === 'electronics' ? 'Electricity' : activeLab.description}</h2></div><span className="lab-live-reading">LIVE</span></div>
+          {selectedEquipment && <div className="lab-selected-component" role="status"><Check size={13} /> Added to workspace: <strong>{selectedEquipment}</strong><button type="button" onClick={() => setSelectedEquipment('')} aria-label="Clear selected component"><X size={13} /></button></div>}
           <div id="lab-simulator" className="lab-workspace-simulator">
             {lab === 'electronics' && <ElectronicsLaboratory />}
             {lab === 'programming' && <ProgrammingLaboratory />}
@@ -7170,7 +7244,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
         <aside className="lab-workspace-instructions">
           <div className="lab-workspace-panel-heading"><div><span className="eyebrow">WORKBENCH</span><h3>Instructions & instructor</h3></div><Brain size={15} /></div>
           <section className="lab-theory-card">
-            <span class="eyebrow">OBJECTIVE</span>
+            <span className="eyebrow">OBJECTIVE</span>
             <h4>{labNotebookPrompts[lab].objective}</h4>
             <p>{labNotebookPrompts[lab].measurement}</p>
           </section>
@@ -7503,6 +7577,7 @@ function ElectronicsLaboratory() {
   const [circuitInput, setCircuitInput] = useState('')
   const [circuitEmbedUrl, setCircuitEmbedUrl] = useState('')
   const [circuitError, setCircuitError] = useState('')
+  const [placedComponents, setPlacedComponents] = useState<string[]>([])
   useLaboratorySnapshot('electronics', () => ({
     voltage, resistance, secondResistance, topology, switchClosed,
   }), (snapshot) => {
@@ -7520,6 +7595,32 @@ function ElectronicsLaboratory() {
     if (typeof parameters.voltage === 'number' && parameters.voltage >= 1 && parameters.voltage <= 24) setVoltage(parameters.voltage)
     if (typeof parameters.resistance === 'number' && parameters.resistance >= 0.5 && parameters.resistance <= 20) setResistance(parameters.resistance)
   })
+  useLaboratoryControl('electronics', (action) => {
+    if (action === 'reset') {
+      setVoltage(12)
+      setResistance(4)
+      setSecondResistance(6)
+      setTopology('single')
+      setSwitchClosed(true)
+      setPlacedComponents([])
+    } else if (action === 'pause') {
+      setSwitchClosed(false)
+    } else if (action === 'resume') {
+      setSwitchClosed(true)
+    }
+  })
+  useEffect(() => {
+    const handleComponentAdded = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: LabId; component: string }>).detail
+      if (detail?.lab === 'electronics' && detail.component) {
+        setPlacedComponents((components) => components.includes(detail.component)
+          ? components
+          : [...components, detail.component])
+      }
+    }
+    window.addEventListener('laboratory:component-added', handleComponentAdded)
+    return () => window.removeEventListener('laboratory:component-added', handleComponentAdded)
+  }, [])
   const connectCircuit = (event: FormEvent) => {
     event.preventDefault()
     try {
@@ -7535,7 +7636,7 @@ function ElectronicsLaboratory() {
     }
   }
   return <>
-    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} /><div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
+    <section className="lab-overview-grid"><article className="lab-feature panel"><div className="lab-feature-heading"><span className="lab-icon"><Zap size={22} /></span><div><span className="eyebrow">ELECTRONICS LABORATORY · VIRTUAL BENCH</span><h2>Build a circuit and take readings</h2></div></div><p>Choose how the components connect, close the switch, and use the virtual meters to compare your predicted and measured current.</p><CircuitDiagram voltage={voltage} resistance={resistance} secondResistance={secondResistance} topology={topology} switchClosed={switchClosed} current={current} />{placedComponents.length > 0 && <div className="lab-placed-components" aria-label="Components added to the circuit"><span>Placed components</span>{placedComponents.map((component) => <button type="button" key={component} onClick={() => setPlacedComponents((components) => components.filter((item) => item !== component))}>{component} <X size={11} /></button>)}</div>}<div className="lab-metrics"><div><span>Source</span><strong>{voltage.toFixed(1)} V</strong></div><div><span>Equivalent resistance</span><strong>{equivalentResistance.toFixed(2)} Ω</strong></div><div><span>Ammeter reading</span><strong>{current.toFixed(3)} A</strong></div><div><span>Total power</span><strong>{power.toFixed(2)} W</strong></div></div></article><aside className="lab-controls panel"><div className="panel-heading"><div><span className="eyebrow">VIRTUAL COMPONENTS</span><h3>Assemble the circuit</h3></div></div><label className="lab-text-field"><span>Connection layout</span><select value={topology} onChange={(event) => setTopology(event.target.value as typeof topology)}><option value="single">One resistor</option><option value="series">Two resistors · series</option><option value="parallel">Two resistors · parallel</option></select></label><label className="lab-range"><span><b>Supply voltage</b><strong>{voltage.toFixed(1)} V</strong></span><input type="range" min="1" max="24" step="0.5" value={voltage} onChange={(event) => setVoltage(Number(event.target.value))} /></label><label className="lab-range"><span><b>R₁</b><strong>{resistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={resistance} onChange={(event) => setResistance(Number(event.target.value))} /></label>{topology !== 'single' && <label className="lab-range"><span><b>R₂</b><strong>{secondResistance.toFixed(1)} Ω</strong></span><input type="range" min="0.5" max="20" step="0.5" value={secondResistance} onChange={(event) => setSecondResistance(Number(event.target.value))} /></label>}<button className={`lab-switch-control ${switchClosed ? 'lab-switch-control-on' : ''}`} type="button" aria-pressed={switchClosed} onClick={() => setSwitchClosed((closed) => !closed)}><span className="lab-switch-control-icon"><i /></span><span>{switchClosed ? 'Switch closed · circuit complete' : 'Switch open · no current flows'}</span></button><div className="lab-formula"><span>Ohm’s law</span><strong>{switchClosed ? 'I = V / Rₑq' : 'Open circuit: I = 0 A'}</strong><p>{switchClosed ? `${voltage.toFixed(1)} V ÷ ${equivalentResistance.toFixed(2)} Ω = ${current.toFixed(3)} A` : 'Open the switch to complete the circuit and take a reading.'}</p></div><div className="lab-examples"><span>Try a challenge</span><button type="button" onClick={() => { setTopology('series'); setVoltage(12); setResistance(4); setSecondResistance(6); setSwitchClosed(true) }}>Series · predict current</button><button type="button" onClick={() => { setTopology('parallel'); setVoltage(12); setResistance(6); setSecondResistance(6); setSwitchClosed(true) }}>Parallel · compare paths</button></div></aside></section>
     <section className="lab-tinkercad panel"><div className="lab-tinkercad-heading"><div><span className="eyebrow">CIRCUIT BUILDER</span><h2>Connect a Tinkercad circuit</h2><p>Open Tinkercad to create or sign in, then paste the circuit’s shareable embed link here. Private editor pages require your Tinkercad account.</p></div><a className="button-secondary" href="https://www.tinkercad.com/circuits" target="_blank" rel="noreferrer">Launch Tinkercad <ArrowRight size={14} /></a></div><form className="lab-tinkercad-connect" onSubmit={connectCircuit}><label className="lab-text-field"><span>Circuit embed link</span><input type="url" value={circuitInput} onChange={(event) => setCircuitInput(event.target.value)} placeholder="https://www.tinkercad.com/embed/..." required /></label><Button type="submit">Connect circuit <ArrowRight size={14} /></Button></form>{circuitError && <p className="lab-inline-error" role="alert">{circuitError}</p>}{workspace && circuitEmbedUrl && <div className="lab-tinkercad-frame-wrap"><iframe className="lab-tinkercad-frame" src={circuitEmbedUrl} title="Shared Tinkercad circuit" referrerPolicy="no-referrer-when-downgrade" allow="fullscreen" /><a className="button-secondary" href={circuitEmbedUrl} target="_blank" rel="noreferrer">Open circuit separately <ArrowRight size={14} /></a></div>}</section>
   </>
 }
@@ -7567,6 +7668,14 @@ function ProgrammingLaboratory() {
     if (typeof parameters.language === 'string' && compilers.some((item) => item.language === parameters.language)) setLanguage(parameters.language)
     if (typeof parameters.code === 'string' && parameters.code.length <= 2000) setCode(parameters.code)
     setOutput('Guided step loaded. Run the program to see its output.')
+  })
+  useLaboratoryControl('programming', (action) => {
+    if (action === 'reset') {
+      setLanguage('C')
+      setCode('#include <stdio.h>\n\nint main(void) {\n    printf("Hello from C!\\n");\n    return 0;\n}\n')
+      setStdin('')
+      setOutput('')
+    }
   })
   useEffect(() => {
     let active = true
@@ -7638,6 +7747,9 @@ function StatisticsLaboratory() {
   useLaboratoryAction('statistics', (parameters) => {
     if (typeof parameters.data === 'string' && parameters.data.length <= 200) setRaw(parameters.data)
   })
+  useLaboratoryControl('statistics', (action) => {
+    if (action === 'reset') setRaw('12, 18, 15, 22, 18, 20, 18')
+  })
   const values = raw.split(',').map((value) => Number(value.trim())).filter((value) => Number.isFinite(value))
   const statistics = calculateStatistics(values)
   const mean = statistics.mean
@@ -7679,6 +7791,14 @@ function ChemistryLaboratory() {
     if (typeof parameters.reagentIndex === 'number' && Number.isInteger(parameters.reagentIndex) && parameters.reagentIndex >= 0 && parameters.reagentIndex < reagents.length) setReagentIndex(parameters.reagentIndex)
     if (typeof parameters.concentration === 'number' && [0.001, 0.01, 0.1].includes(parameters.concentration)) setConcentration(parameters.concentration)
     setObservation(null)
+  })
+  useLaboratoryControl('chemistry', (action) => {
+    if (action === 'reset') {
+      setReagentIndex(0)
+      setConcentration(0.1)
+      setChecked(apparatus.map(() => true))
+      setObservation(null)
+    }
   })
   const selected = reagents[reagentIndex]
   const measureSample = () => {
@@ -7801,6 +7921,13 @@ function BiologyLaboratory() {
     if (typeof parameters.first === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.first)) setFirst(parameters.first as 'BB' | 'Bb' | 'bb')
     if (typeof parameters.second === 'string' && ['BB', 'Bb', 'bb'].includes(parameters.second)) setSecond(parameters.second as 'BB' | 'Bb' | 'bb')
   })
+  useLaboratoryControl('biology', (action) => {
+    if (action === 'reset') {
+      setActivity('microscope')
+      setFirst('Bb')
+      setSecond('Bb')
+    }
+  })
   const combine = (a: string, b: string) => a === b ? a : [a, b].sort().join('')
   const alleles = [first[0], first[1]]
   const others = [second[0], second[1]]
@@ -7878,15 +8005,45 @@ function PhysicsLaboratory() {
   const [angle, setAngle] = useState(45)
   const [elapsed, setElapsed] = useState(0)
   const [running, setRunning] = useState(false)
-  useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running }), (snapshot) => {
+  const [activity, setActivity] = useState<'projectile' | 'mechanics' | 'optics'>('projectile')
+  const [mass, setMass] = useState(2)
+  const [force, setForce] = useState(10)
+  const [friction, setFriction] = useState(0.2)
+  const [focalLength, setFocalLength] = useState(20)
+  const [objectDistance, setObjectDistance] = useState(50)
+  useLaboratorySnapshot('physics', () => ({ speed, angle, elapsed, running, activity, mass, force, friction, focalLength, objectDistance }), (snapshot) => {
     if (typeof snapshot.speed === 'number') setSpeed(snapshot.speed)
     if (typeof snapshot.angle === 'number') setAngle(snapshot.angle)
     if (typeof snapshot.elapsed === 'number') setElapsed(snapshot.elapsed)
     if (typeof snapshot.running === 'boolean') setRunning(snapshot.running)
+    if (snapshot.activity === 'projectile' || snapshot.activity === 'mechanics' || snapshot.activity === 'optics') setActivity(snapshot.activity)
+    if (typeof snapshot.mass === 'number') setMass(snapshot.mass)
+    if (typeof snapshot.force === 'number') setForce(snapshot.force)
+    if (typeof snapshot.friction === 'number') setFriction(snapshot.friction)
+    if (typeof snapshot.focalLength === 'number') setFocalLength(snapshot.focalLength)
+    if (typeof snapshot.objectDistance === 'number') setObjectDistance(snapshot.objectDistance)
   })
   useLaboratoryAction('physics', (parameters) => {
     if (typeof parameters.speed === 'number' && parameters.speed >= 5 && parameters.speed <= 50) { setSpeed(parameters.speed); setElapsed(0); setRunning(false) }
     if (typeof parameters.angle === 'number' && parameters.angle >= 5 && parameters.angle <= 85) { setAngle(parameters.angle); setElapsed(0); setRunning(false) }
+  })
+  useLaboratoryControl('physics', (action) => {
+    if (action === 'reset') {
+      setSpeed(20)
+      setAngle(45)
+      setElapsed(0)
+      setRunning(false)
+      setActivity('projectile')
+      setMass(2)
+      setForce(10)
+      setFriction(0.2)
+      setFocalLength(20)
+      setObjectDistance(50)
+    } else if (action === 'pause') {
+      setRunning(false)
+    } else if (action === 'resume') {
+      setRunning(true)
+    }
   })
   const projectile = calculateProjectile(speed, angle)
   const radians = projectile.radians
@@ -7910,7 +8067,33 @@ function PhysicsLaboratory() {
     const y = Math.max(0, speed * Math.sin(radians) * sampleTime - 0.5 * 9.81 * sampleTime ** 2)
     return `${index === 0 ? 'M' : 'L'}${30 + x / range * 300},${145 - y / height * 112}`
   }).join(' ')
-  return <section className="lab-workbench panel"><div className="lab-workbench-heading"><div><span className="eyebrow">PHYSICS LABORATORY · MOTION TRACKING</span><h2>Launch, track and measure a projectile</h2><p>Run a launch or drag the time control to inspect the projectile’s position during flight.</p></div><Button type="button" onClick={() => { setElapsed(0); setRunning(true) }} disabled={running}>{running ? 'In flight…' : 'Run launch'} <Play size={14} /></Button></div><div className="lab-control-grid"><label><span>Initial speed (m/s)</span><input type="range" min="5" max="50" value={speed} onChange={(event) => { setSpeed(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{speed} m/s</strong></label><label><span>Launch angle</span><input type="range" min="5" max="85" value={angle} onChange={(event) => { setAngle(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{angle}°</strong></label></div><div className="lab-projectile-scene"><svg viewBox="0 0 360 170" role="img" aria-label={`Projectile trajectory at ${speed} metres per second and ${angle} degrees, time ${simulationTime.toFixed(2)} seconds`}><line x1="30" x2="340" y1="145" y2="145" /><line x1="30" x2="30" y1="24" y2="145" /><path d={trajectory} /><circle cx={30 + projectileX / range * 300} cy={145 - projectileY / height * 112} r="7" /><text x="32" y="162">launch</text><text x="300" y="162">range</text><text x="4" y="19">height</text></svg><label className="lab-projectile-time"><span>Flight time <strong>{simulationTime.toFixed(2)} / {time.toFixed(2)} s</strong></span><input type="range" min="0" max={time} step="0.05" value={simulationTime} onChange={(event) => { setElapsed(Number(event.target.value)); setRunning(false) }} /></label><div className="lab-projectile-position"><span>Horizontal position <strong>{projectileX.toFixed(2)} m</strong></span><span>Vertical position <strong>{projectileY.toFixed(2)} m</strong></span></div></div><div className="lab-metrics"><div><span>Maximum height</span><strong>{height.toFixed(2)} m</strong></div><div><span>Range</span><strong>{range.toFixed(2)} m</strong></div><div><span>Flight time</span><strong>{time.toFixed(2)} s</strong></div></div></section>
+  const frictionForce = friction * mass * 9.81
+  const acceleration = Math.max(0, (force - frictionForce) / mass)
+  const imageDistance = 1 / (1 / focalLength - 1 / objectDistance)
+  const magnification = -imageDistance / objectDistance
+  const imageValid = imageDistance > 0
+  return <section className="lab-workbench panel">
+    <div className="lab-workbench-heading"><div><span className="eyebrow">PHYSICS LABORATORY</span><h2>Motion, force and light investigations</h2></div></div>
+    <div className="lab-activity-tabs" role="tablist" aria-label="Physics practical">
+      <button type="button" role="tab" aria-selected={activity === 'projectile'} className={activity === 'projectile' ? 'active' : ''} onClick={() => setActivity('projectile')}>Projectile motion</button>
+      <button type="button" role="tab" aria-selected={activity === 'mechanics'} className={activity === 'mechanics' ? 'active' : ''} onClick={() => setActivity('mechanics')}>Forces & friction</button>
+      <button type="button" role="tab" aria-selected={activity === 'optics'} className={activity === 'optics' ? 'active' : ''} onClick={() => setActivity('optics')}>Convex lens</button>
+    </div>
+    {activity === 'projectile' ? <>
+      <div className="lab-workbench-heading"><div><span className="eyebrow">MOTION TRACKING</span><h2>Launch, track and measure a projectile</h2><p>Run a launch or drag the time control to inspect the projectile’s position.</p></div><Button type="button" onClick={() => { setElapsed(0); setRunning(true) }} disabled={running}>{running ? 'In flight…' : 'Run launch'} <Play size={14} /></Button></div>
+      <div className="lab-control-grid"><label><span>Initial speed (m/s)</span><input type="range" min="5" max="50" value={speed} onChange={(event) => { setSpeed(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{speed} m/s</strong></label><label><span>Launch angle</span><input type="range" min="5" max="85" value={angle} onChange={(event) => { setAngle(Number(event.target.value)); setElapsed(0); setRunning(false) }} /><strong>{angle}°</strong></label></div>
+      <div className="lab-projectile-scene"><svg viewBox="0 0 360 170" role="img" aria-label={`Projectile trajectory at ${speed} metres per second and ${angle} degrees, time ${simulationTime.toFixed(2)} seconds`}><line x1="30" x2="340" y1="145" y2="145" /><line x1="30" x2="30" y1="24" y2="145" /><path d={trajectory} /><circle cx={30 + projectileX / range * 300} cy={145 - projectileY / height * 112} r="7" /><text x="32" y="162">launch</text><text x="300" y="162">range</text><text x="4" y="19">height</text></svg><label className="lab-projectile-time"><span>Flight time <strong>{simulationTime.toFixed(2)} / {time.toFixed(2)} s</strong></span><input type="range" min="0" max={time} step="0.05" value={simulationTime} onChange={(event) => { setElapsed(Number(event.target.value)); setRunning(false) }} /></label><div className="lab-projectile-position"><span>Horizontal position <strong>{projectileX.toFixed(2)} m</strong></span><span>Vertical position <strong>{projectileY.toFixed(2)} m</strong></span></div></div>
+      <div className="lab-metrics"><div><span>Maximum height</span><strong>{height.toFixed(2)} m</strong></div><div><span>Range</span><strong>{range.toFixed(2)} m</strong></div><div><span>Flight time</span><strong>{time.toFixed(2)} s</strong></div></div>
+    </> : activity === 'mechanics' ? <>
+      <div className="lab-control-grid"><label><span>Mass (kg)</span><input type="range" min="1" max="10" step="0.5" value={mass} onChange={(event) => setMass(Number(event.target.value))} /><strong>{mass.toFixed(1)} kg</strong></label><label><span>Applied force (N)</span><input type="range" min="0" max="100" step="1" value={force} onChange={(event) => setForce(Number(event.target.value))} /><strong>{force} N</strong></label><label><span>Coefficient of friction</span><input type="range" min="0" max="1" step="0.05" value={friction} onChange={(event) => setFriction(Number(event.target.value))} /><strong>{friction.toFixed(2)}</strong></label></div>
+      <div className="lab-mechanics-track" aria-label="A block on a horizontal track"><span className="lab-mechanics-block" style={{ transform: `translateX(${Math.min(220, acceleration * 12)}px)` }}>{mass.toFixed(1)} kg</span><i /></div>
+      <div className="lab-metrics"><div><span>Friction force</span><strong>{frictionForce.toFixed(2)} N</strong></div><div><span>Net force</span><strong>{Math.max(0, force - frictionForce).toFixed(2)} N</strong></div><div><span>Acceleration</span><strong>{acceleration.toFixed(2)} m/s²</strong></div></div>
+    </> : <>
+      <div className="lab-control-grid"><label><span>Focal length (cm)</span><input type="range" min="5" max="40" step="1" value={focalLength} onChange={(event) => setFocalLength(Number(event.target.value))} /><strong>{focalLength} cm</strong></label><label><span>Object distance (cm)</span><input type="range" min={focalLength + 1} max="150" step="1" value={objectDistance} onChange={(event) => setObjectDistance(Number(event.target.value))} /><strong>{objectDistance} cm</strong></label></div>
+      <div className="lab-optics-bench" aria-label="Convex lens ray diagram"><svg viewBox="0 0 420 180" role="img"><line x1="20" x2="400" y1="120" y2="120" /><line className="lab-optics-lens" x1="210" x2="210" y1="35" y2="135" /><line x1="70" x2="210" y1="70" y2="70" /><line x1="210" x2={imageValid ? 210 + imageDistance * 1.2 : 390} y1="70" y2={imageValid ? 120 - 35 * Math.abs(magnification) : 120} /><rect x="60" y="70" width="8" height="50" /><circle cx={imageValid ? 210 + imageDistance * 1.2 : 390} cy={imageValid ? 120 - 35 * Math.abs(magnification) : 120} r="5" /></svg></div>
+      <div className="lab-metrics"><div><span>Image distance</span><strong>{imageValid ? `${imageDistance.toFixed(2)} cm` : 'Virtual / far'}</strong></div><div><span>Magnification</span><strong>{magnification.toFixed(2)}×</strong></div><div><span>Image</span><strong>{imageValid ? 'Real and inverted' : 'Virtual'}</strong></div></div>
+    </>}
+  </section>
 }
 
 function MathematicsLaboratory() {
@@ -7926,6 +8109,13 @@ function MathematicsLaboratory() {
     if (typeof parameters.a === 'number' && parameters.a >= -10 && parameters.a <= 10 && parameters.a !== 0) setA(parameters.a)
     if (typeof parameters.b === 'number' && parameters.b >= -100 && parameters.b <= 100) setB(parameters.b)
     if (typeof parameters.c === 'number' && parameters.c >= -100 && parameters.c <= 100) setC(parameters.c)
+  })
+  useLaboratoryControl('mathematics', (action) => {
+    if (action === 'reset') {
+      setA(1)
+      setB(-5)
+      setC(6)
+    }
   })
   const quadratic = calculateQuadratic(a, b, c)
   const discriminant = quadratic.discriminant
@@ -7959,6 +8149,13 @@ function EngineeringLaboratory() {
     if (typeof parameters.source === 'number' && parameters.source >= 0 && parameters.source <= 24) setSource(parameters.source)
     if (typeof parameters.r1 === 'number' && parameters.r1 >= 1 && parameters.r1 <= 10000) setR1(parameters.r1)
     if (typeof parameters.r2 === 'number' && parameters.r2 >= 1 && parameters.r2 <= 10000) setR2(parameters.r2)
+  })
+  useLaboratoryControl('engineering', (action) => {
+    if (action === 'reset') {
+      setSource(12)
+      setR1(100)
+      setR2(100)
+    }
   })
   const divider = calculateVoltageDivider(source, r1, r2)
   const output = divider.outputVoltage

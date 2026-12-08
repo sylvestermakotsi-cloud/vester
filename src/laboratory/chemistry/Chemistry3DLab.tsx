@@ -432,6 +432,18 @@ export default function Chemistry3DLab({ userId, onRecordResult }: Chemistry3DLa
     setFeedback('Read the safety note, add indicator, then dispense titrant while swirling the flask.')
   }
 
+  useEffect(() => {
+    const handleWorkspaceControl = (event: Event) => {
+      const detail = (event as CustomEvent<{ lab: string; action: 'reset' | 'pause' | 'resume' }>).detail
+      if (detail?.lab !== 'chemistry') return
+      if (detail.action === 'reset') resetExperiment(0)
+      if (detail.action === 'pause') setPaused(true)
+      if (detail.action === 'resume') setPaused(false)
+    }
+    window.addEventListener('laboratory:workspace-control', handleWorkspaceControl)
+    return () => window.removeEventListener('laboratory:workspace-control', handleWorkspaceControl)
+  })
+
   const addDose = (amount: number, continuous = false) => {
     if (!canInteract) {
       setFeedback('Confirm the safety guidance before operating the virtual apparatus.')
