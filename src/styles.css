@@ -922,7 +922,7 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-task-answer strong { color: #466337; font-size: 20px; }
 .lab-task-answer span { color: #64745c; font-size: 10px; }
 .lab-workspace { overflow: hidden; margin: 12px 0; border: 1px solid var(--line); border-radius: 12px; background: #edf1f4; box-shadow: 0 12px 35px rgba(30, 42, 55, .08); }
-.lab-workspace-fullscreen { width: 100vw; height: 100vh; margin: 0; border: 0; border-radius: 0; background: var(--surface); }
+.lab-workspace-fullscreen { display: flex; width: 100vw; height: 100vh; height: 100dvh; flex-direction: column; margin: 0; border: 0; border-radius: 0; background: var(--surface); }
 .lab-workspace-toolbar { display: flex; align-items: center; justify-content: space-between; min-height: 66px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .lab-workspace-title { display: grid; gap: 2px; }
 .lab-workspace-title strong { color: var(--text-strong); font: 750 16px 'Manrope', sans-serif; }
@@ -940,6 +940,10 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-workspace-body.lab-left-collapsed { grid-template-columns: 0 minmax(0, 1fr) 280px; }
 .lab-workspace-body.lab-right-collapsed { grid-template-columns: 210px minmax(0, 1fr) 0; }
 .lab-workspace-body.lab-left-collapsed.lab-right-collapsed { grid-template-columns: 0 minmax(0, 1fr) 0; }
+.lab-workspace-fullscreen .lab-workspace-body { flex: 1; min-height: 0; height: calc(100vh - 66px); height: calc(100dvh - 66px); }
+.lab-workspace-fullscreen .lab-workspace-canvas { min-height: 0; overflow-y: auto; background: radial-gradient(circle, #40515b 1px, transparent 1px) 0 0 / 22px 22px, #19252d; }
+.lab-workspace-fullscreen .lab-workspace-simulator { min-height: 0; }
+.lab-workspace-fullscreen #lab-simulator canvas { width: 100% !important; height: min(68vh, 900px) !important; min-height: 52vh; }
 .lab-workspace-library, .lab-workspace-instructions { min-width: 0; overflow: auto; background: var(--surface); }
 .lab-workspace-library { border-right: 1px solid var(--line); }
 .lab-workspace-instructions { border-left: 1px solid var(--line); }
@@ -1153,6 +1157,18 @@ button:disabled { cursor: not-allowed; opacity: .58; }
 .lab-optics-bench svg line { stroke: #7c8a96; stroke-width: 2; }
 .lab-optics-bench svg .lab-optics-lens { stroke: #4f83a1; stroke-width: 5; }
 @media (max-width: 760px) {
+  .lab-workspace-toolbar { align-items: flex-start; flex-direction: column; gap: 8px; }
+  .lab-workspace-actions { width: 100%; overflow-x: auto; padding-bottom: 2px; }
+  .lab-workspace-body { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+  .lab-workspace-library, .lab-workspace-instructions { max-height: 280px; border: 0; }
+  .lab-workspace-body.lab-left-collapsed, .lab-workspace-body.lab-right-collapsed, .lab-workspace-body.lab-left-collapsed.lab-right-collapsed { grid-template-columns: minmax(0, 1fr); }
+  .lab-workspace-body.lab-left-collapsed .lab-workspace-library, .lab-workspace-body.lab-right-collapsed .lab-workspace-instructions { display: none; }
+  .lab-workspace-canvas { min-height: 0; padding: 8px; }
+  .lab-workspace-simulator { min-height: 300px; }
+  .lab-workspace-fullscreen { height: 100vh; height: 100dvh; }
+  .lab-workspace-fullscreen .lab-workspace-body { height: calc(100vh - 108px); height: calc(100dvh - 108px); }
+  .lab-workspace-fullscreen .lab-workspace-library { max-height: 180px; }
+  .lab-workspace-fullscreen #lab-simulator canvas { height: 58vh !important; min-height: 38vh; }
   .lab-3d-apparatus-heading { align-items: flex-start; flex-direction: column; }
   .lab-3d-apparatus-heading label { align-self: flex-start; }
   .lab-3d-apparatus-controls .lab-3d-placement-feedback { width: 100%; margin-left: 0; }

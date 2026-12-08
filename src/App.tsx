@@ -1,7 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import {
   Activity, ArrowDown, ArrowLeft, ArrowRight, ArrowUpRight, Award, BookOpen, Bookmark, Brain, Building2,
-  Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp,
+  Bell, CalendarDays, Camera, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronRight, CircleHelp, Home,
   Briefcase, ClipboardCheck, Clock3, Coffee, CreditCard, Download, FileText, FlaskConical, GraduationCap, Headphones, ImagePlus, LayoutDashboard, LogOut, Menu, Microscope, RotateCcw,
   MessageCircle, Mic, Moon, MoreHorizontal, Pause, Play, Plus, Save, ScanLine, Search, Send, Settings2, ShieldCheck,
   ShieldAlert, Sun, Target, Trash2, TrendingUp, Upload, Users, UserPlus, Volume2, X, Zap,
@@ -6851,6 +6851,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
   const [assignedLab, setAssignedLab] = useState<LabId | null>(null)
   const [submittingAssignedSession, setSubmittingAssignedSession] = useState(false)
   const [workspaceFullscreen, setWorkspaceFullscreen] = useState(false)
+  const [savingWorkspace, setSavingWorkspace] = useState(false)
   const [leftPanelCollapsed, setLeftPanelCollapsed] = useState(false)
   const [rightPanelCollapsed, setRightPanelCollapsed] = useState(false)
   const [selectedEquipment, setSelectedEquipment] = useState('')
@@ -7101,6 +7102,7 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
     }
   }
   const saveLaboratoryState = async () => {
+    setSavingWorkspace(true)
     try {
       const session = await ensureSession(lab)
       const detail: { lab: LabId; snapshot?: Record<string, unknown> } = { lab }
@@ -7119,9 +7121,23 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
       )
       setSyncError('')
       setInstructorDisclaimer('Simulation state saved to your Vester account.')
+      return true
     } catch (reason) {
       setSyncError(reason instanceof Error ? reason.message : 'Could not save the laboratory state.')
+      return false
+    } finally {
+      setSavingWorkspace(false)
     }
+  }
+  const saveAndReturnToDashboard = async () => {
+    if (!await saveLaboratoryState()) return
+    try {
+      if (document.fullscreenElement) await document.exitFullscreen()
+    } catch {
+      setSyncError('The laboratory state was saved, but this browser could not exit full-screen mode.')
+      return
+    }
+    onNavigate('dashboard')
   }
   const submitAssignedSession = async () => {
     if (!assignedSession || !assignedLab || submittingAssignedSession) return
@@ -7260,15 +7276,19 @@ function LaboratoriesPage({ userId, onNavigate }: { userId: string; onNavigate: 
             }))
           }}><RotateCcw size={14} /> Reset</button>
           <button type="button" className={`lab-workspace-control-button ${lowPowerMode ? 'active' : ''}`} aria-pressed={lowPowerMode} onClick={() => setLowPowerMode((enabled) => !enabled)}><Settings2 size={14} /> {lowPowerMode ? 'Standard graphics' : 'Low-power'}</button>
-          <Button type="button" variant="secondary" onClick={() => void saveLaboratoryState()}><Save size={14} /> Save</Button>
+          <Button type="button" variant="secondary" disabled={savingWorkspace} onClick={() => void saveLaboratoryState()}><Save size={14} /> {savingWorkspace ? 'Saving…' : 'Save'}</Button>
           <button type="button" className="lab-workspace-fullscreen-button" onClick={async () => {
             try {
               if (document.fullscreenElement) await document.exitFullscreen()
-              else await document.getElementById('lab-workspace')?.requestFullscreen()
+              else {
+                await document.getElementById('lab-workspace')?.requestFullscreen()
+                setRightPanelCollapsed(true)
+              }
             } catch {
               setSyncError('Full-screen mode is not available in this browser.')
             }
-          }}>{workspaceFullscreen ? 'Exit full screen' : 'Full screen'} <ArrowUpRight size={14} /></button>
+          }}>{workspaceFullscreen ? 'Exit immersive' : 'Enter immersive lab'} <ArrowUpRight size={14} /></button>
+          {workspaceFullscreen && <button type="button" className="lab-workspace-fullscreen-button" disabled={savingWorkspace} onClick={() => void saveAndReturnToDashboard()}><Home size={14} /> Save & return to dashboard</button>}
           <button type="button" className="icon-btn" title={rightPanelCollapsed ? 'Show instruction panel' : 'Hide instruction panel'} aria-label={rightPanelCollapsed ? 'Show instruction panel' : 'Hide instruction panel'} onClick={() => setRightPanelCollapsed((collapsed) => !collapsed)}><ChevronRight size={16} /></button>
         </div>
       </header>
